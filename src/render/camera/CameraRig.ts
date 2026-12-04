@@ -38,7 +38,7 @@ export class CameraRig {
 
   setVesselLength(lengthM: number): void {
     this.vesselLength = Math.max(lengthM, 20);
-    this.controls.minDistance = Math.max(25, this.vesselLength * 0.45);
+    this.controls.minDistance = Math.max(20, this.vesselLength * 0.16);
     this.needsOrbitSeat = true;
   }
 
