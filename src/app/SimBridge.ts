@@ -2,7 +2,7 @@
 // interpolates vessel pose & simTime between the last two snapshots.
 
 import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
-import type { ControlInput, VesselSnapshot, WorldSnapshot } from '../shared/types';
+import type { ControlInput, LoadConditionId, VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { clamp, lerp, lerpAngle } from '../sim/core/math';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { WeatherId } from '../sim/environment/Weather';
@@ -44,6 +44,8 @@ export class SimBridge {
     spawn: SpawnSpec,
     bathymetryUrl?: string,
     weather?: WeatherId,
+    loadId?: LoadConditionId,
+    waterLevelM?: number,
   ): Promise<WaveFieldInfo> {
     return new Promise((resolve) => {
       this.readyResolve = resolve;
@@ -54,21 +56,33 @@ export class SimBridge {
         spawn,
         bathymetryUrl,
         weather,
+        loadId,
+        waterLevelM,
       });
     });
   }
 
-  respawn(spawn: SpawnSpec, target?: VesselTarget): void {
+  respawn(spawn: SpawnSpec, target?: VesselTarget, loadId?: LoadConditionId, waterLevelM?: number): void {
     this.prev = this.curr = null;
     this.send({
       type: 'respawn',
       spawn,
       ...(target ? (isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }) : {}),
+      loadId,
+      waterLevelM,
     });
   }
 
   setWeather(weather: WeatherId): void {
     this.send({ type: 'setWeather', weather });
+  }
+
+  setLoad(loadId: LoadConditionId): void {
+    this.send({ type: 'setLoad', loadId });
+  }
+
+  setWaterLevel(waterLevelM: number): void {
+    this.send({ type: 'setWaterLevel', waterLevelM });
   }
 
   sendControls(input: ControlInput): void {

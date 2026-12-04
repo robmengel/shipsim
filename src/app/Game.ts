@@ -5,8 +5,16 @@ import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
 import { DEG } from '../shared/units';
+import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
 import { WEATHER_IDS, WEATHER_PRESETS } from '../sim/environment/Weather';
+import {
+  LOAD_IDS,
+  LOAD_PRESETS,
+  WATER_LEVEL_BY_ID,
+  WATER_LEVEL_LIST,
+  type LoadConditionId,
+} from '../sim/vessel/Loading';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS } from '../sim/world/Geo';
 import type { PortsFile, PortSpawn } from '../sim/world/Ports';
@@ -44,6 +52,9 @@ export class Game {
   private currentChoice!: VesselChoice;
   private currentResolved!: ResolvedVessel;
   private currentSpawn!: PortSpawn;
+  private currentLoadId: LoadConditionId = CONFIG.defaultLoadId;
+  private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
+  private depthField: DepthField | null = null;
   private timeScaleIdx = 0;
   private paused = false;
   private lastFrame = performance.now();
@@ -143,6 +154,7 @@ export class Game {
     if (channelLocal.length >= 2) this.chart.setChannel(channelLocal);
 
     const weathers = WEATHER_IDS.map((id) => WEATHER_PRESETS[id]);
+    const loads = LOAD_IDS.map((id) => LOAD_PRESETS[id]);
     new Menu(
       this.hud.spawnSlot,
       CONFIG.vessels,
@@ -151,10 +163,25 @@ export class Game {
       spawn.id,
       weathers,
       CONFIG.defaultWeatherId,
+      loads,
+      this.currentLoadId,
+      WATER_LEVEL_LIST,
+      CONFIG.defaultWaterLevelId,
       {
         onSelectVessel: (choice) => this.switchVessel(choice),
         onSelectSpawn: (s) => this.respawn(s),
         onSelectWeather: (w) => this.bridge.setWeather(w.id),
+        onSelectLoad: (l) => {
+          this.currentLoadId = l.id;
+          this.bridge.setLoad(l.id);
+        },
+        onSelectWaterLevel: (wl) => {
+          this.currentWaterLevelM = wl.offsetM;
+          if (this.depthField) this.depthField.waterLevel = wl.offsetM;
+          this.bridge.setWaterLevel(wl.offsetM);
+          this.scene.setWaterLevel(wl.offsetM);
+          this.chart.setWaterLevel(wl.offsetM);
+        },
       },
     );
 
@@ -168,13 +195,17 @@ export class Game {
         { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
         CONFIG.bathymetryUrl,
         CONFIG.defaultWeatherId,
+        this.currentLoadId,
+        this.currentWaterLevelM,
       ),
       loader.init(spawn.lat, spawn.lon),
     ]);
 
-    this.scene.setBathymetry(depthField, geo);
+    this.depthField = depthField;
+    this.depthField.waterLevel = this.currentWaterLevelM;
+    this.scene.setBathymetry(depthField, geo, this.currentWaterLevelM);
     this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM);
-    this.chart.setBathymetry(depthField, geo);
+    this.chart.setBathymetry(depthField, geo, this.currentWaterLevelM);
 
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -194,6 +225,8 @@ export class Game {
     this.bridge.respawn(
       { lat: this.currentSpawn.lat, lon: this.currentSpawn.lon, headingDeg: this.currentSpawn.headingDeg },
       resolved.target,
+      this.currentLoadId,
+      this.currentWaterLevelM,
     );
   }
 
@@ -206,6 +239,8 @@ export class Game {
     this.bridge.respawn(
       { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
       this.currentResolved.target,
+      this.currentLoadId,
+      this.currentWaterLevelM,
     );
   }
 

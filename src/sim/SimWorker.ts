@@ -2,6 +2,7 @@
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
 import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
+import type { LoadConditionId } from '../shared/types';
 import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
 import type { WeatherId } from './environment/Weather';
@@ -24,6 +25,8 @@ let initArgs: {
   spawn: SpawnSpec;
   bathymetryUrl?: string;
   weather: WeatherId;
+  loadId: LoadConditionId;
+  waterLevelM: number;
   seed: number;
 } | null = null;
 const stepper = new FixedStep(1 / SIM_HZ);
@@ -35,7 +38,14 @@ const PLAYER_ID = 'player';
 
 function build(): void {
   if (!initArgs) return;
-  world = new World(initArgs.lake, tileLoader?.depthField ?? null, initArgs.weather, initArgs.seed);
+  world = new World(
+    initArgs.lake,
+    tileLoader?.depthField ?? null,
+    initArgs.weather,
+    initArgs.seed,
+    initArgs.waterLevelM,
+    initArgs.loadId,
+  );
   if (initArgs.tugBarge) {
     world.spawnTugBarge(
       PLAYER_ID,
@@ -63,6 +73,8 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           spawn: msg.spawn,
           bathymetryUrl: msg.bathymetryUrl,
           weather: msg.weather ?? 'moderate',
+          loadId: msg.loadId ?? 'loaded',
+          waterLevelM: msg.waterLevelM ?? 0,
           seed: msg.seed ?? 20261204,
         };
         if (msg.bathymetryUrl) {
@@ -82,6 +94,8 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
       case 'respawn': {
         if (initArgs) {
           initArgs.spawn = msg.spawn;
+          if (msg.loadId !== undefined) initArgs.loadId = msg.loadId;
+          if (msg.waterLevelM !== undefined) initArgs.waterLevelM = msg.waterLevelM;
           if (msg.tugBarge) {
             initArgs.tugBarge = msg.tugBarge;
             initArgs.vessel = undefined;
@@ -107,6 +121,18 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         }
         break;
       }
+      case 'setLoad':
+        if (initArgs && world) {
+          initArgs.loadId = msg.loadId;
+          world.setLoadCondition(msg.loadId);
+        }
+        break;
+      case 'setWaterLevel':
+        if (initArgs && world) {
+          initArgs.waterLevelM = msg.waterLevelM;
+          world.setWaterLevel(msg.waterLevelM);
+        }
+        break;
       case 'controls':
         world?.setControls(msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId, msg.input);
         break;

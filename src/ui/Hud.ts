@@ -3,7 +3,8 @@
 
 import type { UiAction } from '../input/Controls';
 import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
-import { mToFt, msToKn, radToDeg } from '../shared/units';
+import { FOOT, mToFt, msToKn, radToDeg } from '../shared/units';
+import { LOAD_PRESETS } from '../sim/vessel/Loading';
 
 export interface HudCallbacks {
   onThrottle?: (val: number) => void;
@@ -27,6 +28,7 @@ const CSS = `
 .hud .tl-summary{display:none;font-size:11px;color:#d6e7f2;margin-bottom:2px}
 .hud .tl-drawer{display:flex;flex-direction:column}
 .hud .spawn-slot{pointer-events:auto;display:flex;flex-direction:column;gap:4px;margin-bottom:7px}
+.hud .select-pair{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .hud .hud-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:4px 6px;font:inherit;font-size:11.5px;cursor:pointer}
 .hud .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
 .hud .big{font-size:21px;font-weight:600}
@@ -344,11 +346,16 @@ export class Hud {
     if (!world || !v) return;
 
     const rotDegMin = radToDeg(v.r) * 60;
-    const depthStr =
-      v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${v.depth.toFixed(1)} m)`;
+    const waterFt = world.waterLevelM / FOOT;
+    const lwdTag = Math.abs(waterFt) < 0.05 ? 'LWD' : `${waterFt >= 0 ? '+' : ''}${waterFt.toFixed(1)}ft LWD`;
+    const depthStr = v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${lwdTag})`;
 
     const coupling = world.couplings?.[0];
     const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
+    const loadShort = LOAD_PRESETS[world.loadId]?.shortLabel ?? world.loadId;
+    const draftStr = bargeSnap
+      ? `${mToFt(bargeSnap.draft).toFixed(1)} ft barge · ${loadShort}`
+      : `${mToFt(v.draft).toFixed(1)} ft · ${loadShort}`;
     const minUkcVal =
       bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc)
         ? bargeSnap.ukc
@@ -445,6 +452,7 @@ export class Hud {
       <div class="row"><span class="lbl">COG</span><span>${fmtDeg(v.cog)}</span></div>
       <div class="row"><span class="lbl">ROT</span><span>${rotDegMin >= 0 ? 'STBD' : 'PORT'} ${Math.abs(rotDegMin).toFixed(0)}°/min</span></div>
       <div class="row"><span class="lbl">STW fwd/side</span><span>${msToKn(v.u).toFixed(1)} / ${msToKn(v.v).toFixed(1)} kn</span></div>
+      <div class="row"><span class="lbl">DRAFT</span><span>${draftStr}</span></div>
       <div class="row"><span class="lbl">DEPTH</span><span>${depthStr}</span></div>
       <div class="row"><span class="lbl">UKC</span><span>${ukcStr}</span></div>
       <div class="row"><span class="lbl">SEAS</span><span>${seasStr}</span></div>

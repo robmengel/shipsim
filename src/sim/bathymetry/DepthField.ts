@@ -23,6 +23,8 @@ export interface BathymetryManifest {
 
 export class DepthField {
   private readonly tiles = new Map<number, Int16Array>();
+  /** Water level offset above (+) or below (-) chart datum in meters. */
+  waterLevel = 0;
 
   constructor(readonly manifest: BathymetryManifest) {}
 
@@ -91,18 +93,18 @@ export class DepthField {
   }
 
   /** Water depth (m; > 0 underwater, <= 0 dry land). */
-  sampleDepth(lat: number, lon: number, waterLevel = 0): number | null {
+  sampleDepth(lat: number, lon: number, waterLevel = this.waterLevel): number | null {
     const z = this.sampleElevation(lat, lon);
     return z === null ? null : waterLevel - z;
   }
 
-  sampleDepthLocal(geo: Geo, east: number, north: number, waterLevel = 0): number | null {
+  sampleDepthLocal(geo: Geo, east: number, north: number, waterLevel = this.waterLevel): number | null {
     const { lat, lon } = geo.toLatLon(east, north);
     return this.sampleDepth(lat, lon, waterLevel);
   }
 
   /** Central-difference gradient [dh/deast, dh/dnorth] pointing toward deeper water. */
-  sampleGradientLocal(geo: Geo, east: number, north: number, stepM = 30, waterLevel = 0): [number, number] {
+  sampleGradientLocal(geo: Geo, east: number, north: number, stepM = 30, waterLevel = this.waterLevel): [number, number] {
     const hE = this.sampleDepthLocal(geo, east + stepM, north, waterLevel);
     const hW = this.sampleDepthLocal(geo, east - stepM, north, waterLevel);
     const hN = this.sampleDepthLocal(geo, east, north + stepM, waterLevel);

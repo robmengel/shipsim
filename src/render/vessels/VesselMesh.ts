@@ -8,6 +8,7 @@ import type { VesselDefinition } from '../../sim/vessel/VesselDefinition';
 export interface VesselMeshInfo {
   defId: string;
   length: number;
+  draft: number;
   group: THREE.Group;
   foreGroup: THREE.Group;
   aftGroup: THREE.Group;
@@ -343,7 +344,8 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   const aftGroup = new THREE.Group();
   g.add(foreGroup, aftGroup);
 
-  const boot = 0.35;
+  const designT = def.dimensions.designDraft ?? T;
+  const bootTop = Math.min(Math.max(0.35, designT - T + 0.35), Math.max(freeboard - 0.15, 0.35));
   const notch = vis.notch;
   const cruiserStern = isFitz || vis.style === 'tug';
   const parts: Array<[THREE.Group, THREE.Shape, THREE.Shape]> = [
@@ -351,8 +353,8 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
     [aftGroup, aftHullShape(L, B, cruiserStern, 0, notch), aftHullShape(L, B, cruiserStern, 0.25, notch)],
   ];
   for (const [part, outer, inner] of parts) {
-    part.add(extrudeHull(outer, T + boot, -T, mBottom));
-    part.add(extrudeHull(outer, freeboard - boot, boot, mHull));
+    part.add(extrudeHull(outer, T + bootTop, -T, mBottom));
+    part.add(extrudeHull(outer, Math.max(freeboard - bootTop, 0.1), bootTop, mHull));
     part.add(extrudeHull(inner, 0.06, freeboard, mDeck));
   }
 
@@ -420,7 +422,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
     }
   });
 
-  return { defId: def.id, length: L, group: g, foreGroup, aftGroup, bridgeEye, rudders };
+  return { defId: def.id, length: L, draft: T, group: g, foreGroup, aftGroup, bridgeEye, rudders };
 }
 
 function populateStandardLaker(
@@ -876,10 +878,11 @@ function populateBarge(
   // 3. Stern notch vertical Intercon pin ladder racks + aft transom wing bollards.
   if (notch) {
     const rackZ = L / 2 - 8.5;
+    const rackH = Math.max(deckY - 0.1, 3.0);
     for (const side of [-1, 1]) {
       const xWall = side * (notch.halfWidth - 0.12);
-      aftGroup.add(box(0.32, 3.2, 2.2, m.mBlack, xWall, deckY - 3.0, rackZ));
-      aftGroup.add(box(0.36, 3.0, 0.9, mSteel, xWall - side * 0.08, deckY - 2.9, rackZ));
+      aftGroup.add(box(0.32, rackH + 0.2, 2.2, m.mBlack, xWall, 0.1, rackZ));
+      aftGroup.add(box(0.36, rackH, 0.9, mSteel, xWall - side * 0.08, 0.2, rackZ));
       aftGroup.add(box(1.6, 0.8, 1.4, m.mDarkDeck, side * (B / 2 - 1.9), deckY, L / 2 - 4.0));
     }
   }

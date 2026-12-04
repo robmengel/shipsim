@@ -23,6 +23,9 @@ export class SceneManager {
   private readonly defs = new Map<string, VesselDefinition>();
   private readonly buoyGroup = new THREE.Group();
   private terrainMesh: THREE.Mesh | null = null;
+  private depthField: DepthField | null = null;
+  private geo: Geo | null = null;
+  private waterLevelM = 0;
   private readonly hawserLine: THREE.Line;
   private readonly hawserMat: THREE.LineBasicMaterial;
   private readonly hawserPos = new Float32Array((HAWSER_SEGS + 1) * 3);
@@ -48,14 +51,27 @@ export class SceneManager {
     this.defs.set(def.id, def);
   }
 
-  setBathymetry(df: DepthField, geo: Geo): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
+    this.depthField = df;
+    this.geo = geo;
+    this.waterLevelM = waterLevelM;
+    this.rebuildBathymetryVisuals();
+  }
+
+  setWaterLevel(waterLevelM: number): void {
+    this.waterLevelM = waterLevelM;
+    this.rebuildBathymetryVisuals();
+  }
+
+  private rebuildBathymetryVisuals(): void {
+    if (!this.depthField || !this.geo) return;
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
       this.terrainMesh.geometry.dispose();
     }
-    this.terrainMesh = buildTerrainMesh(df, geo);
+    this.terrainMesh = buildTerrainMesh(this.depthField, this.geo, 2, this.waterLevelM);
     this.scene.add(this.terrainMesh);
-    this.ocean.setBathymetry(df, geo);
+    this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM);
   }
 
   setWaveField(components: readonly WaveComponent[], hsM: number): void {
@@ -121,7 +137,7 @@ export class SceneManager {
 
     for (const v of vessels) {
       let info = this.vessels.get(v.id);
-      if (info && info.defId !== v.defId) {
+      if (info && (info.defId !== v.defId || Math.abs(info.draft - v.draft) > 0.02)) {
         this.scene.remove(info.group);
         info.group.traverse((o) => {
           const mesh = o as THREE.Mesh;
@@ -133,7 +149,12 @@ export class SceneManager {
       if (!info) {
         const def = this.defs.get(v.defId);
         if (!def) continue;
-        info = buildVesselMesh(def);
+        const designDraft = def.dimensions.designDraft ?? def.dimensions.draft;
+        const buildDef =
+          Math.abs(v.draft - def.dimensions.draft) > 0.02
+            ? { ...def, dimensions: { ...def.dimensions, draft: v.draft, designDraft } }
+            : def;
+        info = buildVesselMesh(buildDef);
         this.vessels.set(v.id, info);
         this.scene.add(info.group);
       }
@@ -181,8 +202,8 @@ export class SceneManager {
       return;
     }
 
-    const tugY = tugDef.dimensions.depth - tugDef.dimensions.draft + 1.15;
-    const bargeY = bargeDef.dimensions.depth - bargeDef.dimensions.draft + 2.45;
+    const tugY = tugDef.dimensions.depth - tugInfo.draft + 1.15;
+    const bargeY = bargeDef.dimensions.depth - bargeInfo.draft + 2.45;
     const a = tugInfo.group.localToWorld(this.tmpA.set(0, tugY, -TUG_BITT_FRAC * tugInfo.length));
     const b = bargeInfo.group.localToWorld(this.tmpB.set(0, bargeY, -BARGE_BOW_FRAC * bargeInfo.length));
 

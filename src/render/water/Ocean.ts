@@ -284,17 +284,17 @@ export class Ocean {
     }
   }
 
-  setBathymetry(df: DepthField, geo: Geo): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
     const m = df.manifest;
     const pixels = new Uint8Array(m.cols * m.rows * 4);
     for (let r = 0; r < m.rows; r++) {
       for (let c = 0; c < m.cols; c++) {
         const elev = df.sampleGrid(r, c);
-        const depth = elev === null ? 10 : Math.max(0, -elev);
+        const depth = elev === null ? 10 : Math.max(0, waterLevelM - elev);
         const enc = Math.round(Math.min(Math.max(depth / 10, 0), 1) * 255);
         const idx = (r * m.cols + c) * 4;
         pixels[idx] = enc;
-        pixels[idx + 1] = elev !== null && elev > 0.8 ? 255 : 0;
+        pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.8 ? 255 : 0;
         pixels[idx + 2] = enc;
         pixels[idx + 3] = 255;
       }

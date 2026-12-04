@@ -4,7 +4,7 @@ import type { WeatherId } from '../sim/environment/Weather';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import type { LakeId } from '../sim/world/Geo';
-import type { ControlInput, CouplingType, WorldSnapshot } from './types';
+import type { ControlInput, CouplingType, LoadConditionId, WorldSnapshot } from './types';
 
 export interface SpawnSpec {
   lat: number;
@@ -29,10 +29,21 @@ export type MainToWorker =
       spawn: SpawnSpec;
       bathymetryUrl?: string;
       weather?: WeatherId;
+      loadId?: LoadConditionId;
+      waterLevelM?: number;
       seed?: number;
     }
-  | { type: 'respawn'; spawn: SpawnSpec; vessel?: VesselDefinition; tugBarge?: TugBargeSpawnConfig }
+  | {
+      type: 'respawn';
+      spawn: SpawnSpec;
+      vessel?: VesselDefinition;
+      tugBarge?: TugBargeSpawnConfig;
+      loadId?: LoadConditionId;
+      waterLevelM?: number;
+    }
   | { type: 'setWeather'; weather: WeatherId; seed?: number }
+  | { type: 'setLoad'; loadId: LoadConditionId }
+  | { type: 'setWaterLevel'; waterLevelM: number }
   | { type: 'controls'; vesselId: string; input: ControlInput }
   | { type: 'toggleCoupling' }
   | { type: 'setTimeScale'; timeScale: number }

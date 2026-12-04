@@ -54,6 +54,8 @@ export const CONFIG = {
   bathymetryUrl: '/data/bathymetry/stclair',
   spawnId: 'stclair-windmill-pt',
   defaultWeatherId: 'moderate' as const,
+  defaultLoadId: 'loaded' as const,
+  defaultWaterLevelId: 'summer' as const,
   timeScales: [1, 2, 4, 8, 16],
   /** Rudder wheel slew when holding A/D (deg/s). */
   rudderInputRateDeg: 20,

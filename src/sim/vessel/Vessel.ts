@@ -450,6 +450,7 @@ export class Vessel {
       heave: this.heave,
       pitch: this.pitch,
       roll: this.roll,
+      draft: this.def.dimensions.draft,
       depth: this.depth,
       ukc: this.ukc,
       squat: this.squat,

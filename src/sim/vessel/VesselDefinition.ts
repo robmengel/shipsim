@@ -9,8 +9,10 @@ export interface HullDimensions {
   /** Length between perpendiculars (m). */
   length: number;
   beam: number;
-  /** Design draft (m). */
+  /** Active draft (m). */
   draft: number;
+  /** Original full-load design draft (m), preserved across load changes. */
+  designDraft?: number;
   /** Moulded depth, keel to main deck (m). */
   depth: number;
   blockCoefficient: number;

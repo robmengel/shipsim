@@ -1,13 +1,16 @@
-// Vessel, spawn location, and weather preset selectors mounted inside the top-left HUD panel.
+// Vessel, spawn location, weather, cargo load, and water-level selectors in the top-left HUD panel.
 
 import type { VesselChoice } from '../app/config';
 import type { WeatherPreset } from '../sim/environment/Weather';
+import type { LoadPreset, WaterLevelPreset } from '../sim/vessel/Loading';
 import type { PortSpawn } from '../sim/world/Ports';
 
 export interface MenuCallbacks {
   onSelectVessel: (vessel: VesselChoice) => void;
   onSelectSpawn: (spawn: PortSpawn) => void;
   onSelectWeather: (weather: WeatherPreset) => void;
+  onSelectLoad: (load: LoadPreset) => void;
+  onSelectWaterLevel: (waterLevel: WaterLevelPreset) => void;
 }
 
 function makeSelect<T extends { id: string }>(
@@ -53,6 +56,8 @@ export class Menu {
   readonly vesselSelect: HTMLSelectElement;
   readonly spawnSelect: HTMLSelectElement;
   readonly weatherSelect: HTMLSelectElement;
+  readonly loadSelect: HTMLSelectElement;
+  readonly waterLevelSelect: HTMLSelectElement;
 
   constructor(
     slot: HTMLElement,
@@ -62,6 +67,10 @@ export class Menu {
     initialSpawnId: string,
     weathers: readonly WeatherPreset[],
     initialWeatherId: string,
+    loads: readonly LoadPreset[],
+    initialLoadId: string,
+    waterLevels: readonly WaterLevelPreset[],
+    initialWaterLevelId: string,
     cb: MenuCallbacks,
   ) {
     this.vesselSelect = makeSelect(
@@ -90,6 +99,29 @@ export class Menu {
       (w) => `Seas: ${w.label}`,
       initialWeatherId,
       cb.onSelectWeather,
+    );
+
+    const pair = document.createElement('div');
+    pair.className = 'select-pair';
+    slot.appendChild(pair);
+
+    this.loadSelect = makeSelect(
+      pair,
+      'load-select',
+      'Load condition',
+      loads,
+      (l) => `Load: ${l.shortLabel}`,
+      initialLoadId,
+      cb.onSelectLoad,
+    );
+    this.waterLevelSelect = makeSelect(
+      pair,
+      'water-level-select',
+      'Water level relative to chart datum',
+      waterLevels,
+      (w) => `LWD ${w.shortLabel.replace(/ LWD$/, '')}`,
+      initialWaterLevelId,
+      cb.onSelectWaterLevel,
     );
   }
 }

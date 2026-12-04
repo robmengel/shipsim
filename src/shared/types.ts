@@ -1,5 +1,8 @@
 // Types shared by the main thread and the sim worker.
 
+import type { LoadConditionId } from '../sim/vessel/Loading';
+export type { LoadConditionId };
+
 /** Operator commands for one vessel. */
 export interface ControlInput {
   /** Engine order, -1 (full astern) .. 1 (full ahead). Applied to all drive units. */
@@ -49,6 +52,8 @@ export interface VesselSnapshot {
   heave: number;
   pitch: number;
   roll: number;
+  /** Active draft (m). */
+  draft: number;
   /** Water depth at midship (m below waterline), null if outside loaded bathymetry. */
   depth: number | null;
   /** Minimum underkeel clearance across keel stations (m; <= 0 means touching/aground). */
@@ -92,6 +97,8 @@ export interface WorldSnapshot {
   hsM: number;
   windKn: number;
   windFromDeg: number;
+  waterLevelM: number;
+  loadId: LoadConditionId;
   vessels: VesselSnapshot[];
   couplings: CouplingSnapshot[];
 }

@@ -15,6 +15,8 @@ export class ChartOverlay {
   private readonly rangeTxt: HTMLElement;
   private chartBitmap: HTMLCanvasElement | null = null;
   private df: DepthField | null = null;
+  private geo: Geo | null = null;
+  private waterLevelM = 0;
   private westE = 0;
   private eastE = 1;
   private northN = 1;
@@ -73,8 +75,22 @@ export class ChartOverlay {
     this.ctx = ctx;
   }
 
-  setBathymetry(df: DepthField, geo: Geo): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
     this.df = df;
+    this.geo = geo;
+    this.waterLevelM = waterLevelM;
+    this.rebuildChartBitmap();
+  }
+
+  setWaterLevel(waterLevelM: number): void {
+    this.waterLevelM = waterLevelM;
+    if (this.df && this.geo) this.rebuildChartBitmap();
+  }
+
+  private rebuildChartBitmap(): void {
+    const df = this.df;
+    const geo = this.geo;
+    if (!df || !geo) return;
     const m = df.manifest;
     [this.westE, this.northN] = geo.toLocal({ lat: m.ulLat, lon: m.ulLon });
     [this.eastE, this.southN] = geo.toLocal({
@@ -93,11 +109,12 @@ export class ChartOverlay {
     for (let r = 0; r < m.rows; r++) {
       for (let c = 0; c < m.cols; c++) {
         const elev = df.sampleGrid(r, c);
+        const relElev = elev === null ? null : elev - this.waterLevelM;
         let R = 216;
         let G = 207;
         let B = 168; // #d8cfa8 land
-        if (elev !== null && elev < 0) {
-          const h = -elev;
+        if (relElev !== null && relElev < 0) {
+          const h = -relElev;
           if (h < 2.2) {
             R = 126;
             G = 196;

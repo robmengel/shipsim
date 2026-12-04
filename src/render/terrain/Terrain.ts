@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { DepthField } from '../../sim/bathymetry/DepthField';
 import type { Geo } from '../../sim/world/Geo';
 
-export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2): THREE.Mesh {
+export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2, waterLevelM = 0): THREE.Mesh {
   const m = df.manifest;
   const rowsList: number[] = [];
   for (let r = 0; r < m.rows; r += stride) rowsList.push(r);
@@ -34,21 +34,22 @@ export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2): THREE.Me
       const lon = m.ulLon + c * m.dLon;
       const [east, north] = geo.toLocal({ lat, lon });
       const elev = df.sampleGrid(r, c) ?? -2.0;
+      const relElev = elev - waterLevelM;
 
-      // Keep dry land/marshes (elev >= 0) cleanly above y=0 water, and lakebed cleanly below.
-      const y = elev >= 0 ? elev + 0.35 : Math.min(elev - 0.35, -0.6);
+      // Keep dry land/marshes (relElev >= 0) cleanly above y=0 water, and lakebed cleanly below.
+      const y = relElev >= 0 ? relElev + 0.35 : Math.min(relElev - 0.35, -0.6);
 
       const idx = ir * nc + ic;
       positions[idx * 3] = east;
       positions[idx * 3 + 1] = y;
       positions[idx * 3 + 2] = -north;
 
-      if (elev < 0) {
+      if (relElev < 0) {
         tmpCol.copy(colBed);
-      } else if (elev < 0.7) {
-        tmpCol.copy(colSand).lerp(colMarsh, elev / 0.7);
+      } else if (relElev < 0.7) {
+        tmpCol.copy(colSand).lerp(colMarsh, relElev / 0.7);
       } else {
-        tmpCol.copy(colGrass).lerp(colUpland, Math.min((elev - 0.7) / 10, 1));
+        tmpCol.copy(colGrass).lerp(colUpland, Math.min((relElev - 0.7) / 10, 1));
       }
       colors[idx * 3] = tmpCol.r;
       colors[idx * 3 + 1] = tmpCol.g;

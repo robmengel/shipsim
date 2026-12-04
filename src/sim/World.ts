@@ -1,42 +1,138 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
 import type { SpawnSpec } from '../shared/messages';
-import type { ControlInput, CouplingType, WorldSnapshot } from '../shared/types';
+import type { ControlInput, CouplingType, LoadConditionId, WorldSnapshot } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
+import { applyLoadCondition } from './vessel/Loading';
 import { Vessel } from './vessel/Vessel';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
+
+interface UnitSpawnBase {
+  tugDef: VesselDefinition;
+  bargeDef: VesselDefinition;
+  coupling: CouplingType;
+  hawserLengthM: number;
+}
+
+function copyVesselRuntime(dst: Vessel, src: Vessel): void {
+  dst.state = { ...src.state };
+  dst.act = {
+    rpm: [...src.act.rpm],
+    rudder: [...src.act.rudder],
+    thruster: src.act.thruster,
+  };
+  dst.input = { ...src.input };
+  dst.damage = { ...src.damage };
+  dst.seakeeping = { ...src.seakeeping };
+}
 
 export class World {
   time = 0;
   readonly geo: Geo;
   readonly vessels = new Map<string, Vessel>();
   readonly units = new Map<string, TugBargeUnit>();
+  private readonly baseVesselDefs = new Map<string, VesselDefinition>();
+  private readonly baseUnitDefs = new Map<string, UnitSpawnBase>();
   depthField: DepthField | null = null;
   readonly env: Environment;
+  waterLevelM: number;
+  loadId: LoadConditionId;
 
   constructor(
     readonly lake: LakeId,
     depthField: DepthField | null = null,
     weather: WeatherId = 'moderate',
     seed = 20261204,
+    waterLevelM = 0,
+    loadId: LoadConditionId = 'loaded',
   ) {
     this.geo = new Geo(LAKE_ORIGINS[lake]);
+    this.waterLevelM = waterLevelM;
+    this.loadId = loadId;
     this.depthField = depthField;
+    if (this.depthField) this.depthField.waterLevel = waterLevelM;
     this.env = new Environment(weather, seed);
   }
 
   setDepthField(df: DepthField | null): void {
     this.depthField = df;
+    if (this.depthField) this.depthField.waterLevel = this.waterLevelM;
+  }
+
+  setWaterLevel(waterLevelM: number): void {
+    this.waterLevelM = waterLevelM;
+    if (this.depthField) {
+      this.depthField.waterLevel = waterLevelM;
+    }
+    this.refreshZeroStep();
+  }
+
+  setLoadCondition(loadId: LoadConditionId): void {
+    this.loadId = loadId;
+    const unitVesselIds = new Set<string>();
+
+    for (const [id, oldUnit] of this.units) {
+      unitVesselIds.add(oldUnit.tug.id);
+      unitVesselIds.add(oldUnit.bargeId);
+      const base = this.baseUnitDefs.get(id);
+      if (!base) continue;
+
+      const bargeLoaded = applyLoadCondition(base.bargeDef, loadId);
+      const newUnit = new TugBargeUnit(
+        id,
+        base.tugDef,
+        bargeLoaded,
+        base.coupling,
+        { east: 0, north: 0, psi: 0 },
+        base.hawserLengthM,
+      );
+      copyVesselRuntime(newUnit.tug, oldUnit.tug);
+      copyVesselRuntime(newUnit.barge, oldUnit.barge);
+      Object.assign(newUnit.coupling, oldUnit.coupling);
+      Object.assign(newUnit.pinnedState, oldUnit.pinnedState);
+
+      this.units.set(id, newUnit);
+      this.vessels.set(newUnit.tug.id, newUnit.tug);
+      this.vessels.set(newUnit.bargeId, newUnit.barge);
+    }
+
+    for (const [id, oldVessel] of this.vessels) {
+      if (unitVesselIds.has(id)) continue;
+      const baseDef = this.baseVesselDefs.get(id);
+      if (!baseDef) continue;
+      const loadedDef = applyLoadCondition(baseDef, loadId);
+      const nextVessel = new Vessel(id, loadedDef, oldVessel.state);
+      copyVesselRuntime(nextVessel, oldVessel);
+      this.vessels.set(id, nextVessel);
+    }
+
+    this.refreshZeroStep();
+  }
+
+  private refreshZeroStep(): void {
+    const unitVesselIds = new Set<string>();
+    for (const unit of this.units.values()) {
+      unitVesselIds.add(unit.tug.id);
+      unitVesselIds.add(unit.bargeId);
+      unit.step(0, this.geo, this.depthField, this.env, this.time);
+    }
+    for (const [id, v] of this.vessels) {
+      if (!unitVesselIds.has(id)) {
+        v.step(0, this.geo, this.depthField, this.env, this.time);
+      }
+    }
   }
 
   spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
+    this.baseVesselDefs.set(id, def);
+    const loadedDef = applyLoadCondition(def, this.loadId);
     const [east, north] = this.geo.toLocal(spawn);
-    const v = new Vessel(id, def, {
+    const v = new Vessel(id, loadedDef, {
       east,
       north,
       psi: spawn.headingDeg * DEG,
@@ -58,13 +154,15 @@ export class World {
     bargeDef: VesselDefinition,
     coupling: CouplingType,
     spawn: SpawnSpec,
-    hawserLengthM?: number,
+    hawserLengthM = 90,
   ): TugBargeUnit {
+    this.baseUnitDefs.set(id, { tugDef, bargeDef, coupling, hawserLengthM });
+    const loadedBargeDef = applyLoadCondition(bargeDef, this.loadId);
     const [east, north] = this.geo.toLocal(spawn);
     const unit = new TugBargeUnit(
       id,
       tugDef,
-      bargeDef,
+      loadedBargeDef,
       coupling,
       { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
       hawserLengthM,
@@ -113,6 +211,8 @@ export class World {
       hsM: this.env.preset.hsM,
       windKn: this.env.preset.windKn,
       windFromDeg: this.env.preset.windFromDeg,
+      waterLevelM: this.waterLevelM,
+      loadId: this.loadId,
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
       couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
     };
