@@ -43,7 +43,7 @@ export class Environment {
     );
   }
 
-  sampleWave(east: number, north: number, simTime: number, depthM: number | null = null): WaveSample {
-    return sampleWave(this.waveComponents, east, north, simTime, depthM);
+  sampleWave(east: number, north: number, simTime: number, depthM: number | null = null, smithDepthM = 0): WaveSample {
+    return sampleWave(this.waveComponents, east, north, simTime, depthM, smithDepthM);
   }
 }

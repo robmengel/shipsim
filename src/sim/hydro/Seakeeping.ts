@@ -1,4 +1,5 @@
-// 11-station strip seakeeping: heave, pitch, resonant roll, wave added resistance, and forefoot slam.
+// 11-station strip seakeeping: Smith-attenuated heave, pitch, multi-station roll,
+// bilge-keel roll damping, wave added resistance, and forefoot/bow-flare slam.
 //
 // Attitude sign convention (matching SceneManager):
 //   heave > 0 = lifted above still water
@@ -85,6 +86,8 @@ export function stepSeakeeping(
     };
   }
 
+  const dEff = Math.max(effectiveDraft, 0.5);
+  const smithDepth = 0.65 * dEff;
   const sinH = Math.sin(heading);
   const cosH = Math.cos(heading);
 
@@ -93,54 +96,67 @@ export function stepSeakeeping(
   let wEtaSum = 0;
   let wX2Sum = 0;
   let wXEtaSum = 0;
+  let wB3Sum = 0;
+  let wRollSum = 0;
   let forefootVelUp = 0;
   let forefootSlopeLong = 0;
+  let forefootSurfaceEta = 0;
 
   for (let i = 0; i < SEAKEEPING_STATIONS; i++) {
     const x = STATION_FRACS[i]! * L;
     const bf = STATION_BEAM_FACTORS[i]!;
-    const se = east + x * sinH;
-    const sn = north + x * cosH;
-    const h = depthField && geo ? depthField.sampleDepthLocal(geo, se, sn) : null;
-    const w = env.sampleWave(se, sn, simTime, h);
-    stationEta[i] = w.eta;
+    const cx = east + x * sinH;
+    const cy = north + x * cosH;
 
+    // Sample port (-yOff) and starboard (+yOff) across every hull station so short chop averages out.
+    const yOff = Math.max(0.42 * B * bf, 1.0);
+    const pe = cx - yOff * cosH;
+    const pn = cy + yOff * sinH;
+    const se = cx + yOff * cosH;
+    const sn = cy - yOff * sinH;
+
+    const hPort = depthField && geo ? depthField.sampleDepthLocal(geo, pe, pn) : null;
+    const hStbd = depthField && geo ? depthField.sampleDepthLocal(geo, se, sn) : null;
+    const etaPort = env.sampleWave(pe, pn, simTime, hPort, smithDepth).eta;
+    const etaStbd = env.sampleWave(se, sn, simTime, hStbd, smithDepth).eta;
+    const etaCenter = 0.5 * (etaPort + etaStbd);
+
+    stationEta[i] = etaCenter;
     wSum += bf;
-    wEtaSum += bf * w.eta;
+    wEtaSum += bf * etaCenter;
     wX2Sum += bf * x * x;
-    wXEtaSum += bf * x * w.eta;
+    wXEtaSum += bf * x * etaCenter;
+
+    const b3 = bf * bf * bf;
+    wB3Sum += b3;
+    wRollSum += b3 * Math.atan2(etaPort - etaStbd, 2 * yOff);
+
     if (i === SEAKEEPING_STATIONS - 2) {
-      forefootVelUp = w.velUp;
-      // Positive longitudinal slope means wave surface rises ahead of the bow.
-      forefootSlopeLong = w.slopeEast * sinH + w.slopeNorth * cosH;
+      const hCenter = depthField && geo ? depthField.sampleDepthLocal(geo, cx, cy) : null;
+      const wSurf = env.sampleWave(cx, cy, simTime, hCenter, 0);
+      forefootSurfaceEta = wSurf.eta;
+      forefootVelUp = wSurf.velUp;
+      forefootSlopeLong = wSurf.slopeEast * sinH + wSurf.slopeNorth * cosH;
     }
   }
 
   const etaEff = wEtaSum / wSum;
   // Bow (+x) lifted by positive eta -> pitch > 0.
   const pitchWave = wXEtaSum / Math.max(wX2Sum, 1);
+  // Port wave > stbd wave -> stbd rolls down (+roll).
+  const rollWave = wRollSum / Math.max(wB3Sum, 1e-6);
 
-  // Port (-0.42 B) vs Starboard (+0.42 B) wave elevation -> roll > 0 when port crest > stbd crest (stbd down).
-  const yOff = 0.42 * B;
-  const pe = east - yOff * cosH;
-  const pn = north + yOff * sinH;
-  const se = east + yOff * cosH;
-  const sn = north - yOff * sinH;
-  const hPort = depthField && geo ? depthField.sampleDepthLocal(geo, pe, pn) : null;
-  const hStbd = depthField && geo ? depthField.sampleDepthLocal(geo, se, sn) : null;
-  const etaPort = env.sampleWave(pe, pn, simTime, hPort).eta;
-  const etaStbd = env.sampleWave(se, sn, simTime, hStbd).eta;
-  const rollWave = Math.atan2(etaPort - etaStbd, 2 * yOff);
+  // Natural periods & damping ratios calibrated to flat-bottomed Great Lakes hulls.
+  const wZ = Math.sqrt(G / (2.35 * dEff));
+  const zZ = 0.45;
+  const wTheta = Math.sqrt(G / (2.4 * dEff));
+  const zTheta = 0.42;
 
-  // Natural frequencies & damping ratios.
-  const dEff = Math.max(effectiveDraft, 0.5);
-  const wZ = Math.sqrt(G / (1.8 * dEff));
-  const zZ = 0.4;
-  const wTheta = Math.sqrt(G / (1.9 * dEff));
-  const zTheta = 0.36;
-  const tRoll = (0.78 * B) / Math.sqrt(G * 0.12 * B);
-  const wRoll = (2 * Math.PI) / Math.max(tRoll, 2.5);
-  const zRoll = 0.11;
+  const gmT = Math.max(0.1 * B, 0.5);
+  const kxx = 0.39 * B;
+  const tRoll = (2 * Math.PI * kxx) / Math.sqrt(G * gmT);
+  const wRoll = (2 * Math.PI) / Math.max(tRoll, 4.0);
+  const zRoll = 0.18;
 
   // Substep oscillators if dt is large so resonance stays unconditionally accurate.
   const nSub = Math.max(1, Math.ceil(dt / 0.02));
@@ -154,7 +170,10 @@ export function stepSeakeeping(
     state.pitchVel += at * subDt;
     state.pitch += state.pitchVel * subDt;
 
-    const ar = wRoll * wRoll * (rollWave - state.roll) - 2 * zRoll * wRoll * state.rollVel;
+    const ar =
+      wRoll * wRoll * (rollWave - state.roll) -
+      2 * zRoll * wRoll * state.rollVel -
+      1.2 * state.rollVel * Math.abs(state.rollVel);
     state.rollVel += ar * subDt;
     state.roll += state.rollVel * subDt;
   }
@@ -164,13 +183,15 @@ export function stepSeakeeping(
 
   // Forefoot emergence + bow-flare wave impact at station -2 (0.384 L forward).
   const xFf = STATION_FRACS[SEAKEEPING_STATIONS - 2]! * L;
-  const etaFf = stationEta[SEAKEEPING_STATIONS - 2]!;
-  const relZ = state.heave + xFf * state.pitch - etaFf - dEff;
+  const relZ = state.heave + xFf * state.pitch - forefootSurfaceEta - dEff;
   const emerged = relZ > 0;
   state.slamSpeed *= Math.exp(-dt / 0.45);
   const bowFlareImpact =
     -(state.heaveVel + xFf * state.pitchVel - forefootVelUp) + Math.max(uMs, 0) * Math.max(forefootSlopeLong, 0);
-  if ((state.wasForefootEmerged && !emerged) || (etaFf > -0.4 && forefootSlopeLong > 0.06 && bowFlareImpact > 2.1)) {
+  if (
+    (state.wasForefootEmerged && !emerged) ||
+    (forefootSurfaceEta > -0.4 && forefootSlopeLong > 0.06 && bowFlareImpact > 2.1)
+  ) {
     if (bowFlareImpact > 1.8) {
       state.slamSpeed = Math.max(state.slamSpeed, bowFlareImpact);
     }

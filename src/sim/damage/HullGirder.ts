@@ -76,7 +76,7 @@ export function evaluateHullGirder(
   const mAllow =
     def.structural?.designBendingMomentMNm !== undefined
       ? def.structural.designBendingMomentMNm * 1e6
-      : 0.023 * RHO_FRESH * G * L * L * B * T * (12 / ld);
+      : 0.0205 * RHO_FRESH * G * L * L * B * T * (12 / ld);
 
   const stressRatio = Math.abs(mMid) / Math.max(mAllow, 1);
   return {

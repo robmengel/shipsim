@@ -157,4 +157,45 @@ describe('seakeeping & hull-girder breakup', () => {
     expect(peakStressSlow).toBeLessThan(peakStressFull * 0.85);
     expect(vSlow.damage.isBroken).toBe(false);
   });
+
+  it('500-ft MV Huron Carrier is steady in 3.6-ft Moderate Chop and rolls far less than 200-ft Clair Runner', () => {
+    const measureModerate = (def: VesselDefinition, headingDeg: number) => {
+      const env = new Environment('moderate', 404);
+      const v = new Vessel('chop', def, {
+        east: 0,
+        north: 0,
+        psi: headingDeg * DEG,
+        u: 0,
+        v: 0,
+        r: 0,
+      });
+      let r2 = 0;
+      let p2 = 0;
+      let count = 0;
+      const steps = Math.round(60 / DT);
+      for (let i = 0; i < steps; i++) {
+        v.step(DT, geo, null, env, i * DT);
+        v.state.psi = headingDeg * DEG;
+        v.state.r = 0;
+        if (i >= steps / 3) {
+          r2 += v.roll * v.roll;
+          p2 += v.pitch * v.pitch;
+          count++;
+        }
+      }
+      return { rmsRollDeg: Math.sqrt(r2 / count) / DEG, rmsPitchDeg: Math.sqrt(p2 / count) / DEG };
+    };
+
+    const huronChannel = measureModerate(huronDef, 42);
+    const huronBeam = measureModerate(huronDef, 135);
+    const clairBeam = measureModerate(clairDef, 135);
+    console.log(
+      `[waves_girder] moderate 3.6ft chop: huron@42° roll=${huronChannel.rmsRollDeg.toFixed(2)}° pitch=${huronChannel.rmsPitchDeg.toFixed(2)}° | ` +
+        `huron@135° roll=${huronBeam.rmsRollDeg.toFixed(2)}° | clair@135° roll=${clairBeam.rmsRollDeg.toFixed(2)}°`,
+    );
+    expect(huronChannel.rmsRollDeg).toBeLessThan(0.35);
+    expect(huronChannel.rmsPitchDeg).toBeLessThan(0.4);
+    expect(huronBeam.rmsRollDeg).toBeLessThan(0.8);
+    expect(clairBeam.rmsRollDeg).toBeGreaterThan(huronBeam.rmsRollDeg * 2);
+  });
 });

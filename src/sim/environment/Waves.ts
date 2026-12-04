@@ -102,6 +102,7 @@ export function sampleWave(
   north: number,
   time: number,
   depthM: number | null = null,
+  smithDepthM = 0,
 ): WaveSample {
   if (components.length === 0) return ZERO_WAVE;
   const atten = shoreWaveAttenuation(depthM);
@@ -114,13 +115,15 @@ export function sampleWave(
 
   for (let i = 0; i < components.length; i++) {
     const c = components[i]!;
+    const smith = smithDepthM > 0 ? Math.exp(-c.k * smithDepthM) : 1;
+    const amp = c.amp * smith;
     const ph = c.k * (c.dirEast * east + c.dirNorth * north) - c.omega * time + c.phase;
     const s = Math.sin(ph);
     const cs = Math.cos(ph);
-    eta += c.amp * s;
-    slopeEast += c.amp * c.k * c.dirEast * cs;
-    slopeNorth += c.amp * c.k * c.dirNorth * cs;
-    velUp += -c.amp * c.omega * cs;
+    eta += amp * s;
+    slopeEast += amp * c.k * c.dirEast * cs;
+    slopeNorth += amp * c.k * c.dirNorth * cs;
+    velUp += -amp * c.omega * cs;
   }
 
   return {
