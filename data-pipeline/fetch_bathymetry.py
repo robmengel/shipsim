@@ -37,7 +37,10 @@ def fetch_lake(lake: str) -> Path:
     if not archive_path.exists():
         print(f"[fetch] Downloading {url} ...")
         # Python 3.13 on macOS can lack system CA roots; curl uses the OS trust store.
-        subprocess.run(["curl", "-fSL", url, "-o", str(archive_path)], check=True)
+        subprocess.run(
+            ["curl", "-fSL", "--retry", "3", "--retry-delay", "2", url, "-o", str(archive_path)],
+            check=True,
+        )
 
     print(f"[fetch] Extracting {archive_path} -> {RAW_DIR} ...")
     with tarfile.open(archive_path, "r:gz") as tf:

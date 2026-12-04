@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/',
   resolve: {
     alias: {
       '@sim': fileURLToPath(new URL('./src/sim', import.meta.url)),

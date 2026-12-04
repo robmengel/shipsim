@@ -1,0 +1,134 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Cache Lake St. Clair bathymetry tiles
+        id: cache-bathy
+        uses: actions/cache@v4
+        with:
+          path: public/data/bathymetry
+          key: bathymetry-stclair-${{ hashFiles('data-pipeline/**') }}
+
+      - name: Set up Python
+        if: steps.cache-bathy.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: data-pipeline/requirements.txt
+
+      - name: Install data pipeline dependencies
+        if: steps.cache-bathy.outputs.cache-hit != 'true'
+        run: pip install -r data-pipeline/requirements.txt
+
+      - name: Generate Lake St. Clair bathymetry
+        if: steps.cache-bathy.outputs.cache-hit != 'true'
+        run: npm run data:stclair
+
+      - name: Run tests
+        run: npm test -- --run
+
+      - name: Build static bundle
+        env:
+          VITE_BASE_PATH: ${{ vars.VITE_BASE_PATH || '/' }}
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Ensure Cloudflare Pages project exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT_NAME: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'shipsim' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret."
+            exit 1
+          fi
+          API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects"
+          RESP=$(mktemp)
+          trap 'rm -f "$RESP"' EXIT
+          CODE=$(curl -sS -o "$RESP" -w "%{http_code}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "${API}/${PROJECT_NAME}")
+          if [ "$CODE" = "200" ]; then
+            echo "Cloudflare Pages project '${PROJECT_NAME}' exists."
+            exit 0
+          fi
+          if [ "$CODE" != "404" ]; then
+            echo "::error::Failed to check Cloudflare Pages project '${PROJECT_NAME}' (HTTP $CODE):"
+            cat "$RESP"
+            exit 1
+          fi
+          echo "Creating Cloudflare Pages project '${PROJECT_NAME}' (production_branch=master)..."
+          CODE=$(curl -sS -o "$RESP" -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "{\"name\":\"${PROJECT_NAME}\",\"production_branch\":\"master\"}" \
+            "${API}")
+          if [ "$CODE" != "200" ] && [ "$CODE" != "201" ]; then
+            echo "::error::Failed to create Cloudflare Pages project '${PROJECT_NAME}' (HTTP $CODE):"
+            cat "$RESP"
+            exit 1
+          fi
+          echo "Created Cloudflare Pages project '${PROJECT_NAME}'."
+
+      - name: Publish to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+          command: pages deploy dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT || 'shipsim' }} --branch=${{ github.head_ref || github.ref_name }}

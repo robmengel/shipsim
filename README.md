@@ -11,6 +11,17 @@ npm run dev              # http://localhost:5173
 npm test -- --run        # headless sea trials + bathymetry/squat/grounding tests
 ```
 
+## Deploy (Cloudflare Pages)
+Pushes to `master` (and same-repo pull requests) automatically generate and cache the Lake St. Clair bathymetry tiles, run the test suite, build `dist/`, and publish to Cloudflare Pages via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+
+Configure these in **GitHub Repository Settings → Secrets and variables → Actions**:
+- **Secrets (required):**
+  - `CLOUDFLARE_API_TOKEN` — Cloudflare API token with **Account → Cloudflare Pages → Edit**
+  - `CLOUDFLARE_ACCOUNT_ID` — Account ID from the Cloudflare dashboard sidebar
+- **Variables (optional):**
+  - `CLOUDFLARE_PAGES_PROJECT` — Pages project name (defaults to `shipsim`)
+  - `VITE_BASE_PATH` — URL base prefix (defaults to `/`; e.g., `/shipsim/` for subpath hosting; also works locally via `VITE_BASE_PATH=/shipsim/ npm run build`)
+
 ## Controls
 | Key | Action |
 |---|---|

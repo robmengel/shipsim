@@ -14,19 +14,23 @@ export interface VesselChoice {
   };
 }
 
+const RAW_BASE = import.meta.env?.BASE_URL ?? '/';
+const BASE_URL = RAW_BASE.endsWith('/') ? RAW_BASE : `${RAW_BASE}/`;
+export const assetUrl = (path: string): string => `${BASE_URL}${path.replace(/^\/+/, '')}`;
+
 export const CONFIG = {
   lake: 'stclair' as const,
   vessels: [
-    { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: '/data/vessels/huron-carrier.json' },
-    { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: '/data/vessels/clair-runner.json' },
-    { id: 'edmund-fitzgerald', label: 'SS Edmund Fitzgerald (729 ft · 24.5 ft draft)', file: '/data/vessels/edmund-fitzgerald.json' },
-    { id: 'paul-r-tregurtha', label: 'MV Paul R. Tregurtha (1,013.5 ft · 25 ft draft)', file: '/data/vessels/paul-r-tregurtha.json' },
+    { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: assetUrl('data/vessels/huron-carrier.json') },
+    { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: assetUrl('data/vessels/clair-runner.json') },
+    { id: 'edmund-fitzgerald', label: 'SS Edmund Fitzgerald (729 ft · 24.5 ft draft)', file: assetUrl('data/vessels/edmund-fitzgerald.json') },
+    { id: 'paul-r-tregurtha', label: 'MV Paul R. Tregurtha (1,013.5 ft · 25 ft draft)', file: assetUrl('data/vessels/paul-r-tregurtha.json') },
     {
       id: 'atb-mackinac',
       label: 'ATB Mackinac / Superior (531 ft · Pinned Notch)',
       tugBarge: {
-        tugFile: '/data/vessels/great-lakes-tug.json',
-        bargeFile: '/data/vessels/great-lakes-barge.json',
+        tugFile: assetUrl('data/vessels/great-lakes-tug.json'),
+        bargeFile: assetUrl('data/vessels/great-lakes-barge.json'),
         coupling: 'atb',
       },
     },
@@ -34,8 +38,8 @@ export const CONFIG = {
       id: 'itb-mackinac',
       label: 'ITB Mackinac / Superior (531 ft · Rigid Notch)',
       tugBarge: {
-        tugFile: '/data/vessels/great-lakes-tug.json',
-        bargeFile: '/data/vessels/great-lakes-barge.json',
+        tugFile: assetUrl('data/vessels/great-lakes-tug.json'),
+        bargeFile: assetUrl('data/vessels/great-lakes-barge.json'),
         coupling: 'itb',
       },
     },
@@ -43,16 +47,16 @@ export const CONFIG = {
       id: 'hawser-mackinac',
       label: 'Hawser Tow: Mackinac + Superior (90 m wire)',
       tugBarge: {
-        tugFile: '/data/vessels/great-lakes-tug.json',
-        bargeFile: '/data/vessels/great-lakes-barge.json',
+        tugFile: assetUrl('data/vessels/great-lakes-tug.json'),
+        bargeFile: assetUrl('data/vessels/great-lakes-barge.json'),
         coupling: 'hawser',
         hawserLengthM: 90,
       },
     },
   ] satisfies VesselChoice[],
   defaultVesselId: 'huron-carrier',
-  portsFile: '/data/ports/ports.json',
-  bathymetryUrl: '/data/bathymetry/stclair',
+  portsFile: assetUrl('data/ports/ports.json'),
+  bathymetryUrl: assetUrl('data/bathymetry/stclair'),
   spawnId: 'stclair-windmill-pt',
   defaultWeatherId: 'moderate' as const,
   defaultLoadId: 'loaded' as const,

@@ -187,13 +187,14 @@ export class Game {
 
     this.bridge.onWaveField = (info) => this.scene.setWaveField(info.waveComponents, info.hsM);
 
-    const loader = new TileLoader(CONFIG.bathymetryUrl);
+    const bathymetryUrl = new URL(CONFIG.bathymetryUrl, window.location.href).href;
+    const loader = new TileLoader(bathymetryUrl);
     const [waveInfo, depthField] = await Promise.all([
       this.bridge.init(
         spawn.lake,
         resolved.target,
         { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
-        CONFIG.bathymetryUrl,
+        bathymetryUrl,
         CONFIG.defaultWeatherId,
         this.currentLoadId,
         this.currentWaterLevelM,
