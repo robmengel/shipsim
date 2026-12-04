@@ -1,7 +1,8 @@
 // 2D nautical chart minimap with depth-contour shading, shipping channel, wake trail, and own-ship icon.
 
-import type { VesselSnapshot } from '../shared/types';
+import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
 import type { DepthField } from '../sim/bathymetry/DepthField';
+import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { Geo } from '../sim/world/Geo';
 
 const RANGES_KM = [2, 5, 12, 28];
@@ -123,7 +124,7 @@ export class ChartOverlay {
     this.rangeIdx = Math.min(RANGES_KM.length - 1, this.rangeIdx + 1);
   }
 
-  update(v: VesselSnapshot | undefined): void {
+  update(v: VesselSnapshot | undefined, world?: WorldSnapshot): void {
     if (!this.visible || !v) return;
 
     const last = this.trail[this.trail.length - 1];
@@ -185,6 +186,57 @@ export class ChartOverlay {
       });
       ctx.stroke();
       ctx.restore();
+    }
+
+    // Active hawser towline + secondary vessels (e.g. barge under tow or in notch).
+    const pxPerM = SIZE_PX / (2 * halfM);
+    const hawser = world?.couplings?.find(
+      (c) => c.type === 'hawser' && (c.status === 'coupled' || c.status === 'warning'),
+    );
+    if (hawser) {
+      const barge = world!.vessels.find((x) => x.id === hawser.bargeId);
+      if (barge) {
+        const tBittE = v.east + TUG_BITT_FRAC * 38.1 * Math.sin(v.heading);
+        const tBittN = v.north + TUG_BITT_FRAC * 38.1 * Math.cos(v.heading);
+        const bBowE = barge.east + BARGE_BOW_FRAC * 140.2 * Math.sin(barge.heading);
+        const bBowN = barge.north + BARGE_BOW_FRAC * 140.2 * Math.cos(barge.heading);
+        const [p0x, p0y] = toPx(tBittE, tBittN);
+        const [p1x, p1y] = toPx(bBowE, bBowN);
+        ctx.save();
+        ctx.strokeStyle = hawser.loadRatio >= 0.75 ? '#ffd257' : '#d8e3eb';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (world) {
+      for (const other of world.vessels) {
+        if (other.id === v.id) continue;
+        const [ox, oy] = toPx(other.east, other.north);
+        const halfL = Math.max(70.1 * pxPerM, 6);
+        const halfB = Math.max(10.05 * pxPerM, 2.5);
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(other.heading);
+        ctx.fillStyle = other.damage.isGrounded ? '#e03a32' : '#9c4328';
+        ctx.strokeStyle = '#111820';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, -halfL);
+        ctx.lineTo(halfB, -halfL * 0.65);
+        ctx.lineTo(halfB, halfL);
+        ctx.lineTo(-halfB, halfL);
+        ctx.lineTo(-halfB, -halfL * 0.65);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // Own-ship chevron centered in the chart.

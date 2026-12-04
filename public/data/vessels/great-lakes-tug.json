@@ -1,0 +1,109 @@
+{
+  "id": "great-lakes-tug",
+  "name": "MV Mackinac Tug",
+  "description": "125 ft x 38 ft Great Lakes ATB/ITB pusher & ocean/lakes towing tug with elevated pilot tower, twin screws, and Intercon pin housings.",
+  "dimensions": {
+    "length": 38.1,
+    "beam": 11.6,
+    "draft": 4.7,
+    "depth": 6.2,
+    "blockCoefficient": 0.62
+  },
+  "gyrationRadiusFrac": 0.24,
+  "resistance": {
+    "wettedArea": 680,
+    "Ct": 0.0042,
+    "asternFactor": 1.35
+  },
+  "mmg": {
+    "mx": 0.04,
+    "my": 0.14,
+    "Jz": 0.008,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.36,
+    "Yr": 0.045,
+    "Yvvv": -1.607,
+    "Yvvr": 0.379,
+    "Yvrr": -0.391,
+    "Yrrr": 0.008,
+    "Nv": 0.045,
+    "Nr": -0.072,
+    "Nvvv": -0.03,
+    "Nvvr": -0.294,
+    "Nvrr": 0.055,
+    "Nrrr": -0.013
+  },
+  "driveUnits": [
+    {
+      "y": -3.0,
+      "propeller": {
+        "diameter": 2.85,
+        "maxRpm": 195,
+        "rpmRate": 30,
+        "kt": [0.46, -0.36, -0.12],
+        "wakeFraction": 0.24,
+        "thrustDeduction": 0.18,
+        "asternFactor": 0.72
+      },
+      "rudder": {
+        "area": 2.6,
+        "span": 2.2,
+        "aspectRatio": 1.86,
+        "maxAngleDeg": 40,
+        "rateDegPerSec": 6.5,
+        "xR": -0.5,
+        "tR": 0.25,
+        "aH": 0.22,
+        "xH": -0.45,
+        "epsilon": 1.04,
+        "kappa": 0.58,
+        "lR": -0.88,
+        "gammaR": 0.52
+      }
+    },
+    {
+      "y": 3.0,
+      "propeller": {
+        "diameter": 2.85,
+        "maxRpm": 195,
+        "rpmRate": 30,
+        "kt": [0.46, -0.36, -0.12],
+        "wakeFraction": 0.24,
+        "thrustDeduction": 0.18,
+        "asternFactor": 0.72
+      },
+      "rudder": {
+        "area": 2.6,
+        "span": 2.2,
+        "aspectRatio": 1.86,
+        "maxAngleDeg": 40,
+        "rateDegPerSec": 6.5,
+        "xR": -0.5,
+        "tR": 0.25,
+        "aH": 0.22,
+        "xH": -0.45,
+        "epsilon": 1.04,
+        "kappa": 0.58,
+        "lR": -0.88,
+        "gammaR": 0.52
+      }
+    }
+  ],
+  "structural": {
+    "designBendingMomentMNm": 180,
+    "fatigueLimit": 250
+  },
+  "visual": {
+    "style": "tug",
+    "hullColor": "#1d2d3a",
+    "bottomColor": "#7a261e",
+    "deckColor": "#465258",
+    "houseColor": "#f0efe8",
+    "stackColor": "#d96b27",
+    "trimColor": "#f7f6f1",
+    "stackBandColor": "#181a1c"
+  }
+}

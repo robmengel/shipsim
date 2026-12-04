@@ -1,11 +1,12 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
 import type { SpawnSpec } from '../shared/messages';
-import type { ControlInput, WorldSnapshot } from '../shared/types';
+import type { ControlInput, CouplingType, WorldSnapshot } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
+import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { Vessel } from './vessel/Vessel';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
@@ -14,6 +15,7 @@ export class World {
   time = 0;
   readonly geo: Geo;
   readonly vessels = new Map<string, Vessel>();
+  readonly units = new Map<string, TugBargeUnit>();
   depthField: DepthField | null = null;
   readonly env: Environment;
 
@@ -50,13 +52,54 @@ export class World {
     return v;
   }
 
+  spawnTugBarge(
+    id: string,
+    tugDef: VesselDefinition,
+    bargeDef: VesselDefinition,
+    coupling: CouplingType,
+    spawn: SpawnSpec,
+    hawserLengthM?: number,
+  ): TugBargeUnit {
+    const [east, north] = this.geo.toLocal(spawn);
+    const unit = new TugBargeUnit(
+      id,
+      tugDef,
+      bargeDef,
+      coupling,
+      { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
+      hawserLengthM,
+    );
+    unit.step(0, this.geo, this.depthField, this.env, this.time);
+    this.units.set(id, unit);
+    this.vessels.set(unit.tug.id, unit.tug);
+    this.vessels.set(unit.bargeId, unit.barge);
+    return unit;
+  }
+
   setControls(id: string, input: ControlInput): void {
+    const unit = this.units.get(id);
+    if (unit) {
+      unit.setInput(input);
+      return;
+    }
     this.vessels.get(id)?.setInput(input);
   }
 
+  toggleCoupling(id: string): boolean {
+    return this.units.get(id)?.toggleCoupling() ?? false;
+  }
+
   step(dt: number): void {
-    for (const v of this.vessels.values()) {
-      v.step(dt, this.geo, this.depthField, this.env, this.time);
+    const unitVesselIds = new Set<string>();
+    for (const unit of this.units.values()) {
+      unitVesselIds.add(unit.tug.id);
+      unitVesselIds.add(unit.bargeId);
+      unit.step(dt, this.geo, this.depthField, this.env, this.time);
+    }
+    for (const [id, v] of this.vessels) {
+      if (!unitVesselIds.has(id)) {
+        v.step(dt, this.geo, this.depthField, this.env, this.time);
+      }
     }
     this.time += dt;
   }
@@ -71,6 +114,7 @@ export class World {
       windKn: this.env.preset.windKn,
       windFromDeg: this.env.preset.windFromDeg,
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
+      couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
     };
   }
 }

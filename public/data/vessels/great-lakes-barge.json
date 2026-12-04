@@ -1,0 +1,60 @@
+{
+  "id": "great-lakes-barge",
+  "name": "Barge Superior",
+  "description": "460 ft x 66 ft Great Lakes self-unloading bulk barge with deep stern pushing notch, ladder pin racks, skegs, and remote bow thruster.",
+  "dimensions": {
+    "length": 140.2,
+    "beam": 20.1,
+    "draft": 5.5,
+    "depth": 9.6,
+    "blockCoefficient": 0.85
+  },
+  "gyrationRadiusFrac": 0.26,
+  "resistance": {
+    "wettedArea": 3920,
+    "Ct": 0.0026,
+    "asternFactor": 1.5
+  },
+  "mmg": {
+    "mx": 0.025,
+    "my": 0.11,
+    "Jz": 0.006,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.34,
+    "Yr": 0.035,
+    "Yvvv": -1.65,
+    "Yvvr": 0.36,
+    "Yvrr": -0.38,
+    "Yrrr": 0.008,
+    "Nv": 0.028,
+    "Nr": -0.072,
+    "Nvvv": -0.03,
+    "Nvvr": -0.29,
+    "Nvrr": 0.055,
+    "Nrrr": -0.015
+  },
+  "driveUnits": [],
+  "bowThruster": {
+    "x": 58.0,
+    "maxThrust": 110000,
+    "rampTime": 3.5,
+    "fadeSpeed": 1.8
+  },
+  "visual": {
+    "style": "barge",
+    "hullColor": "#68241e",
+    "bottomColor": "#2a1d1b",
+    "deckColor": "#7b3d2b",
+    "houseColor": "#eceae2",
+    "stackColor": "#181a1c",
+    "trimColor": "#f3f2ec",
+    "hatchCount": 14,
+    "notch": {
+      "depth": 16.5,
+      "halfWidth": 6.2
+    }
+  }
+}

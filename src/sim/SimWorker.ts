@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
-import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
+import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
 import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
 import type { WeatherId } from './environment/Weather';
@@ -19,7 +19,8 @@ let world: World | null = null;
 let tileLoader: TileLoader | null = null;
 let initArgs: {
   lake: LakeId;
-  vessel: VesselDefinition;
+  vessel?: VesselDefinition;
+  tugBarge?: TugBargeSpawnConfig;
   spawn: SpawnSpec;
   bathymetryUrl?: string;
   weather: WeatherId;
@@ -35,7 +36,18 @@ const PLAYER_ID = 'player';
 function build(): void {
   if (!initArgs) return;
   world = new World(initArgs.lake, tileLoader?.depthField ?? null, initArgs.weather, initArgs.seed);
-  world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
+  if (initArgs.tugBarge) {
+    world.spawnTugBarge(
+      PLAYER_ID,
+      initArgs.tugBarge.tug,
+      initArgs.tugBarge.barge,
+      initArgs.tugBarge.coupling,
+      initArgs.spawn,
+      initArgs.tugBarge.hawserLengthM,
+    );
+  } else if (initArgs.vessel) {
+    world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
+  }
   stepper.reset();
 }
 
@@ -47,6 +59,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         initArgs = {
           lake: msg.lake,
           vessel: msg.vessel,
+          tugBarge: msg.tugBarge,
           spawn: msg.spawn,
           bathymetryUrl: msg.bathymetryUrl,
           weather: msg.weather ?? 'moderate',
@@ -69,7 +82,13 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
       case 'respawn': {
         if (initArgs) {
           initArgs.spawn = msg.spawn;
-          if (msg.vessel) initArgs.vessel = msg.vessel;
+          if (msg.tugBarge) {
+            initArgs.tugBarge = msg.tugBarge;
+            initArgs.vessel = undefined;
+          } else if (msg.vessel) {
+            initArgs.vessel = msg.vessel;
+            initArgs.tugBarge = undefined;
+          }
           tileLoader?.ensureAround(msg.spawn.lat, msg.spawn.lon);
           build();
         }
@@ -90,6 +109,9 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
       }
       case 'controls':
         world?.setControls(msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId, msg.input);
+        break;
+      case 'toggleCoupling':
+        world?.toggleCoupling(PLAYER_ID);
         break;
       case 'setTimeScale':
         timeScale = msg.timeScale;

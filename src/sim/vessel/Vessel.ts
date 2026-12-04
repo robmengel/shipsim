@@ -15,8 +15,13 @@ import {
 import { evaluateHullGirder } from '../damage/HullGirder';
 import type { Environment } from '../environment/Environment';
 import { windForces, type WindSample } from '../environment/Wind';
-import { hullForces } from '../hydro/Maneuvering';
-import { createSeakeepingState, stepSeakeeping, type SeakeepingState } from '../hydro/Seakeeping';
+import { hullForces, type Forces3 } from '../hydro/Maneuvering';
+import {
+  createSeakeepingState,
+  stepSeakeeping,
+  type SeakeepingState,
+  type SeakeepingStepResult,
+} from '../hydro/Seakeeping';
 import { DEEP_WATER_MULTIPLIERS, shallowWaterMultipliers, type ShallowMultipliers } from '../hydro/ShallowWater';
 import { computeSquat, ZERO_SQUAT } from '../hydro/Squat';
 import type { Geo } from '../world/Geo';
@@ -44,7 +49,7 @@ export interface ActuatorState {
   thruster: number;
 }
 
-interface GroundingStepContext {
+export interface GroundingStepContext {
   sample: GroundingSample;
   effectiveDraft: number;
   heaveMotion: number;
@@ -52,21 +57,32 @@ interface GroundingStepContext {
   roll: number;
 }
 
-interface EnvStepContext {
+export interface EnvStepContext {
   wind: WindSample;
   addedResistanceX: number;
 }
 
-type Vec6 = [number, number, number, number, number, number];
+export interface StepContext {
+  shallow: ShallowMultipliers;
+  groundingCtx: GroundingStepContext | null;
+  envCtx: EnvStepContext | null;
+  sea: SeakeepingStepResult | null;
+  girderStress: number;
+  girderHogging: boolean;
+  effectiveDraft: number;
+  floodSinkage: number;
+}
+
+export type Vec6 = [number, number, number, number, number, number];
 
 export class Vessel {
   readonly L: number;
   readonly B: number;
   readonly mass: number;
   readonly Iz: number;
-  private readonly mxA: number;
-  private readonly myA: number;
-  private readonly JzA: number;
+  readonly mxA: number;
+  readonly myA: number;
+  readonly JzA: number;
 
   state: VesselState;
   act: ActuatorState;
@@ -107,13 +123,14 @@ export class Vessel {
     this.input = { ...input };
   }
 
-  step(
+  prepareStep(
     dt: number,
     geo?: Geo,
     depthField?: DepthField | null,
     env?: Environment | null,
     simTime = 0,
-  ): void {
+    inputOverride?: ControlInput,
+  ): StepContext | null {
     const { draft: designDraft, depth: depthMoulded, blockCoefficient: Cb } = this.def.dimensions;
     const st = this.state;
 
@@ -131,10 +148,10 @@ export class Vessel {
       this.heave = -Math.min(bedSink, depthMoulded * 0.9);
       this.ukc = 0;
       this.squat = 0;
-      return;
+      return null;
     }
 
-    this.updateActuators(dt);
+    this.updateActuators(dt, inputOverride);
 
     const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
     const effectiveDraft = designDraft + floodSinkage;
@@ -142,12 +159,13 @@ export class Vessel {
     let waveHeave = 0;
     let wavePitch = 0;
     let waveRoll = 0;
+    let sea: SeakeepingStepResult | null = null;
     let envCtx: EnvStepContext | null = null;
     let girderStress = 0;
     let girderHogging = true;
 
     if (env && dt > 0) {
-      const sea = stepSeakeeping(
+      sea = stepSeakeeping(
         this.seakeeping,
         this.def,
         env,
@@ -225,47 +243,69 @@ export class Vessel {
     }
 
     this.heave = -floodSinkage + heaveMotion;
-
-    if (dt > 0) {
-      this.integrate(dt, shallow, groundingCtx, envCtx);
-
-      const gf = groundingCtx
-        ? computeGroundingForces(
-            groundingCtx.sample,
-            this.state.psi,
-            this.state.u,
-            this.state.v,
-            this.state.r,
-            groundingCtx.effectiveDraft,
-            groundingCtx.heaveMotion,
-            groundingCtx.pitch,
-            groundingCtx.roll,
-            this.mass,
-            this.L,
-            this.B,
-          )
-        : { scrapePowerW: 0, maxLocalSpeed: 0 };
-
-      stepDamageModel(
-        this.damage,
-        gf.scrapePowerW,
-        gf.maxLocalSpeed,
-        this.ukc,
-        girderStress,
-        girderHogging,
-        this.def.structural?.fatigueLimit ?? 100,
-        this.mass,
-        this.L,
-        this.B,
-        depthMoulded,
-        designDraft,
-        dt,
-      );
-    }
+    return {
+      shallow,
+      groundingCtx,
+      envCtx,
+      sea,
+      girderStress,
+      girderHogging,
+      effectiveDraft,
+      floodSinkage,
+    };
   }
 
-  private updateActuators(dt: number): void {
-    const inp = this.damage.isBroken ? NEUTRAL_INPUT : this.input;
+  finishDamageStep(dt: number, ctx: StepContext): void {
+    const { draft: designDraft, depth: depthMoulded } = this.def.dimensions;
+    const gf = ctx.groundingCtx
+      ? computeGroundingForces(
+          ctx.groundingCtx.sample,
+          this.state.psi,
+          this.state.u,
+          this.state.v,
+          this.state.r,
+          ctx.groundingCtx.effectiveDraft,
+          this.heave + ctx.floodSinkage,
+          this.pitch,
+          this.roll,
+          this.mass,
+          this.L,
+          this.B,
+        )
+      : { scrapePowerW: 0, maxLocalSpeed: 0 };
+
+    stepDamageModel(
+      this.damage,
+      gf.scrapePowerW,
+      gf.maxLocalSpeed,
+      this.ukc,
+      ctx.girderStress,
+      ctx.girderHogging,
+      this.def.structural?.fatigueLimit ?? 100,
+      this.mass,
+      this.L,
+      this.B,
+      depthMoulded,
+      designDraft,
+      dt,
+    );
+  }
+
+  step(
+    dt: number,
+    geo?: Geo,
+    depthField?: DepthField | null,
+    env?: Environment | null,
+    simTime = 0,
+  ): void {
+    const ctx = this.prepareStep(dt, geo, depthField, env, simTime);
+    if (!ctx || dt <= 0) return;
+    this.integrate(dt, ctx);
+    this.finishDamageStep(dt, ctx);
+  }
+
+  private updateActuators(dt: number, inputOverride?: ControlInput): void {
+    const inp = this.damage.isBroken ? NEUTRAL_INPUT : (inputOverride ?? this.input);
     this.def.driveUnits.forEach((du, i) => {
       const p = du.propeller;
       const target = clamp(inp.throttle, -1, 1) * p.maxRpm;
@@ -285,9 +325,12 @@ export class Vessel {
     v: number,
     r: number,
     shallow: ShallowMultipliers = DEEP_WATER_MULTIPLIERS,
-  ): { X: number; Y: number; N: number } {
+    hullDragScale = 1,
+  ): Forces3 {
     const h = hullForces(this.def, u, v, r, shallow);
-    let { X, Y, N } = h;
+    let X = h.X * hullDragScale;
+    let Y = h.Y * hullDragScale;
+    let N = h.N * hullDragScale;
 
     this.def.driveUnits.forEach((du, i) => {
       const p = du.propeller;
@@ -314,17 +357,20 @@ export class Vessel {
     return { X, Y, N };
   }
 
-  private derivs(
-    s: Vec6,
+  totalForcesAt(
+    psi: number,
+    u: number,
+    v: number,
+    r: number,
     shallow: ShallowMultipliers,
     groundingCtx: GroundingStepContext | null,
     envCtx: EnvStepContext | null,
-  ): Vec6 {
-    const [, , psi, u, v, r] = s;
-    const f = this.forces(u, v, r, shallow);
+    hullDragScale = 1,
+  ): Forces3 {
+    const f = this.forces(u, v, r, shallow, hullDragScale);
     if (envCtx) {
       const wf = windForces(this.def, psi, u, v, envCtx.wind.eastMs, envCtx.wind.northMs);
-      f.X += wf.X + envCtx.addedResistanceX;
+      f.X += wf.X + envCtx.addedResistanceX * hullDragScale;
       f.Y += wf.Y;
       f.N += wf.N;
     }
@@ -347,10 +393,21 @@ export class Vessel {
       f.Y += gf.Y;
       f.N += gf.N;
     }
+    return f;
+  }
+
+  bodyDerivs(s: Vec6, ctx: StepContext, extForce?: Forces3, hullDragScale = 1): Vec6 {
+    const [, , psi, u, v, r] = s;
+    const f = this.totalForcesAt(psi, u, v, r, ctx.shallow, ctx.groundingCtx, ctx.envCtx, hullDragScale);
+    if (extForce) {
+      f.X += extForce.X;
+      f.Y += extForce.Y;
+      f.N += extForce.N;
+    }
 
     const m = this.mass;
-    const myEff = this.myA * shallow.myMult;
-    const jzEff = this.JzA * shallow.jzMult;
+    const myEff = this.myA * ctx.shallow.myMult;
+    const jzEff = this.JzA * ctx.shallow.jzMult;
     const du = (f.X + (m + myEff) * v * r) / (m + this.mxA);
     const dv = (f.Y - (m + this.mxA) * u * r) / (m + myEff);
     const dr = f.N / (this.Iz + jzEff);
@@ -359,19 +416,14 @@ export class Vessel {
     return [u * s0 + v * c0, u * c0 - v * s0, r, du, dv, dr];
   }
 
-  private integrate(
-    dt: number,
-    shallow: ShallowMultipliers,
-    groundingCtx: GroundingStepContext | null,
-    envCtx: EnvStepContext | null,
-  ): void {
+  integrate(dt: number, ctx: StepContext, hullDragScale = 1): void {
     const st = this.state;
     const y: Vec6 = [st.east, st.north, st.psi, st.u, st.v, st.r];
     const add = (a: Vec6, b: Vec6, k: number): Vec6 => a.map((x, i) => x + b[i]! * k) as Vec6;
-    const k1 = this.derivs(y, shallow, groundingCtx, envCtx);
-    const k2 = this.derivs(add(y, k1, dt / 2), shallow, groundingCtx, envCtx);
-    const k3 = this.derivs(add(y, k2, dt / 2), shallow, groundingCtx, envCtx);
-    const k4 = this.derivs(add(y, k3, dt), shallow, groundingCtx, envCtx);
+    const k1 = this.bodyDerivs(y, ctx, undefined, hullDragScale);
+    const k2 = this.bodyDerivs(add(y, k1, dt / 2), ctx, undefined, hullDragScale);
+    const k3 = this.bodyDerivs(add(y, k2, dt / 2), ctx, undefined, hullDragScale);
+    const k4 = this.bodyDerivs(add(y, k3, dt), ctx, undefined, hullDragScale);
     const out = y.map((x, i) => x + (dt / 6) * (k1[i]! + 2 * k2[i]! + 2 * k3[i]! + k4[i]!)) as Vec6;
     [st.east, st.north, st.psi, st.u, st.v, st.r] = out;
     st.psi = wrap2Pi(st.psi);

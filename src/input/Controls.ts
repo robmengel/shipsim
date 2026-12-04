@@ -16,6 +16,7 @@ import { CONFIG } from '../app/config';
 
 export type UiAction =
   | 'camera'
+  | 'toggleCoupling'
   | 'timeUp'
   | 'timeDown'
   | 'pause'
@@ -27,6 +28,7 @@ export type UiAction =
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
+  KeyU: 'toggleCoupling',
   BracketRight: 'timeUp',
   BracketLeft: 'timeDown',
   KeyP: 'pause',
@@ -45,11 +47,16 @@ export class Controls {
 
   constructor(
     target: Window,
-    private readonly maxRudder = 35 * DEG,
+    private maxRudder = 35 * DEG,
   ) {
     target.addEventListener('keydown', (e) => this.keyDown(e));
     target.addEventListener('keyup', (e) => this.held.delete(e.code));
     target.addEventListener('blur', () => this.held.clear());
+  }
+
+  setMaxRudder(maxRudderRad: number): void {
+    this.maxRudder = maxRudderRad;
+    this.input.rudder = clamp(this.input.rudder, -maxRudderRad, maxRudderRad);
   }
 
   reset(): void {

@@ -99,7 +99,7 @@ export interface ThrusterDef {
 }
 
 export interface VisualDef {
-  style: 'laker' | 'fitzgerald';
+  style: 'laker' | 'fitzgerald' | 'tug' | 'barge';
   hullColor: string;
   bottomColor: string;
   deckColor: string;
@@ -108,6 +108,7 @@ export interface VisualDef {
   trimColor?: string;
   stackBandColor?: string;
   hatchCount?: number;
+  notch?: { depth: number; halfWidth: number };
 }
 
 export interface StructuralDef {

@@ -1,9 +1,17 @@
 // Global tunables.
 
+import type { CouplingType } from '../shared/types';
+
 export interface VesselChoice {
   id: string;
   label: string;
-  file: string;
+  file?: string;
+  tugBarge?: {
+    tugFile: string;
+    bargeFile: string;
+    coupling: CouplingType;
+    hawserLengthM?: number;
+  };
 }
 
 export const CONFIG = {
@@ -12,6 +20,34 @@ export const CONFIG = {
     { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: '/data/vessels/huron-carrier.json' },
     { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: '/data/vessels/clair-runner.json' },
     { id: 'edmund-fitzgerald', label: 'SS Edmund Fitzgerald (729 ft · 24.5 ft draft)', file: '/data/vessels/edmund-fitzgerald.json' },
+    {
+      id: 'atb-mackinac',
+      label: 'ATB Mackinac / Superior (531 ft · Pinned Notch)',
+      tugBarge: {
+        tugFile: '/data/vessels/great-lakes-tug.json',
+        bargeFile: '/data/vessels/great-lakes-barge.json',
+        coupling: 'atb',
+      },
+    },
+    {
+      id: 'itb-mackinac',
+      label: 'ITB Mackinac / Superior (531 ft · Rigid Notch)',
+      tugBarge: {
+        tugFile: '/data/vessels/great-lakes-tug.json',
+        bargeFile: '/data/vessels/great-lakes-barge.json',
+        coupling: 'itb',
+      },
+    },
+    {
+      id: 'hawser-mackinac',
+      label: 'Hawser Tow: Mackinac + Superior (90 m wire)',
+      tugBarge: {
+        tugFile: '/data/vessels/great-lakes-tug.json',
+        bargeFile: '/data/vessels/great-lakes-barge.json',
+        coupling: 'hawser',
+        hawserLengthM: 90,
+      },
+    },
   ] satisfies VesselChoice[],
   defaultVesselId: 'huron-carrier',
   portsFile: '/data/ports/ports.json',

@@ -15,6 +15,7 @@ export class CameraRig {
   private needsOrbitSeat = true;
   private topHeight = 900;
   private vesselLength = 61;
+  private focusForwardM = 0;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
 
@@ -42,6 +43,10 @@ export class CameraRig {
     this.needsOrbitSeat = true;
   }
 
+  setFocusOffsetForward(forwardM: number): void {
+    this.focusForwardM = forwardM;
+  }
+
   cycle(): void {
     const i = CAMERA_MODES.indexOf(this.mode);
     this.setMode(CAMERA_MODES[(i + 1) % CAMERA_MODES.length]!);
@@ -66,12 +71,18 @@ export class CameraRig {
   update(ship: THREE.Object3D, bridgeEye: THREE.Vector3, dt: number): void {
     ship.updateMatrixWorld(true);
     const L = this.vesselLength;
-    const target = this.tmp.copy(ship.position).setY(Math.max(4, L * 0.06));
+    const focusY = Math.max(4, L * 0.06);
+    const target =
+      this.focusForwardM !== 0
+        ? ship.localToWorld(this.tmp.set(0, focusY, -this.focusForwardM))
+        : this.tmp.copy(ship.position).setY(focusY);
 
     switch (this.mode) {
       case 'orbit': {
         if (this.needsOrbitSeat || !this.hasTarget) {
-          this.camera.position.copy(ship.localToWorld(this.tmp2.set(-1.05 * L, 0.52 * L, 1.72 * L)));
+          this.camera.position.copy(
+            ship.localToWorld(this.tmp2.set(-1.05 * L, 0.52 * L, 1.72 * L - this.focusForwardM)),
+          );
           this.needsOrbitSeat = false;
         } else {
           this.camera.position.add(this.tmp2.copy(target).sub(this.lastTarget));
@@ -81,10 +92,10 @@ export class CameraRig {
         break;
       }
       case 'chase': {
-        const desired = ship.localToWorld(this.tmp2.set(0, 0.45 * L, 1.8 * L));
+        const desired = ship.localToWorld(this.tmp2.set(0, 0.45 * L, 1.8 * L - this.focusForwardM));
         const k = 1 - Math.exp(-dt * 2.5);
         this.camera.position.lerp(desired, this.hasTarget ? k : 1);
-        this.camera.lookAt(ship.localToWorld(new THREE.Vector3(0, 4, -0.65 * L)));
+        this.camera.lookAt(ship.localToWorld(new THREE.Vector3(0, 4, -0.65 * L - this.focusForwardM)));
         break;
       }
       case 'bridge': {

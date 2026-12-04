@@ -4,7 +4,7 @@
 1. ✅ **Drive a ship** — MMG 3DOF model, 200 ft test boat, flat water, cameras, HUD, worker sim.
 2. ✅ **Lake St. Clair bathymetry** — NOAA NCEI depth tiles, 3D shoreline & shoal-tinted water, 2D nautical chart minimap, shallow-water derivatives, Barrass squat, grounding, hull damage & flooding.
 3. ✅ **Waves, seakeeping & hull breakup** — 500 ft freighter (`MV Huron Carrier`), Froude hull-speed drag, 16-component JONSWAP waves (CPU + GPU whitecaps), 11-station strip seakeeping, windage, hogging/sagging/slamming stress & midship breakup.
-4. ⏳ Tug-barge units (ITB, ATB, hawser tow).
+4. ✅ **Tug-barge units** — ITB rigid notch, ATB pinned notch with free pitch & pin limits, hawser tow with catenary/snap parting, elevated-tower tug & notched barge 3D models, 3D tow wire, and coupling HUD/chart.
 5. Scale up: 1000-footer + upper-lakes bathymetry and ports.
 
 ## v1 — Driving ships

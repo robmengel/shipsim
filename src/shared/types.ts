@@ -63,6 +63,27 @@ export interface VesselSnapshot {
   input: ControlInput;
 }
 
+export type CouplingType = 'itb' | 'atb' | 'hawser';
+export type CouplingStatus = 'coupled' | 'warning' | 'disconnected' | 'parted';
+
+export interface CouplingSnapshot {
+  type: CouplingType;
+  status: CouplingStatus;
+  tugId: string;
+  bargeId: string;
+  /** Normalized load ratio (0..1+, >= 1 exceeds limit). */
+  loadRatio: number;
+  /** Coupling force magnitude (N): pin thrust/shear or hawser tension. */
+  forceN: number;
+  /** Relative pitch (tug - barge) in rad (ATB pin articulation). */
+  relPitchRad: number;
+  /** Cumulative coupling fatigue (0..100%). */
+  fatigue: number;
+  /** Hawser paid-out wire length & current 3D fairlead distance (m). */
+  hawserLengthM?: number;
+  hawserSpanM?: number;
+}
+
 export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
@@ -72,4 +93,5 @@ export interface WorldSnapshot {
   windKn: number;
   windFromDeg: number;
   vessels: VesselSnapshot[];
+  couplings: CouplingSnapshot[];
 }

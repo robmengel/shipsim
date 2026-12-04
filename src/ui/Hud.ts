@@ -38,6 +38,7 @@ X        engine stop
 A/D ←/→  wheel (hold)
 Space    rudder midships
 Q/E      bow thruster port/stbd
+U        uncouple / couple
 C camera   [ ] time   P pause
 M chart    -/= zoom   R reset
 H hide help · drag to orbit`;
@@ -139,21 +140,58 @@ export class Hud {
     const depthStr =
       v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${v.depth.toFixed(1)} m)`;
 
+    const coupling = world.couplings?.[0];
+    const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
+    const minUkcVal =
+      bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc)
+        ? bargeSnap.ukc
+        : v.ukc;
+    const minUkcIsBarge = Boolean(
+      bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc),
+    );
+    const anyGrounded = v.damage.isGrounded || Boolean(bargeSnap?.damage.isGrounded);
+
     let ukcStr = '--';
-    if (v.ukc !== null) {
-      const ft = mToFt(v.ukc).toFixed(1);
-      const sqStr = v.squat >= 0.05 ? ` · sq ${mToFt(v.squat).toFixed(1)}ft` : '';
-      if (v.damage.isGrounded) {
-        ukcStr = `<span class="bad">${ft} ft AGROUND</span>`;
-      } else if (v.ukc < 0.6) {
-        ukcStr = `<span class="warn">${ft} ft SHOAL</span>${sqStr}`;
+    if (minUkcVal !== null) {
+      const ft = mToFt(minUkcVal).toFixed(1);
+      const sqMax = Math.max(v.squat, bargeSnap?.squat ?? 0);
+      const sqStr = sqMax >= 0.05 ? ` · sq ${mToFt(sqMax).toFixed(1)}ft` : '';
+      const who = minUkcIsBarge ? ' (barge)' : '';
+      if (anyGrounded) {
+        ukcStr = `<span class="bad">${ft} ft AGROUND${who}</span>`;
+      } else if (minUkcVal < 0.6) {
+        ukcStr = `<span class="warn">${ft} ft SHOAL${who}</span>${sqStr}`;
       } else {
-        ukcStr = `${ft} ft${sqStr}`;
+        ukcStr = `${ft} ft${who}${sqStr}`;
       }
     }
 
     const seasStr = `${mToFt(world.hsM).toFixed(1)} ft · ${world.windKn.toFixed(0)} kn @ ${String(world.windFromDeg).padStart(3, '0')}°`;
     const attStr = `${radToDeg(v.roll).toFixed(1)}° / ${radToDeg(v.pitch).toFixed(1)}°`;
+
+    let couplingRow = '';
+    if (coupling) {
+      const pct = (coupling.loadRatio * 100).toFixed(0);
+      let txt: string;
+      if (coupling.status === 'parted') {
+        txt = '<span class="bad">HAWSER PARTED</span>';
+      } else if (coupling.status === 'disconnected') {
+        const tag = coupling.type === 'hawser' ? 'SLIPPED' : 'DISCONNECTED';
+        txt = `<span class="bad">${tag}</span>`;
+      } else {
+        const raw =
+          coupling.type === 'itb'
+            ? `ITB NOTCH · ${pct}%`
+            : coupling.type === 'atb'
+              ? `ATB PINS · ${pct}% · Δ${Math.abs(radToDeg(coupling.relPitchRad)).toFixed(1)}°`
+              : `HAWSER · ${pct}% · ${(coupling.forceN / 1000).toFixed(0)} kN`;
+        txt =
+          coupling.status === 'warning' || coupling.loadRatio >= 0.72
+            ? `<span class="warn">${raw}</span>`
+            : raw;
+      }
+      couplingRow = `<div class="row"><span class="lbl">COUPLING</span><span>${txt}</span></div>`;
+    }
 
     let stressStr: string;
     if (v.damage.isBroken) {
@@ -194,6 +232,7 @@ export class Hud {
       <div class="row"><span class="lbl">SEAS</span><span>${seasStr}</span></div>
       <div class="row"><span class="lbl">ROLL / PITCH</span><span>${attStr}</span></div>
       <div class="row"><span class="lbl">STRESS</span><span>${stressStr}</span></div>
+      ${couplingRow}
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
 
@@ -215,11 +254,20 @@ export class Hud {
     const side = (x: number) => (Math.abs(x) < 0.005 ? 'MID' : x > 0 ? 'STBD' : 'PORT');
     this.rudderTxt.innerHTML = `<span class="lbl">RUDDER</span><span>${side(rAct)} ${Math.abs(radToDeg(rAct)).toFixed(1)}° (cmd ${Math.abs(radToDeg(v.input.rudder)).toFixed(0)}° ${side(v.input.rudder)})</span>`;
 
-    // Bow thruster.
-    const th = v.thruster * 50;
+    // Bow thruster (shows NO LINK when tug-barge is hawser-towing or uncoupled).
+    const thrusterLinked =
+      !coupling ||
+      ((coupling.type === 'itb' || coupling.type === 'atb') &&
+        (coupling.status === 'coupled' || coupling.status === 'warning'));
+    const th = thrusterLinked ? v.thruster * 50 : 0;
     this.thrFill.style.left = `${50 + Math.min(0, th)}%`;
     this.thrFill.style.width = `${Math.abs(th)}%`;
-    this.thrTxt.innerHTML = `<span class="lbl">BOW THRUSTER</span><span>${Math.abs(v.thruster) < 0.02 ? 'OFF' : `${(Math.abs(v.thruster) * 100).toFixed(0)}% ${v.thruster > 0 ? 'STBD' : 'PORT'}`}</span>`;
+    const thrLabel = !thrusterLinked
+      ? '<span class="lbl">NO LINK</span>'
+      : Math.abs(v.thruster) < 0.02
+        ? 'OFF'
+        : `${(Math.abs(v.thruster) * 100).toFixed(0)}% ${v.thruster > 0 ? 'STBD' : 'PORT'}`;
+    this.thrTxt.innerHTML = `<span class="lbl">BOW THRUSTER</span><span>${thrLabel}</span>`;
 
     // Engine order (yellow) vs actual RPM (blue).
     const rpm = v.rpm.reduce((x, y) => x + y, 0) / Math.max(v.rpm.length, 1);

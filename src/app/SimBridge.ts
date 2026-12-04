@@ -1,13 +1,19 @@
 // Main-thread side of the worker protocol. Sends inputs, receives snapshots and
 // interpolates vessel pose & simTime between the last two snapshots.
 
-import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
+import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
 import type { ControlInput, VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { clamp, lerp, lerpAngle } from '../sim/core/math';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { WeatherId } from '../sim/environment/Weather';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import type { LakeId } from '../sim/world/Geo';
+
+export type VesselTarget = VesselDefinition | TugBargeSpawnConfig;
+
+function isTugBargeTarget(t: VesselTarget): t is TugBargeSpawnConfig {
+  return 'coupling' in t;
+}
 
 interface Stamped {
   snap: WorldSnapshot;
@@ -34,20 +40,31 @@ export class SimBridge {
 
   init(
     lake: LakeId,
-    vessel: VesselDefinition,
+    target: VesselTarget,
     spawn: SpawnSpec,
     bathymetryUrl?: string,
     weather?: WeatherId,
   ): Promise<WaveFieldInfo> {
     return new Promise((resolve) => {
       this.readyResolve = resolve;
-      this.send({ type: 'init', lake, vessel, spawn, bathymetryUrl, weather });
+      this.send({
+        type: 'init',
+        lake,
+        ...(isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }),
+        spawn,
+        bathymetryUrl,
+        weather,
+      });
     });
   }
 
-  respawn(spawn: SpawnSpec, vessel?: VesselDefinition): void {
+  respawn(spawn: SpawnSpec, target?: VesselTarget): void {
     this.prev = this.curr = null;
-    this.send({ type: 'respawn', spawn, vessel });
+    this.send({
+      type: 'respawn',
+      spawn,
+      ...(target ? (isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }) : {}),
+    });
   }
 
   setWeather(weather: WeatherId): void {
@@ -56,6 +73,9 @@ export class SimBridge {
 
   sendControls(input: ControlInput): void {
     this.send({ type: 'controls', vesselId: 'player', input });
+  }
+  toggleCoupling(): void {
+    this.send({ type: 'toggleCoupling' });
   }
   setTimeScale(timeScale: number): void {
     this.send({ type: 'setTimeScale', timeScale });
