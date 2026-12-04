@@ -91,6 +91,9 @@ export function computeGroundingGeometry(
   squatTrimRad: number,
   L: number,
   B: number,
+  waveHeave = 0,
+  wavePitch = 0,
+  waveRoll = 0,
 ): GroundingGeometry {
   if (sample.stations.length === 0) {
     return { minUkc: null, maxPen: 0, groundLift: 0, groundPitch: 0, groundRoll: 0 };
@@ -104,7 +107,8 @@ export function computeGroundingGeometry(
   let hits = 0;
 
   for (const s of sample.stations) {
-    const keelDepth = effectiveDraft + squatMean - s.x * squatTrimRad;
+    const keelDepth =
+      effectiveDraft + squatMean - waveHeave - s.x * (squatTrimRad + wavePitch) + s.y * waveRoll;
     const ukc = s.waterDepth - keelDepth;
     if (ukc < minUkc) minUkc = ukc;
     if (ukc < 0) {

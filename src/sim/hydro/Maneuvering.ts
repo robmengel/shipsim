@@ -5,7 +5,7 @@
 // speed that includes the rotational velocity at the ends, Ueff = sqrt(u^2 + v^2 + (rL/2)^2),
 // which keeps v' and r' bounded and degrades gracefully into cross-flow drag at rest.
 
-import { RHO_FRESH } from '../../shared/units';
+import { G, RHO_FRESH } from '../../shared/units';
 import type { VesselDefinition } from '../vessel/VesselDefinition';
 import { DEEP_WATER_MULTIPLIERS, type ShallowMultipliers } from './ShallowWater';
 
@@ -35,10 +35,15 @@ export function hullForces(
   const vp2 = vp * vp;
   const rp2 = rp * rp;
 
-  // Resistance on wetted area (more physical than R'0 for shallow, beamy hulls),
-  // plus a small linear term so the hull eventually comes to rest.
+  // Wetted-area frictional resistance plus Froude-number wave-making ("hull speed") drag.
   const res = def.resistance;
-  const k = 0.5 * RHO_FRESH * res.wettedArea * res.Ct * (u < 0 ? res.asternFactor : 1) * shallow.resistanceMult;
+  const Fn = Math.abs(u) / Math.sqrt(G * Math.max(L, 1));
+  const FnCrit = Math.max(0.16, 0.5 - 0.33 * def.dimensions.blockCoefficient);
+  const cw =
+    0.0012 * (Fn / FnCrit) ** 4 +
+    0.012 * Math.max(0, (Fn - FnCrit) / Math.max(0.4 - FnCrit, 0.08)) ** 3;
+  const ctEff = res.Ct + cw;
+  const k = 0.5 * RHO_FRESH * res.wettedArea * ctEff * (u < 0 ? res.asternFactor : 1) * shallow.resistanceMult;
   const resistance = k * u * Math.abs(u) + k * 0.1 * u;
 
   const X = q * (c.Xvv * vp2 + c.Xvr * vp * rp + c.Xrr * rp2 + c.Xvvvv * vp2 * vp2) - resistance;

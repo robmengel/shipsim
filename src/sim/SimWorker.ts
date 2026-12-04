@@ -4,6 +4,7 @@
 import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
 import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
+import type { WeatherId } from './environment/Weather';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { World } from './World';
 import type { LakeId } from './world/Geo';
@@ -16,7 +17,14 @@ const post = (msg: WorkerToMain): void => ctx.postMessage(msg);
 
 let world: World | null = null;
 let tileLoader: TileLoader | null = null;
-let initArgs: { lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec; bathymetryUrl?: string } | null = null;
+let initArgs: {
+  lake: LakeId;
+  vessel: VesselDefinition;
+  spawn: SpawnSpec;
+  bathymetryUrl?: string;
+  weather: WeatherId;
+  seed: number;
+} | null = null;
 const stepper = new FixedStep(1 / SIM_HZ);
 let timeScale = 1;
 let paused = false;
@@ -26,7 +34,7 @@ const PLAYER_ID = 'player';
 
 function build(): void {
   if (!initArgs) return;
-  world = new World(initArgs.lake, tileLoader?.depthField ?? null);
+  world = new World(initArgs.lake, tileLoader?.depthField ?? null, initArgs.weather, initArgs.seed);
   world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
   stepper.reset();
 }
@@ -41,6 +49,8 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           vessel: msg.vessel,
           spawn: msg.spawn,
           bathymetryUrl: msg.bathymetryUrl,
+          weather: msg.weather ?? 'moderate',
+          seed: msg.seed ?? 20261204,
         };
         if (msg.bathymetryUrl) {
           tileLoader = new TileLoader(msg.bathymetryUrl);
@@ -49,14 +59,32 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           tileLoader = null;
         }
         build();
-        post({ type: 'ready' });
+        post({
+          type: 'ready',
+          waveComponents: world!.env.waveComponents,
+          hsM: world!.env.preset.hsM,
+        });
         break;
       }
       case 'respawn': {
         if (initArgs) {
           initArgs.spawn = msg.spawn;
+          if (msg.vessel) initArgs.vessel = msg.vessel;
           tileLoader?.ensureAround(msg.spawn.lat, msg.spawn.lon);
           build();
+        }
+        break;
+      }
+      case 'setWeather': {
+        if (initArgs && world) {
+          initArgs.weather = msg.weather;
+          if (msg.seed !== undefined) initArgs.seed = msg.seed;
+          world.env.setWeather(initArgs.weather, initArgs.seed);
+          post({
+            type: 'waveField',
+            waveComponents: world.env.waveComponents,
+            hsM: world.env.preset.hsM,
+          });
         }
         break;
       }

@@ -24,11 +24,10 @@ npm test -- --run        # headless sea trials + bathymetry/squat/grounding test
 | [ / ] | Time compression 1×–16× |
 | P / R / H | Pause / reset / toggle help |
 
-## Current test vessel & Lake St. Clair data
-- **MV Clair Runner** — fictional 200 ft × 42 ft, 6 ft draft, twin-screw, bow thruster, mini-laker styling.
-- Sea-trial results (deep water): `10.12 kn` full ahead, 35° tactical diameter `3.37 L`,
-  10/10 zig-zag overshoot `4.5°`, crash stop `3.0 L`. Physics: MMG 3DOF + shallow-water corrections,
-  Barrass squat, multi-station keel grounding, hull breach, and progressive flooding.
+## Current vessels, environment & Lake St. Clair data
+- **MV Huron Carrier** (default) — 500 ft × 56 ft, 18 ft draft river-class bulk freighter (`15.08 kn` calm-water full ahead).
+- **MV Clair Runner** — 200 ft × 42 ft, 6 ft draft shallow-draft twin-screw mini-laker (`9.71 kn` calm-water full ahead).
+- **Physics:** MMG 3DOF maneuvering with Froude wave-making ("hull speed") drag, shallow-water derivatives, Barrass squat, multi-station keel grounding, fetch-limited 16-component JONSWAP directional waves, 11-station strip seakeeping (heave/pitch/resonant roll), windage, and hull-girder hogging/sagging + slamming breakup.
 - **Bathymetry:** NOAA NCEI Lake Erie & Lake St. Clair 3-arc-second grid (`IGLD 85` Low Water Datum),
   quantized into `public/data/bathymetry/stclair/` tiles with 4 spawn locations (`ports.json`).
 

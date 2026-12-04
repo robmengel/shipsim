@@ -1,17 +1,64 @@
-// Water surface. Evaluates cosmetic ripples (Nyquist-filtered), Fresnel sky reflection,
-// sun glint, speed-reference grid, and shoal-water depth tint from loaded bathymetry.
+// GPU ocean surface with 16-component Gerstner/Airy waves matching sim/environment/Waves.ts,
+// radially-warped grid (dense near camera, 40 km to horizon), shoreline attenuation, whitecaps,
+// bathymetry shoal tint, inland discard, and logarithmic depth compatibility.
 
 import * as THREE from 'three';
 import type { DepthField } from '../../sim/bathymetry/DepthField';
+import { N_WAVE_COMPONENTS, type WaveComponent } from '../../sim/environment/Waves';
 import type { Geo } from '../../sim/world/Geo';
 
 const vert = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+#define MAX_WAVES 16
+uniform float uTime;
+uniform int uWaveCount;
+uniform vec4 uWaveA[MAX_WAVES]; // (dirEast, dirNorth, amp, k)
+uniform vec4 uWaveB[MAX_WAVES]; // (omega, phase, steepness, unused)
+uniform sampler2D uBathyTex;
+uniform vec4 uBathyBounds; // (xMin, zMin, invWidth, invDepth)
+uniform float uHasBathy;
 varying vec3 vWorld;
+varying float vEta;
+
 void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec4 baseWp = modelMatrix * vec4(position, 1.0);
+
+  float shoreAtten = 1.0;
+  if (uHasBathy > 0.5) {
+    vec2 buv = (baseWp.xz - uBathyBounds.xy) * uBathyBounds.zw;
+    if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
+      vec4 bathy = texture2D(uBathyTex, buv);
+      shoreAtten = smoothstep(0.3, 2.2, bathy.r * 10.0) * (1.0 - bathy.g);
+    }
+  }
+
+  float distCam = length(cameraPosition.xz - baseWp.xz);
+  float distAtten = 1.0 - smoothstep(1600.0, 3800.0, distCam);
+  float atten = shoreAtten * distAtten;
+
+  vec2 enu = vec2(baseWp.x, -baseWp.z);
+  vec3 disp = vec3(0.0);
+
+  if (atten > 0.001) {
+    for (int i = 0; i < MAX_WAVES; i++) {
+      if (i >= uWaveCount) break;
+      vec4 wa = uWaveA[i];
+      vec4 wb = uWaveB[i];
+      float ph = wa.w * dot(wa.xy, enu) - wb.x * uTime + wb.y;
+      float s = sin(ph);
+      float c = cos(ph);
+      float a = wa.z * atten;
+      float q = wb.z;
+      disp.y += a * s;
+      disp.x += wa.x * q * a * c;
+      disp.z -= wa.y * q * a * c;
+    }
+  }
+
+  vec4 wp = baseWp + vec4(disp, 0.0);
   vWorld = wp.xyz;
+  vEta = disp.y;
   gl_Position = projectionMatrix * viewMatrix * wp;
   #include <logdepthbuf_vertex>
 }`;
@@ -19,7 +66,12 @@ void main() {
 const frag = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+#define MAX_WAVES 16
 uniform float uTime;
+uniform int uWaveCount;
+uniform float uHs;
+uniform vec4 uWaveA[MAX_WAVES];
+uniform vec4 uWaveB[MAX_WAVES];
 uniform vec3 uDeep;
 uniform vec3 uHorizon;
 uniform vec3 uZenith;
@@ -29,22 +81,23 @@ uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform float uGrid;
 uniform sampler2D uBathyTex;
-uniform vec4 uBathyBounds; // (xMin, zMin, invWidth, invDepth)
+uniform vec4 uBathyBounds;
 uniform float uHasBathy;
 varying vec3 vWorld;
+varying float vEta;
 
-// Cosmetic ripple slope field: a few directional sines, attenuated before pixel Nyquist.
-vec2 rippleSlope(vec2 p, float t, float fw) {
+// High-frequency cosmetic capillary ripples, attenuated before pixel Nyquist.
+vec2 rippleSlope(vec2 enu, float t, float fw) {
   vec2 s = vec2(0.0);
-  const int N = 6;
+  const int N = 5;
   for (int i = 0; i < N; i++) {
     float fi = float(i);
     float ang = fi * 2.399 + 0.6;
     vec2 d = vec2(cos(ang), sin(ang));
-    float k = 0.35 * pow(1.55, fi);           // wavenumber (rad/m)
-    float w = sqrt(9.81 * k);                  // deep-water dispersion
-    float a = 0.035 / pow(1.55, fi);           // amplitude
-    float ph = dot(d, p) * k - w * t + fi * 1.7;
+    float k = 0.7 * pow(1.6, fi);
+    float w = sqrt(9.81 * k);
+    float a = 0.025 / pow(1.6, fi);
+    float ph = dot(d, enu) * k - w * t + fi * 1.7;
     float wFade = 1.0 - smoothstep(0.6, 2.2, k * fw);
     s += d * (a * k * cos(ph) * wFade);
   }
@@ -62,11 +115,46 @@ void main() {
   float dist = length(toCam);
   vec3 V = toCam / dist;
 
-  // Fade ripples with distance and fragment footprint to avoid moire aliasing.
+  vec3 waterDeep = uDeep;
+  float shoreAtten = 1.0;
+  if (uHasBathy > 0.5) {
+    vec2 buv = (vWorld.xz - uBathyBounds.xy) * uBathyBounds.zw;
+    if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
+      vec4 bathy = texture2D(uBathyTex, buv);
+      if (bathy.g > 0.95) discard;
+      float depthM = bathy.r * 10.0;
+      shoreAtten = smoothstep(0.3, 2.2, depthM);
+      float shoal = 1.0 - smoothstep(1.2, 6.5, depthM);
+      vec3 midShoal = vec3(0.122, 0.278, 0.267);
+      vec3 nearShore = vec3(0.220, 0.345, 0.271);
+      vec3 shoalCol = mix(midShoal, nearShore, clamp((3.0 - depthM) / 1.8, 0.0, 1.0));
+      waterDeep = mix(uDeep, shoalCol, shoal);
+    }
+  }
+
   float fw = max(length(fwidth(vWorld.xz)), 1e-3);
-  float rippleFade = 1.0 - smoothstep(200.0, 3000.0, dist);
-  vec2 sl = rippleSlope(vWorld.xz, uTime, fw) * rippleFade;
-  vec3 N = normalize(vec3(-sl.x, 1.0, -sl.y));
+  vec2 enu = vec2(vWorld.x, -vWorld.z);
+
+  vec2 waveSl = vec2(0.0);
+  float waveDistFade = 1.0 - smoothstep(1600.0, 3800.0, dist);
+  if (shoreAtten * waveDistFade > 0.001) {
+    for (int i = 0; i < MAX_WAVES; i++) {
+      if (i >= uWaveCount) break;
+      vec4 wa = uWaveA[i];
+      vec4 wb = uWaveB[i];
+      float ph = wa.w * dot(wa.xy, enu) - wb.x * uTime + wb.y;
+      float nyq = 1.0 - smoothstep(0.6, 2.2, wa.w * fw);
+      waveSl += wa.xy * (wa.z * wa.w * cos(ph) * nyq);
+    }
+    waveSl *= shoreAtten * waveDistFade;
+  }
+
+  float rippleFade = (1.0 - smoothstep(160.0, 2200.0, dist)) * (0.4 + 0.6 * shoreAtten);
+  vec2 ripSl = rippleSlope(enu, uTime, fw) * rippleFade;
+  vec2 totalSl = waveSl + ripSl;
+
+  // In Three world space: east = +x, north = -z => d(eta)/dx = sl.x, d(eta)/dz = -sl.y.
+  vec3 N = normalize(vec3(-totalSl.x, 1.0, totalSl.y));
 
   vec3 R = reflect(-V, N);
   float ry = clamp(R.y, 0.0, 1.0);
@@ -75,24 +163,17 @@ void main() {
   float cosT = clamp(dot(N, V), 0.0, 1.0);
   float fres = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
 
-  vec3 waterDeep = uDeep;
-  if (uHasBathy > 0.5) {
-    vec2 buv = (vWorld.xz - uBathyBounds.xy) * uBathyBounds.zw;
-    if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
-      vec4 bathy = texture2D(uBathyTex, buv);
-      if (bathy.g > 0.95) discard;
-      float depthM = bathy.r * 10.0;
-      float shoal = 1.0 - smoothstep(1.2, 6.5, depthM);
-      vec3 midShoal = vec3(0.122, 0.278, 0.267);  // #1f4744
-      vec3 nearShore = vec3(0.220, 0.345, 0.271); // #385845
-      vec3 shoalCol = mix(midShoal, nearShore, clamp((3.0 - depthM) / 1.8, 0.0, 1.0));
-      waterDeep = mix(uDeep, shoalCol, shoal);
-    }
-  }
-
   vec3 col = mix(waterDeep, skyCol, fres);
   float spec = pow(max(dot(R, uSunDir), 0.0), 350.0);
   col += uSunColor * spec * 6.0;
+
+  // Whitecaps on steep storm/gale crests.
+  if (uHs > 1.0) {
+    float crest = smoothstep(0.32 * uHs, 0.72 * uHs, vEta);
+    float steep = smoothstep(0.24, 0.56, length(waveSl));
+    float foam = clamp(crest * 0.65 + steep * 0.65, 0.0, 1.0) * smoothstep(1.0, 3.0, uHs);
+    col = mix(col, vec3(0.91, 0.95, 0.97), foam * 0.72 * shoreAtten * waveDistFade);
+  }
 
   // Reference grid: 100 m minor, 1 km major; fades with distance.
   float gfade = (1.0 - smoothstep(300.0, 2500.0, dist)) * uGrid;
@@ -108,17 +189,65 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
+function buildWarpedOceanGeometry(segs = 220): THREE.BufferGeometry {
+  const n = segs + 1;
+  const positions = new Float32Array(n * n * 3);
+  const warp = (t: number) => Math.sign(t) * (700 * Math.abs(t) + 39300 * Math.abs(t) ** 3);
+
+  for (let r = 0; r < n; r++) {
+    const z = warp(-1 + (2 * r) / segs);
+    for (let c = 0; c < n; c++) {
+      const x = warp(-1 + (2 * c) / segs);
+      const idx = (r * n + c) * 3;
+      positions[idx] = x;
+      positions[idx + 1] = 0;
+      positions[idx + 2] = z;
+    }
+  }
+
+  const indices = new Uint32Array(segs * segs * 6);
+  let k = 0;
+  for (let r = 0; r < segs; r++) {
+    for (let c = 0; c < segs; c++) {
+      const a = r * n + c;
+      const b = a + 1;
+      const cc = a + n;
+      const d = cc + 1;
+      indices[k++] = a;
+      indices[k++] = cc;
+      indices[k++] = b;
+      indices[k++] = b;
+      indices[k++] = cc;
+      indices[k++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
+}
+
 export class Ocean {
   readonly mesh: THREE.Mesh;
   private readonly uniforms: Record<string, THREE.IUniform>;
   private bathyTex: THREE.DataTexture;
+  private readonly waveA: THREE.Vector4[];
+  private readonly waveB: THREE.Vector4[];
 
   constructor(scene: THREE.Scene, sunDir: THREE.Vector3, fogColor: THREE.Color, fogDensity: number) {
     this.bathyTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
     this.bathyTex.needsUpdate = true;
 
+    this.waveA = Array.from({ length: N_WAVE_COMPONENTS }, () => new THREE.Vector4());
+    this.waveB = Array.from({ length: N_WAVE_COMPONENTS }, () => new THREE.Vector4());
+
     this.uniforms = {
       uTime: { value: 0 },
+      uWaveCount: { value: 0 },
+      uHs: { value: 0 },
+      uWaveA: { value: this.waveA },
+      uWaveB: { value: this.waveB },
       uDeep: { value: new THREE.Color('#0d2a36') },
       uHorizon: { value: new THREE.Color('#b8c8d4') },
       uZenith: { value: new THREE.Color('#4f7fa8') },
@@ -131,8 +260,8 @@ export class Ocean {
       uBathyBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
       uHasBathy: { value: 0 },
     };
-    const geo = new THREE.PlaneGeometry(80_000, 80_000, 128, 128);
-    geo.rotateX(-Math.PI / 2);
+
+    const geo = buildWarpedOceanGeometry(220);
     const mat = new THREE.ShaderMaterial({
       vertexShader: vert,
       fragmentShader: frag,
@@ -141,6 +270,17 @@ export class Ocean {
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
+  }
+
+  setWaveComponents(components: readonly WaveComponent[], hsM: number): void {
+    const count = Math.min(components.length, N_WAVE_COMPONENTS);
+    this.uniforms['uWaveCount']!.value = count;
+    this.uniforms['uHs']!.value = hsM;
+    for (let i = 0; i < count; i++) {
+      const c = components[i]!;
+      this.waveA[i]!.set(c.dirEast, c.dirNorth, c.amp, c.k);
+      this.waveB[i]!.set(c.omega, c.phase, c.steepness, 0);
+    }
   }
 
   setBathymetry(df: DepthField, geo: Geo): void {
@@ -183,8 +323,8 @@ export class Ocean {
 
   update(time: number, camera: THREE.Camera): void {
     this.uniforms['uTime']!.value = time;
-    // Snap mesh XZ to its 625 m vertex grid so water triangles stay fixed in world space.
-    const step = 625;
+    // Snap to 25 m grid so dense center tracks camera while world-space waves never swim.
+    const step = 25;
     this.mesh.position.set(
       Math.round(camera.position.x / step) * step,
       0,

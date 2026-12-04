@@ -1,9 +1,11 @@
 // Main-thread side of the worker protocol. Sends inputs, receives snapshots and
-// interpolates between the last two so rendering is smooth at any refresh rate.
+// interpolates vessel pose & simTime between the last two snapshots.
 
 import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
 import type { ControlInput, VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { clamp, lerp, lerpAngle } from '../sim/core/math';
+import type { WaveComponent } from '../sim/environment/Waves';
+import type { WeatherId } from '../sim/environment/Weather';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import type { LakeId } from '../sim/world/Geo';
 
@@ -12,11 +14,17 @@ interface Stamped {
   at: number;
 }
 
+export interface WaveFieldInfo {
+  waveComponents: WaveComponent[];
+  hsM: number;
+}
+
 export class SimBridge {
   private readonly worker: Worker;
   private prev: Stamped | null = null;
   private curr: Stamped | null = null;
-  private readyResolve: (() => void) | null = null;
+  private readyResolve: ((info: WaveFieldInfo) => void) | null = null;
+  onWaveField: (info: WaveFieldInfo) => void = () => {};
 
   constructor() {
     this.worker = new Worker(new URL('../sim/SimWorker.ts', import.meta.url), { type: 'module' });
@@ -24,16 +32,26 @@ export class SimBridge {
     this.worker.onerror = (e) => console.error('[sim worker]', e.message);
   }
 
-  init(lake: LakeId, vessel: VesselDefinition, spawn: SpawnSpec, bathymetryUrl?: string): Promise<void> {
+  init(
+    lake: LakeId,
+    vessel: VesselDefinition,
+    spawn: SpawnSpec,
+    bathymetryUrl?: string,
+    weather?: WeatherId,
+  ): Promise<WaveFieldInfo> {
     return new Promise((resolve) => {
       this.readyResolve = resolve;
-      this.send({ type: 'init', lake, vessel, spawn, bathymetryUrl });
+      this.send({ type: 'init', lake, vessel, spawn, bathymetryUrl, weather });
     });
   }
 
-  respawn(spawn: SpawnSpec): void {
+  respawn(spawn: SpawnSpec, vessel?: VesselDefinition): void {
     this.prev = this.curr = null;
-    this.send({ type: 'respawn', spawn });
+    this.send({ type: 'respawn', spawn, vessel });
+  }
+
+  setWeather(weather: WeatherId): void {
+    this.send({ type: 'setWeather', weather });
   }
 
   sendControls(input: ControlInput): void {
@@ -53,6 +71,15 @@ export class SimBridge {
   /** Latest raw snapshot (for HUD numbers). */
   get latest(): WorldSnapshot | null {
     return this.curr?.snap ?? null;
+  }
+
+  /** Interpolated simTime so GPU wave animation stays locked to physics across 1x..16x and PAUSE. */
+  interpolatedSimTime(now: number): number {
+    if (!this.curr) return 0;
+    if (!this.prev || this.curr.snap.paused) return this.curr.snap.simTime;
+    const span = this.curr.at - this.prev.at;
+    const t = span > 0 ? clamp((now - this.curr.at) / span, 0, 1) : 1;
+    return lerp(this.prev.snap.simTime, this.curr.snap.simTime, t);
   }
 
   /** Interpolated vessel states for rendering. */
@@ -84,8 +111,11 @@ export class SimBridge {
   private onMessage(msg: WorkerToMain): void {
     switch (msg.type) {
       case 'ready':
-        this.readyResolve?.();
+        this.readyResolve?.({ waveComponents: msg.waveComponents, hsM: msg.hsM });
         this.readyResolve = null;
+        break;
+      case 'waveField':
+        this.onWaveField({ waveComponents: msg.waveComponents, hsM: msg.hsM });
         break;
       case 'snapshot':
         this.prev = this.curr;

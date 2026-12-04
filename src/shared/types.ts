@@ -17,7 +17,14 @@ export interface DamageSnapshot {
   hullIntegrity: number;
   /** Flooding progress (0 = dry, 1 = foundered). */
   floodFraction: number;
+  /** Midship hull-girder stress ratio (|M_mid| / M_allow; 1.0 = 100% design limit). */
+  girderStress: number;
+  /** True when midship moment is hogging, false when sagging. */
+  girderHogging: boolean;
+  /** Cumulative structural fatigue (0..100%; 100 triggers midship breakup). */
+  structuralFatigue: number;
   isGrounded: boolean;
+  isBroken: boolean;
   isSunk: boolean;
 }
 
@@ -60,5 +67,9 @@ export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
   paused: boolean;
+  weatherId: string;
+  hsM: number;
+  windKn: number;
+  windFromDeg: number;
   vessels: VesselSnapshot[];
 }

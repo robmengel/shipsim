@@ -1,4 +1,5 @@
-// v1 HUD: speed, heading, rate of turn, depth, UKC/squat, hull status, engine/thruster/rudder gauges.
+// v1 HUD: speed, heading, rate of turn, depth, UKC/squat, sea state, roll/pitch, girder stress,
+// hull status, and engine/thruster/rudder gauges.
 
 import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { mToFt, msToKn, radToDeg } from '../shared/units';
@@ -6,15 +7,15 @@ import { mToFt, msToKn, radToDeg } from '../shared/units';
 const CSS = `
 .hud{position:absolute;inset:0;pointer-events:none;font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7}
 .hud .panel{background:rgba(8,18,28,.74);border:1px solid rgba(160,200,230,.18);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px)}
-.hud .tl{position:absolute;top:12px;left:12px;min-width:242px;max-width:304px}
+.hud .tl{position:absolute;top:12px;left:12px;min-width:248px;max-width:308px}
 .hud .tr{position:absolute;top:12px;right:12px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
 .hud .status{text-align:right}
 .hud .help{white-space:pre;font-size:12px;opacity:.9;text-align:left}
 .hud .bl{position:absolute;bottom:14px;left:12px;display:flex;gap:10px;align-items:flex-end}
 .hud .br{position:absolute;bottom:14px;right:12px;padding:8px 10px}
 .hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0 0 6px;color:#9fc3dc;text-transform:uppercase}
-.hud .spawn-slot{pointer-events:auto;margin-bottom:7px}
-.hud .spawn-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:3px 6px;font:inherit;font-size:11.5px;cursor:pointer}
+.hud .spawn-slot{pointer-events:auto;display:flex;flex-direction:column;gap:4px;margin-bottom:7px}
+.hud .hud-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:3px 6px;font:inherit;font-size:11.5px;cursor:pointer}
 .hud .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
 .hud .big{font-size:21px;font-weight:600}
 .hud .lbl{color:#8fb0c6}
@@ -71,8 +72,8 @@ export class Hud {
   constructor(
     parent: HTMLElement,
     vesselName: string,
-    private readonly maxRudderRad: number,
-    private readonly maxRpm: number,
+    private maxRudderRad: number,
+    private maxRpm: number,
   ) {
     const style = document.createElement('style');
     style.textContent = CSS;
@@ -121,6 +122,12 @@ export class Hud {
     this.rudderCmd = el('div', 'cmd', rbar);
   }
 
+  setVesselSpecs(vesselName: string, maxRudderRad: number, maxRpm: number): void {
+    this.titleEl.textContent = vesselName;
+    this.maxRudderRad = maxRudderRad;
+    this.maxRpm = maxRpm;
+  }
+
   toggleHelp(): void {
     this.help.style.display = this.help.style.display === 'none' ? '' : 'none';
   }
@@ -145,9 +152,31 @@ export class Hud {
       }
     }
 
+    const seasStr = `${mToFt(world.hsM).toFixed(1)} ft · ${world.windKn.toFixed(0)} kn @ ${String(world.windFromDeg).padStart(3, '0')}°`;
+    const attStr = `${radToDeg(v.roll).toFixed(1)}° / ${radToDeg(v.pitch).toFixed(1)}°`;
+
+    let stressStr: string;
+    if (v.damage.isBroken) {
+      stressStr = '<span class="bad">BROKEN IN TWO</span>';
+    } else {
+      const pct = (v.damage.girderStress * 100).toFixed(0);
+      const mode = v.damage.girderHogging ? 'HOG' : 'SAG';
+      const fat = v.damage.structuralFatigue >= 1 ? ` · fat ${v.damage.structuralFatigue.toFixed(0)}%` : '';
+      const raw = `${pct}% ${mode}${fat}`;
+      if (v.damage.girderStress >= 1.0 || v.damage.structuralFatigue >= 40) {
+        stressStr = `<span class="bad">${raw}</span>`;
+      } else if (v.damage.girderStress >= 0.75 || v.damage.structuralFatigue >= 10) {
+        stressStr = `<span class="warn">${raw}</span>`;
+      } else {
+        stressStr = raw;
+      }
+    }
+
     let hullStr = '100%';
     if (v.damage.isSunk) {
       hullStr = '<span class="bad">SUNK</span>';
+    } else if (v.damage.isBroken) {
+      hullStr = `<span class="bad">BROKEN · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
     } else if (v.damage.floodFraction > 0) {
       hullStr = `<span class="bad">${v.damage.hullIntegrity.toFixed(0)}% · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
     } else if (v.damage.hullIntegrity < 99.5) {
@@ -162,6 +191,9 @@ export class Hud {
       <div class="row"><span class="lbl">STW fwd/side</span><span>${msToKn(v.u).toFixed(1)} / ${msToKn(v.v).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">DEPTH</span><span>${depthStr}</span></div>
       <div class="row"><span class="lbl">UKC</span><span>${ukcStr}</span></div>
+      <div class="row"><span class="lbl">SEAS</span><span>${seasStr}</span></div>
+      <div class="row"><span class="lbl">ROLL / PITCH</span><span>${attStr}</span></div>
+      <div class="row"><span class="lbl">STRESS</span><span>${stressStr}</span></div>
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
 

@@ -4,8 +4,9 @@
 import * as THREE from 'three';
 import type { VesselSnapshot } from '../shared/types';
 import type { DepthField } from '../sim/bathymetry/DepthField';
-import type { Geo } from '../sim/world/Geo';
+import type { WaveComponent } from '../sim/environment/Waves';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
+import type { Geo } from '../sim/world/Geo';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildTerrainMesh } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
@@ -41,6 +42,10 @@ export class SceneManager {
     this.ocean.setBathymetry(df, geo);
   }
 
+  setWaveField(components: readonly WaveComponent[], hsM: number): void {
+    this.ocean.setWaveComponents(components, hsM);
+  }
+
   /** Places gated red nun / green can buoys along a channel polyline in local ENU coords. */
   setChannelBuoys(waypointsLocal: [number, number][], width = 240, spacing = 600): void {
     this.buoyGroup.clear();
@@ -60,7 +65,6 @@ export class SceneManager {
 
       const fe = (e1 - e0) / segLen;
       const fn = (n1 - n0) / segLen;
-      // Starboard normal (clockwise 90 deg from forward in ENU): (+fn, -fe).
       const se = fn;
       const sn = -fe;
 
@@ -81,9 +85,18 @@ export class SceneManager {
     }
   }
 
-  update(vessels: VesselSnapshot[], time: number, camera: THREE.Camera): void {
+  update(vessels: VesselSnapshot[], simTime: number, camera: THREE.Camera): void {
     for (const v of vessels) {
       let info = this.vessels.get(v.id);
+      if (info && info.defId !== v.defId) {
+        this.scene.remove(info.group);
+        info.group.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (mesh.isMesh) mesh.geometry.dispose();
+        });
+        this.vessels.delete(v.id);
+        info = undefined;
+      }
       if (!info) {
         const def = this.defs.get(v.defId);
         if (!def) continue;
@@ -91,15 +104,28 @@ export class SceneManager {
         this.vessels.set(v.id, info);
         this.scene.add(info.group);
       }
+
       const g = info.group;
       g.position.set(v.east, v.heave, -v.north);
-      // Heading clockwise from north -> rotation about +Y is -heading. Then pitch/roll.
       g.rotation.set(v.pitch, -v.heading, -v.roll, 'YXZ');
-      // Blade trails aft (+Z local); +delta swings the trailing edge to starboard (+X).
       info.rudders.forEach((r, i) => (r.rotation.y = v.rudder[i] ?? 0));
+
+      if (v.damage.isBroken) {
+        const f = v.damage.floodFraction;
+        const angle = 0.22 + 0.26 * f;
+        info.foreGroup.rotation.set(angle, 0, 0.12);
+        info.aftGroup.rotation.set(-angle, 0, -0.09);
+        info.foreGroup.position.set(0, -1.5 - 6 * f, -1.5);
+        info.aftGroup.position.set(0, -1.5 - 6 * f, 1.5);
+      } else {
+        info.foreGroup.rotation.set(0, 0, 0);
+        info.aftGroup.rotation.set(0, 0, 0);
+        info.foreGroup.position.set(0, 0, 0);
+        info.aftGroup.position.set(0, 0, 0);
+      }
     }
     this.sky.follow(camera);
-    this.ocean.update(time, camera);
+    this.ocean.update(simTime, camera);
   }
 
   vesselObject(id: string): VesselMeshInfo | undefined {

@@ -1,11 +1,22 @@
 // Global tunables.
 
+export interface VesselChoice {
+  id: string;
+  label: string;
+  file: string;
+}
+
 export const CONFIG = {
   lake: 'stclair' as const,
-  vesselFile: '/data/vessels/clair-runner.json',
+  vessels: [
+    { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: '/data/vessels/huron-carrier.json' },
+    { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: '/data/vessels/clair-runner.json' },
+  ] satisfies VesselChoice[],
+  defaultVesselId: 'huron-carrier',
   portsFile: '/data/ports/ports.json',
   bathymetryUrl: '/data/bathymetry/stclair',
   spawnId: 'stclair-windmill-pt',
+  defaultWeatherId: 'moderate' as const,
   timeScales: [1, 2, 4, 8, 16],
   /** Rudder wheel slew when holding A/D (deg/s). */
   rudderInputRateDeg: 20,

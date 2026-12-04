@@ -1,4 +1,5 @@
 // Camera modes: orbit-follow (default), chase, bridge, top-down chart view.
+// Framing scales automatically with vessel length.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -13,6 +14,7 @@ export class CameraRig {
   private hasTarget = false;
   private needsOrbitSeat = true;
   private topHeight = 900;
+  private vesselLength = 61;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
 
@@ -32,6 +34,12 @@ export class CameraRig {
     dom.addEventListener('wheel', (e) => {
       if (this.mode === 'top') this.topHeight = THREE.MathUtils.clamp(this.topHeight * (1 + e.deltaY * 0.001), 150, 15000);
     });
+  }
+
+  setVesselLength(lengthM: number): void {
+    this.vesselLength = Math.max(lengthM, 20);
+    this.controls.minDistance = Math.max(25, this.vesselLength * 0.45);
+    this.needsOrbitSeat = true;
   }
 
   cycle(): void {
@@ -57,12 +65,13 @@ export class CameraRig {
 
   update(ship: THREE.Object3D, bridgeEye: THREE.Vector3, dt: number): void {
     ship.updateMatrixWorld(true);
-    const target = this.tmp.copy(ship.position).setY(4);
+    const L = this.vesselLength;
+    const target = this.tmp.copy(ship.position).setY(Math.max(4, L * 0.06));
 
     switch (this.mode) {
       case 'orbit': {
         if (this.needsOrbitSeat || !this.hasTarget) {
-          this.camera.position.copy(ship.localToWorld(this.tmp2.set(-65, 32, 105)));
+          this.camera.position.copy(ship.localToWorld(this.tmp2.set(-1.05 * L, 0.52 * L, 1.72 * L)));
           this.needsOrbitSeat = false;
         } else {
           this.camera.position.add(this.tmp2.copy(target).sub(this.lastTarget));
@@ -72,15 +81,15 @@ export class CameraRig {
         break;
       }
       case 'chase': {
-        const desired = ship.localToWorld(this.tmp2.set(0, 28, 110));
+        const desired = ship.localToWorld(this.tmp2.set(0, 0.45 * L, 1.8 * L));
         const k = 1 - Math.exp(-dt * 2.5);
         this.camera.position.lerp(desired, this.hasTarget ? k : 1);
-        this.camera.lookAt(ship.localToWorld(new THREE.Vector3(0, 4, -40)));
+        this.camera.lookAt(ship.localToWorld(new THREE.Vector3(0, 4, -0.65 * L)));
         break;
       }
       case 'bridge': {
         this.camera.position.copy(ship.localToWorld(this.tmp2.copy(bridgeEye)));
-        const look = ship.localToWorld(new THREE.Vector3(bridgeEye.x, bridgeEye.y - 3, bridgeEye.z - 200));
+        const look = ship.localToWorld(new THREE.Vector3(bridgeEye.x, bridgeEye.y - 4, bridgeEye.z - 250));
         this.camera.lookAt(look);
         break;
       }

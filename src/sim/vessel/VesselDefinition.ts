@@ -107,6 +107,17 @@ export interface VisualDef {
   stackColor: string;
 }
 
+export interface StructuralDef {
+  /** Allowable midship wave bending moment (MN*m). Derived from L/D if omitted. */
+  designBendingMomentMNm?: number;
+  fatigueLimit?: number;
+}
+
+export interface WindageDef {
+  frontalArea?: number;
+  lateralArea?: number;
+}
+
 export interface VesselDefinition {
   id: string;
   name: string;
@@ -118,5 +129,7 @@ export interface VesselDefinition {
   mmg: MmgHullCoefficients;
   driveUnits: DriveUnitDef[];
   bowThruster?: ThrusterDef;
+  structural?: StructuralDef;
+  windage?: WindageDef;
   visual: VisualDef;
 }

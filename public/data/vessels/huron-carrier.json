@@ -1,0 +1,82 @@
+{
+  "id": "huron-carrier",
+  "name": "MV Huron Carrier",
+  "description": "500 ft x 56 ft classic river-class Great Lakes bulk freighter, 18 ft draft, single-screw with bow thruster.",
+  "dimensions": {
+    "length": 152.4,
+    "beam": 17.1,
+    "draft": 5.5,
+    "depth": 9.8,
+    "blockCoefficient": 0.78
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 3780,
+    "Ct": 0.0024,
+    "asternFactor": 1.45
+  },
+  "mmg": {
+    "mx": 0.02,
+    "my": 0.10,
+    "Jz": 0.005,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.315,
+    "Yr": 0.04,
+    "Yvvv": -1.607,
+    "Yvvr": 0.379,
+    "Yvrr": -0.391,
+    "Yrrr": 0.008,
+    "Nv": -0.07,
+    "Nr": -0.042,
+    "Nvvv": -0.03,
+    "Nvvr": -0.294,
+    "Nvrr": 0.055,
+    "Nrrr": -0.013
+  },
+  "driveUnits": [
+    {
+      "y": 0,
+      "propeller": {
+        "diameter": 4.6,
+        "maxRpm": 140,
+        "rpmRate": 14,
+        "kt": [0.38, -0.34, -0.12],
+        "wakeFraction": 0.28,
+        "thrustDeduction": 0.18,
+        "asternFactor": 0.62
+      },
+      "rudder": {
+        "area": 14.5,
+        "span": 4.8,
+        "aspectRatio": 1.59,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 3.5,
+        "xR": -0.5,
+        "tR": 0.28,
+        "aH": 0.26,
+        "xH": -0.45,
+        "epsilon": 1.02,
+        "kappa": 0.55,
+        "lR": -0.9,
+        "gammaR": 0.48
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 64.0,
+    "maxThrust": 95000,
+    "rampTime": 4,
+    "fadeSpeed": 1.8
+  },
+  "visual": {
+    "style": "laker",
+    "hullColor": "#5c2320",
+    "bottomColor": "#2a1f1d",
+    "deckColor": "#6b3e31",
+    "houseColor": "#eceae2",
+    "stackColor": "#d49b2a"
+  }
+}
