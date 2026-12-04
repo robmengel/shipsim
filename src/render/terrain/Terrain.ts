@@ -35,8 +35,8 @@ export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2): THREE.Me
       const [east, north] = geo.toLocal({ lat, lon });
       const elev = df.sampleGrid(r, c) ?? -2.0;
 
-      // Push underwater mesh slightly below y=0 so flat water doesn't z-fight in the shallows.
-      const y = elev < 0 ? Math.min(elev, -0.35) : elev;
+      // Keep dry land/marshes (elev >= 0) cleanly above y=0 water, and lakebed cleanly below.
+      const y = elev >= 0 ? elev + 0.35 : Math.min(elev - 0.35, -0.6);
 
       const idx = ir * nc + ic;
       positions[idx * 3] = east;

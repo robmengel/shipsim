@@ -9,7 +9,11 @@ export class Renderer {
   readonly camera: THREE.PerspectiveCamera;
 
   constructor(container: HTMLElement) {
-    this.gl = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.gl = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      logarithmicDepthBuffer: true,
+    });
     this.gl.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
     this.gl.toneMapping = THREE.ACESFilmicToneMapping;
     this.gl.toneMappingExposure = 0.6;
@@ -29,7 +33,7 @@ export class Renderer {
     );
     container.appendChild(this.gl.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(55, 1, 0.5, CONFIG.render.far);
+    this.camera = new THREE.PerspectiveCamera(55, 1, 1.5, CONFIG.render.far);
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }

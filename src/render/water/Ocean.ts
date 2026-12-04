@@ -6,14 +6,19 @@ import type { DepthField } from '../../sim/bathymetry/DepthField';
 import type { Geo } from '../../sim/world/Geo';
 
 const vert = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
 varying vec3 vWorld;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWorld = wp.xyz;
   gl_Position = projectionMatrix * viewMatrix * wp;
+  #include <logdepthbuf_vertex>
 }`;
 
 const frag = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
 uniform float uTime;
 uniform vec3 uDeep;
 uniform vec3 uHorizon;
@@ -74,7 +79,9 @@ void main() {
   if (uHasBathy > 0.5) {
     vec2 buv = (vWorld.xz - uBathyBounds.xy) * uBathyBounds.zw;
     if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
-      float depthM = texture2D(uBathyTex, buv).r * 10.0;
+      vec4 bathy = texture2D(uBathyTex, buv);
+      if (bathy.g > 0.95) discard;
+      float depthM = bathy.r * 10.0;
       float shoal = 1.0 - smoothstep(1.2, 6.5, depthM);
       vec3 midShoal = vec3(0.122, 0.278, 0.267);  // #1f4744
       vec3 nearShore = vec3(0.220, 0.345, 0.271); // #385845
@@ -95,6 +102,7 @@ void main() {
   float fog = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
   col = mix(col, uFogColor, fog);
 
+  #include <logdepthbuf_fragment>
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -123,7 +131,7 @@ export class Ocean {
       uBathyBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
       uHasBathy: { value: 0 },
     };
-    const geo = new THREE.PlaneGeometry(80_000, 80_000, 1, 1);
+    const geo = new THREE.PlaneGeometry(80_000, 80_000, 128, 128);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.ShaderMaterial({
       vertexShader: vert,
@@ -145,7 +153,7 @@ export class Ocean {
         const enc = Math.round(Math.min(Math.max(depth / 10, 0), 1) * 255);
         const idx = (r * m.cols + c) * 4;
         pixels[idx] = enc;
-        pixels[idx + 1] = enc;
+        pixels[idx + 1] = elev !== null && elev > 0.8 ? 255 : 0;
         pixels[idx + 2] = enc;
         pixels[idx + 3] = 255;
       }
@@ -175,8 +183,13 @@ export class Ocean {
 
   update(time: number, camera: THREE.Camera): void {
     this.uniforms['uTime']!.value = time;
-    // Follow the camera in XZ; the shader works in world space so nothing swims.
-    this.mesh.position.set(camera.position.x, 0, camera.position.z);
+    // Snap mesh XZ to its 625 m vertex grid so water triangles stay fixed in world space.
+    const step = 625;
+    this.mesh.position.set(
+      Math.round(camera.position.x / step) * step,
+      0,
+      Math.round(camera.position.z / step) * step,
+    );
   }
 
   setGrid(on: boolean): void {

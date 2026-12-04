@@ -48,6 +48,10 @@ export class Sky {
 function makeSky(sunDir: THREE.Vector3, scale: number): SkyMesh {
   const sky = new SkyMesh();
   sky.scale.setScalar(scale);
+  sky.renderOrder = -1000;
+  sky.frustumCulled = false;
+  sky.material.depthWrite = false;
+  sky.material.depthTest = false;
   const u = sky.material.uniforms;
   u['turbidity']!.value = 4;
   u['rayleigh']!.value = 1.6;
