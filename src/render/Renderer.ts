@@ -8,18 +8,21 @@ export class Renderer {
   readonly gl: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
 
-  constructor(container: HTMLElement) {
+  constructor(private readonly container: HTMLElement) {
     this.gl = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: true,
     });
-    this.gl.setPixelRatio(Math.min(window.devicePixelRatio, CONFIG.render.maxPixelRatio));
+    const isMobile = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.gl.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : CONFIG.render.maxPixelRatio));
     this.gl.toneMapping = THREE.ACESFilmicToneMapping;
     this.gl.toneMappingExposure = 0.6;
     this.gl.outputColorSpace = THREE.SRGBColorSpace;
     this.gl.domElement.tabIndex = 0;
     this.gl.domElement.style.outline = 'none';
+    this.gl.domElement.style.touchAction = 'none';
+    this.gl.domElement.style.display = 'block';
     // OrbitControls calls preventDefault() on pointerdown, which would keep HUD selects focused.
     this.gl.domElement.addEventListener(
       'pointerdown',
@@ -36,11 +39,13 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(55, 1, 1.5, CONFIG.render.far);
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.addEventListener('orientationchange', () => this.resize());
+    window.visualViewport?.addEventListener('resize', () => this.resize());
   }
 
   private resize(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
     this.gl.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();

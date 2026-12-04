@@ -30,11 +30,50 @@ export class CameraRig {
     this.controls.maxDistance = 4000;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
     this.controls.enablePan = false;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_ROTATE,
+    };
     camera.position.set(-90, 45, 120);
 
     dom.addEventListener('wheel', (e) => {
       if (this.mode === 'top') this.topHeight = THREE.MathUtils.clamp(this.topHeight * (1 + e.deltaY * 0.001), 150, 15000);
     });
+
+    let lastPinchDist = 0;
+    const pinchDist = (e: TouchEvent) => {
+      const a = e.touches[0]!;
+      const b = e.touches[1]!;
+      return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    };
+    dom.addEventListener(
+      'touchstart',
+      (e) => {
+        if (this.mode === 'top' && e.touches.length === 2) lastPinchDist = pinchDist(e);
+      },
+      { passive: true },
+    );
+    dom.addEventListener(
+      'touchmove',
+      (e) => {
+        if (this.mode === 'top' && e.touches.length === 2) {
+          e.preventDefault();
+          const d = pinchDist(e);
+          if (lastPinchDist > 0 && d > 0) {
+            this.topHeight = THREE.MathUtils.clamp(this.topHeight * (lastPinchDist / d), 150, 15000);
+          }
+          lastPinchDist = d;
+        }
+      },
+      { passive: false },
+    );
+    dom.addEventListener(
+      'touchend',
+      (e) => {
+        if (e.touches.length < 2) lastPinchDist = 0;
+      },
+      { passive: true },
+    );
   }
 
   setVesselLength(lengthM: number): void {

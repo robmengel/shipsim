@@ -12,7 +12,7 @@ export class ChartOverlay {
   private readonly root: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly label: HTMLElement;
+  private readonly rangeTxt: HTMLElement;
   private chartBitmap: HTMLCanvasElement | null = null;
   private df: DepthField | null = null;
   private westE = 0;
@@ -36,12 +36,36 @@ export class ChartOverlay {
     this.canvas.style.background = '#0d2a36';
     this.root.appendChild(this.canvas);
 
-    this.label = document.createElement('div');
-    this.label.className = 'lbl';
-    this.label.style.marginTop = '5px';
-    this.label.style.fontSize = '11px';
-    this.label.style.textAlign = 'center';
-    this.root.appendChild(this.label);
+    const footer = document.createElement('div');
+    footer.className = 'lbl';
+    footer.style.marginTop = '5px';
+    footer.style.fontSize = '11px';
+    footer.style.display = 'flex';
+    footer.style.alignItems = 'center';
+    footer.style.justifyContent = 'space-between';
+    footer.style.gap = '6px';
+    footer.style.pointerEvents = 'auto';
+
+    const makeZoomBtn = (txt: string, fn: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-mini';
+      b.textContent = txt;
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      b.addEventListener('click', () => {
+        b.blur();
+        fn();
+      });
+      footer.appendChild(b);
+    };
+
+    makeZoomBtn('−', () => this.zoomOut());
+    this.rangeTxt = document.createElement('span');
+    this.rangeTxt.textContent = '5 km';
+    footer.appendChild(this.rangeTxt);
+    makeZoomBtn('+', () => this.zoomIn());
+
+    this.root.appendChild(footer);
 
     parent.appendChild(this.root);
     const ctx = this.canvas.getContext('2d');
@@ -111,9 +135,13 @@ export class ChartOverlay {
     this.trail.length = 0;
   }
 
-  toggle(): void {
-    this.visible = !this.visible;
+  setVisible(v: boolean): void {
+    this.visible = v;
     this.root.style.display = this.visible ? '' : 'none';
+  }
+
+  toggle(): void {
+    this.setVisible(!this.visible);
   }
 
   zoomIn(): void {
@@ -256,6 +284,6 @@ export class ChartOverlay {
     ctx.stroke();
     ctx.restore();
 
-    this.label.textContent = `${rangeKm} km · M chart · -/= zoom`;
+    this.rangeTxt.textContent = `${rangeKm} km`;
   }
 }

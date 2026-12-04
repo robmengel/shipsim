@@ -261,7 +261,8 @@ export class Ocean {
       uHasBathy: { value: 0 },
     };
 
-    const geo = buildWarpedOceanGeometry(220);
+    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    const geo = buildWarpedOceanGeometry(isCoarse ? 140 : 220);
     const mat = new THREE.ShaderMaterial({
       vertexShader: vert,
       fragmentShader: frag,

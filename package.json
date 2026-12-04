@@ -6,8 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "host": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "serve": "npm run build && vite preview --host --port 5173",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
     "data:stclair": "python3 data-pipeline/fetch_bathymetry.py --lake stclair && python3 data-pipeline/build_tiles.py --lake stclair && python3 data-pipeline/build_ports.py"

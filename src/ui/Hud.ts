@@ -1,36 +1,96 @@
 // v1 HUD: speed, heading, rate of turn, depth, UKC/squat, sea state, roll/pitch, girder stress,
-// hull status, and engine/thruster/rudder gauges.
+// coupling telemetry, hull status, interactive touch/mouse helm gauges, and responsive mobile layout.
 
+import type { UiAction } from '../input/Controls';
 import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { mToFt, msToKn, radToDeg } from '../shared/units';
 
+export interface HudCallbacks {
+  onThrottle?: (val: number) => void;
+  onRudder?: (rad: number) => void;
+  onThruster?: (val: number | null) => void;
+  onAction?: (action: UiAction) => void;
+}
+
 const CSS = `
-.hud{position:absolute;inset:0;pointer-events:none;font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7}
-.hud .panel{background:rgba(8,18,28,.74);border:1px solid rgba(160,200,230,.18);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px)}
-.hud .tl{position:absolute;top:12px;left:12px;min-width:248px;max-width:308px}
-.hud .tr{position:absolute;top:12px;right:12px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.hud,.hud *,.hud *::before,.hud *::after{box-sizing:border-box}
+.hud{position:absolute;inset:0;pointer-events:none;font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7;-webkit-tap-highlight-color:transparent}
+.hud .panel{background:rgba(8,18,28,.76);border:1px solid rgba(160,200,230,.2);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.hud .tl{position:absolute;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));min-width:248px;max-width:308px;z-index:10}
+.hud .tr{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:10}
 .hud .status{text-align:right}
-.hud .help{white-space:pre;font-size:12px;opacity:.9;text-align:left}
-.hud .bl{position:absolute;bottom:14px;left:12px;display:flex;gap:10px;align-items:flex-end}
-.hud .br{position:absolute;bottom:14px;right:12px;padding:8px 10px}
-.hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0 0 6px;color:#9fc3dc;text-transform:uppercase}
+.hud .help{white-space:pre;font-size:12px;opacity:.92;text-align:left}
+.hud .bl{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:max(12px,env(safe-area-inset-left));display:flex;gap:10px;align-items:flex-end;z-index:10}
+.hud .br{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));right:max(12px,env(safe-area-inset-right));padding:8px 10px;z-index:9}
+.hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0;color:#9fc3dc;text-transform:uppercase}
+.hud .tl-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.hud .tl-summary{display:none;font-size:11px;color:#d6e7f2;margin-bottom:2px}
+.hud .tl-drawer{display:flex;flex-direction:column}
 .hud .spawn-slot{pointer-events:auto;display:flex;flex-direction:column;gap:4px;margin-bottom:7px}
-.hud .hud-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:3px 6px;font:inherit;font-size:11.5px;cursor:pointer}
+.hud .hud-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:4px 6px;font:inherit;font-size:11.5px;cursor:pointer}
 .hud .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
 .hud .big{font-size:21px;font-weight:600}
 .hud .lbl{color:#8fb0c6}
-.hud .gauge{width:262px;font-size:12px}
-.hud .bar{position:relative;height:14px;background:rgba(255,255,255,.08);border-radius:3px;margin-top:4px}
+.hud .gauge{width:262px;font-size:12px;pointer-events:auto;touch-action:none}
+.hud .bar{position:relative;height:18px;background:rgba(255,255,255,.1);border-radius:4px;margin-top:5px;cursor:pointer;touch-action:none}
 .hud .bar .c{position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35)}
 .hud .bar .fill{position:absolute;top:0;bottom:0;background:#3fa7e0;border-radius:2px}
 .hud .bar .cmd{position:absolute;top:-3px;bottom:-3px;width:2px;background:#ffd257}
-.hud .tele{width:72px}
-.hud .vbar{position:relative;height:120px;width:22px;margin:4px auto 0;background:rgba(255,255,255,.08);border-radius:3px}
+.hud .tele{width:76px;pointer-events:auto;touch-action:none}
+.hud .tele h1{margin-bottom:4px;text-align:center}
+.hud .vbar{position:relative;height:118px;width:28px;margin:4px auto 0;background:rgba(255,255,255,.1);border-radius:4px;cursor:pointer;touch-action:none}
 .hud .vbar .c{position:absolute;top:50%;left:0;right:0;height:1px;background:rgba(255,255,255,.35)}
-.hud .vbar .fill{position:absolute;left:0;right:0;background:#3fa7e0}
+.hud .vbar .fill{position:absolute;left:0;right:0;background:#3fa7e0;border-radius:2px}
 .hud .vbar .cmd{position:absolute;left:-4px;right:-4px;height:2px;background:#ffd257}
+.hud .thr-row{display:flex;align-items:center;gap:6px;margin-top:5px}
+.hud .thr-row .bar{flex:1;margin-top:0}
+.hud .actions{pointer-events:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;max-width:260px}
+.hud .btn{pointer-events:auto;background:rgba(16,34,50,.88);color:#dcebf5;border:1px solid rgba(160,200,230,.3);border-radius:5px;padding:4px 8px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;touch-action:manipulation;line-height:1.2}
+.hud .btn:active,.hud .btn.active{background:rgba(63,167,224,.35);border-color:rgba(160,215,245,.7);color:#fff}
+.hud .btn.warn-btn{border-color:rgba(255,210,87,.55);color:#ffd257}
+.hud .btn-mini{padding:2px 6px;font-size:10px}
+.hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
+.hud .menu-toggle{display:none}
 .hud .paused,.hud .warn{color:#ffd257;font-weight:600}
 .hud .bad{color:#ff6b63;font-weight:600}
+
+@media (max-width:680px),(max-height:500px){
+  .hud{font-size:12px}
+  .hud .panel{padding:7px 9px}
+  .hud .tl{top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));min-width:0;max-width:calc(100vw - 166px)}
+  .hud .tl.open{width:calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));max-width:none;z-index:25}
+  .hud .tl .tl-head{margin-bottom:3px}
+  .hud .tl .menu-toggle{display:inline-flex;align-items:center}
+  .hud .tl:not(.open) .tl-summary{display:block}
+  .hud .tl:not(.open) .tl-drawer{display:none}
+  .hud .tl.open .tl-drawer{max-height:60dvh;overflow-y:auto;touch-action:pan-y;margin-top:4px;padding-right:2px}
+  .hud .tr{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));gap:5px}
+  .hud .actions{max-width:146px;gap:4px}
+  .hud .btn{padding:5px 7px;font-size:10.5px}
+  .hud .btn-mini{padding:3px 6px;font-size:10px}
+  .hud .btn-nudge{padding:5px 8px;min-width:30px}
+  .hud .bar{height:24px}
+  .hud .br canvas{width:112px !important;height:112px !important}
+  .hud .br{padding:6px 8px}
+}
+
+@media (max-width:680px){
+  .hud .bl{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));gap:8px}
+  .hud .bl-col{flex:1;min-width:0}
+  .hud .tele{width:64px}
+  .hud .vbar{height:88px;width:28px}
+  .hud .gauge{width:auto}
+  .hud .br{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 158px);right:max(8px,env(safe-area-inset-right))}
+}
+
+@media (max-height:500px){
+  .hud .bl{left:max(8px,env(safe-area-inset-left));right:auto;bottom:max(8px,env(safe-area-inset-bottom));gap:8px}
+  .hud .bl-col{flex:none}
+  .hud .tele{width:58px}
+  .hud .vbar{height:72px}
+  .hud .gauge{width:214px}
+  .hud .br{bottom:max(8px,env(safe-area-inset-bottom));right:max(8px,env(safe-area-inset-right))}
+}
 `;
 
 const HELP = `W/S ↑/↓  engine order ±10%
@@ -43,11 +103,71 @@ C camera   [ ] time   P pause
 M chart    -/= zoom   R reset
 H hide help · drag to orbit`;
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, parent?: HTMLElement): HTMLElementTagNameMap[K] {
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  parent?: HTMLElement,
+): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   parent?.appendChild(e);
   return e;
+}
+
+function makeButton(label: string, cls: string, parent: HTMLElement, onClick: () => void): HTMLButtonElement {
+  const b = el('button', cls, parent);
+  b.type = 'button';
+  b.textContent = label;
+  b.addEventListener('pointerdown', (e) => e.stopPropagation());
+  b.addEventListener('click', () => {
+    b.blur();
+    onClick();
+  });
+  return b;
+}
+
+function bindSlider(
+  target: HTMLElement,
+  onAt: (rect: DOMRect, e: PointerEvent) => void,
+  onEnd?: () => void,
+): void {
+  target.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    target.setPointerCapture(e.pointerId);
+    onAt(target.getBoundingClientRect(), e);
+  });
+  target.addEventListener('pointermove', (e) => {
+    if (!target.hasPointerCapture(e.pointerId)) return;
+    onAt(target.getBoundingClientRect(), e);
+  });
+  const finish = (e: PointerEvent) => {
+    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    onEnd?.();
+  };
+  target.addEventListener('pointerup', finish);
+  target.addEventListener('pointercancel', finish);
+}
+
+function bindHoldButton(btn: HTMLButtonElement, onPress: () => void, onRelease: () => void): void {
+  const end = (e: PointerEvent) => {
+    if (btn.hasPointerCapture(e.pointerId)) btn.releasePointerCapture(e.pointerId);
+    btn.classList.remove('active');
+    onRelease();
+  };
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    btn.setPointerCapture(e.pointerId);
+    btn.classList.add('active');
+    onPress();
+  });
+  btn.addEventListener('pointerup', end);
+  btn.addEventListener('pointercancel', end);
+  btn.addEventListener('lostpointercapture', () => {
+    btn.classList.remove('active');
+    onRelease();
+  });
 }
 
 const fmtDeg = (r: number) => `${radToDeg(r).toFixed(0).padStart(3, '0')}°`;
@@ -57,41 +177,80 @@ const fmtLon = (lon: number) => `${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' :
 export class Hud {
   readonly root: HTMLElement;
   readonly spawnSlot: HTMLElement;
+  private readonly tlPanel: HTMLElement;
+  private readonly menuToggle: HTMLButtonElement;
+  private readonly summaryEl: HTMLElement;
   private readonly titleEl: HTMLElement;
   private readonly navBody: HTMLElement;
   private readonly status: HTMLElement;
   private readonly help: HTMLElement;
+  private readonly camBtn: HTMLButtonElement;
+  private readonly timeBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
+  private readonly couplingBtn: HTMLButtonElement;
   private readonly rudderFill: HTMLElement;
   private readonly rudderCmd: HTMLElement;
-  private readonly rudderTxt: HTMLElement;
+  private readonly rudderVal: HTMLElement;
   private readonly teleFill: HTMLElement;
   private readonly teleCmd: HTMLElement;
   private readonly teleTxt: HTMLElement;
   private readonly thrFill: HTMLElement;
-  private readonly thrTxt: HTMLElement;
+  private readonly thrVal: HTMLElement;
+  private helpVisible: boolean;
 
   constructor(
     parent: HTMLElement,
     vesselName: string,
     private maxRudderRad: number,
     private maxRpm: number,
+    cb: HudCallbacks = {},
   ) {
     const style = document.createElement('style');
     style.textContent = CSS;
     document.head.appendChild(style);
 
     this.root = el('div', 'hud', parent);
-    const tl = el('div', 'panel tl', this.root);
-    this.titleEl = el('h1', '', tl);
-    this.titleEl.textContent = vesselName;
-    this.spawnSlot = el('div', 'spawn-slot', tl);
-    this.navBody = el('div', '', tl);
 
+    // Top-left collapsible vessel & telemetry drawer.
+    this.tlPanel = el('div', 'panel tl', this.root);
+    const tlHead = el('div', 'tl-head', this.tlPanel);
+    this.titleEl = el('h1', '', tlHead);
+    this.titleEl.textContent = vesselName;
+    this.menuToggle = makeButton('MENU ▾', 'btn btn-mini menu-toggle', tlHead, () => {
+      const open = this.tlPanel.classList.toggle('open');
+      this.menuToggle.textContent = open ? 'HIDE ▴' : 'MENU ▾';
+    });
+    this.summaryEl = el('div', 'tl-summary', this.tlPanel);
+    const drawer = el('div', 'tl-drawer', this.tlPanel);
+    this.spawnSlot = el('div', 'spawn-slot', drawer);
+    this.navBody = el('div', '', drawer);
+
+    // Top-right status + touch/mouse action pills + toggleable shortcut help.
     const tr = el('div', 'tr', this.root);
     this.status = el('div', 'panel status', tr);
+    const actions = el('div', 'actions', tr);
+    this.camBtn = makeButton('CAM', 'btn', actions, () => cb.onAction?.('camera'));
+    this.timeBtn = makeButton('1×', 'btn', actions, () => cb.onAction?.('timeCycle'));
+    this.pauseBtn = makeButton('⏸', 'btn', actions, () => cb.onAction?.('pause'));
+    makeButton('MAP', 'btn', actions, () => cb.onAction?.('chart'));
+    this.couplingBtn = makeButton('PIN', 'btn warn-btn', actions, () => cb.onAction?.('toggleCoupling'));
+    this.couplingBtn.style.display = 'none';
+    makeButton('↺', 'btn', actions, () => cb.onAction?.('reset'));
+    makeButton('?', 'btn', actions, () => cb.onAction?.('help'));
+
+    const isCompact = () => window.innerWidth <= 768 || window.innerHeight <= 540;
+    this.helpVisible = !isCompact();
     this.help = el('div', 'panel help', tr);
     this.help.textContent = HELP;
+    this.help.style.display = this.helpVisible ? '' : 'none';
+    window.addEventListener('resize', () => {
+      if (isCompact() && this.helpVisible) {
+        this.helpVisible = false;
+        this.help.style.display = 'none';
+      }
+    });
 
+    // Bottom-left interactive helm controls (Engine Telegraph + Bow Thruster + Rudder).
     const bl = el('div', 'bl', this.root);
 
     const tele = el('div', 'panel tele', bl);
@@ -100,27 +259,74 @@ export class Hud {
     el('div', 'c', vbar);
     this.teleFill = el('div', 'fill', vbar);
     this.teleCmd = el('div', 'cmd', vbar);
+    bindSlider(vbar, (rect, e) => {
+      const norm = 1 - (2 * (e.clientY - rect.top)) / Math.max(rect.height, 1);
+      const notched = Math.round(Math.max(-1, Math.min(1, norm)) * 10) / 10;
+      cb.onThrottle?.(notched);
+    });
     this.teleTxt = el('div', '', tele);
     this.teleTxt.style.textAlign = 'center';
-    this.teleTxt.style.marginTop = '6px';
+    this.teleTxt.style.marginTop = '5px';
+    const stopBtn = makeButton('STOP', 'btn btn-mini', tele, () => cb.onThrottle?.(0));
+    stopBtn.style.display = 'block';
+    stopBtn.style.width = '100%';
+    stopBtn.style.marginTop = '4px';
 
-    const col = el('div', '', bl);
+    const col = el('div', 'bl-col', bl);
     col.style.display = 'flex';
     col.style.flexDirection = 'column';
-    col.style.gap = '10px';
+    col.style.gap = '8px';
 
     const thr = el('div', 'panel gauge', col);
-    this.thrTxt = el('div', 'row', thr);
-    const tbar = el('div', 'bar', thr);
+    const thrHead = el('div', 'row', thr);
+    el('span', 'lbl', thrHead).textContent = 'BOW THRUSTER';
+    this.thrVal = el('span', '', thrHead);
+    const thrRow = el('div', 'thr-row', thr);
+    const portBtn = el('button', 'btn btn-nudge', thrRow);
+    portBtn.type = 'button';
+    portBtn.textContent = '◄';
+    bindHoldButton(
+      portBtn,
+      () => cb.onThruster?.(-1),
+      () => cb.onThruster?.(null),
+    );
+    const tbar = el('div', 'bar', thrRow);
     el('div', 'c', tbar);
     this.thrFill = el('div', 'fill', tbar);
+    bindSlider(
+      tbar,
+      (rect, e) => {
+        const norm = (2 * (e.clientX - rect.left)) / Math.max(rect.width, 1) - 1;
+        cb.onThruster?.(Math.max(-1, Math.min(1, norm)));
+      },
+      () => cb.onThruster?.(null),
+    );
+    const stbdBtn = el('button', 'btn btn-nudge', thrRow);
+    stbdBtn.type = 'button';
+    stbdBtn.textContent = '►';
+    bindHoldButton(
+      stbdBtn,
+      () => cb.onThruster?.(1),
+      () => cb.onThruster?.(null),
+    );
 
     const rud = el('div', 'panel gauge', col);
-    this.rudderTxt = el('div', 'row', rud);
+    const rudHead = el('div', 'row', rud);
+    el('span', 'lbl', rudHead).textContent = 'RUDDER';
+    const rudRight = el('span', '', rudHead);
+    rudRight.style.display = 'flex';
+    rudRight.style.alignItems = 'center';
+    rudRight.style.gap = '6px';
+    this.rudderVal = el('span', '', rudRight);
+    makeButton('MID', 'btn btn-mini', rudRight, () => cb.onRudder?.(0));
     const rbar = el('div', 'bar', rud);
     el('div', 'c', rbar);
     this.rudderFill = el('div', 'fill', rbar);
     this.rudderCmd = el('div', 'cmd', rbar);
+    bindSlider(rbar, (rect, e) => {
+      const norm = Math.max(-1, Math.min(1, (2 * (e.clientX - rect.left)) / Math.max(rect.width, 1) - 1));
+      cb.onRudder?.(norm * this.maxRudderRad);
+    });
   }
 
   setVesselSpecs(vesselName: string, maxRudderRad: number, maxRpm: number): void {
@@ -130,7 +336,8 @@ export class Hud {
   }
 
   toggleHelp(): void {
-    this.help.style.display = this.help.style.display === 'none' ? '' : 'none';
+    this.helpVisible = !this.helpVisible;
+    this.help.style.display = this.helpVisible ? '' : 'none';
   }
 
   update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string): void {
@@ -152,6 +359,7 @@ export class Hud {
     const anyGrounded = v.damage.isGrounded || Boolean(bargeSnap?.damage.isGrounded);
 
     let ukcStr = '--';
+    let ukcShort = '--';
     if (minUkcVal !== null) {
       const ft = mToFt(minUkcVal).toFixed(1);
       const sqMax = Math.max(v.squat, bargeSnap?.squat ?? 0);
@@ -159,10 +367,13 @@ export class Hud {
       const who = minUkcIsBarge ? ' (barge)' : '';
       if (anyGrounded) {
         ukcStr = `<span class="bad">${ft} ft AGROUND${who}</span>`;
+        ukcShort = '<span class="bad">AGROUND</span>';
       } else if (minUkcVal < 0.6) {
         ukcStr = `<span class="warn">${ft} ft SHOAL${who}</span>${sqStr}`;
+        ukcShort = `<span class="warn">${ft}ft</span>`;
       } else {
         ukcStr = `${ft} ft${who}${sqStr}`;
+        ukcShort = `${ft}ft`;
       }
     }
 
@@ -191,6 +402,11 @@ export class Hud {
             : raw;
       }
       couplingRow = `<div class="row"><span class="lbl">COUPLING</span><span>${txt}</span></div>`;
+      this.couplingBtn.style.display = '';
+      const active = coupling.status === 'coupled' || coupling.status === 'warning';
+      this.couplingBtn.textContent = active ? 'UNCOUPLE' : 'COUPLE';
+    } else {
+      this.couplingBtn.style.display = 'none';
     }
 
     let stressStr: string;
@@ -221,6 +437,8 @@ export class Hud {
       hullStr = `<span class="warn">${v.damage.hullIntegrity.toFixed(0)}%</span>`;
     }
 
+    this.summaryEl.innerHTML = `<strong>${msToKn(v.sog).toFixed(1)} kn</strong> · ${fmtDeg(v.heading)} · UKC ${ukcShort}`;
+
     this.navBody.innerHTML = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
@@ -243,6 +461,9 @@ export class Hud {
     this.status.innerHTML = `
       <div>${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
       <div class="lbl">cam: ${cameraMode}</div>`;
+    this.camBtn.textContent = `CAM:${cameraMode.slice(0, 3).toUpperCase()}`;
+    this.timeBtn.textContent = `${world.timeScale}×`;
+    this.pauseBtn.textContent = world.paused ? '▶' : '⏸';
 
     // Rudder (average of units), centre = midships.
     const rAct = v.rudder.reduce((a, b) => a + b, 0) / Math.max(v.rudder.length, 1);
@@ -252,7 +473,7 @@ export class Hud {
     this.rudderFill.style.width = `${Math.abs(a)}%`;
     this.rudderCmd.style.left = `calc(${50 + pct(v.input.rudder)}% - 1px)`;
     const side = (x: number) => (Math.abs(x) < 0.005 ? 'MID' : x > 0 ? 'STBD' : 'PORT');
-    this.rudderTxt.innerHTML = `<span class="lbl">RUDDER</span><span>${side(rAct)} ${Math.abs(radToDeg(rAct)).toFixed(1)}° (cmd ${Math.abs(radToDeg(v.input.rudder)).toFixed(0)}° ${side(v.input.rudder)})</span>`;
+    this.rudderVal.textContent = `${side(rAct)} ${Math.abs(radToDeg(rAct)).toFixed(0)}° (${Math.abs(radToDeg(v.input.rudder)).toFixed(0)}°)`;
 
     // Bow thruster (shows NO LINK when tug-barge is hawser-towing or uncoupled).
     const thrusterLinked =
@@ -262,12 +483,11 @@ export class Hud {
     const th = thrusterLinked ? v.thruster * 50 : 0;
     this.thrFill.style.left = `${50 + Math.min(0, th)}%`;
     this.thrFill.style.width = `${Math.abs(th)}%`;
-    const thrLabel = !thrusterLinked
+    this.thrVal.innerHTML = !thrusterLinked
       ? '<span class="lbl">NO LINK</span>'
       : Math.abs(v.thruster) < 0.02
         ? 'OFF'
         : `${(Math.abs(v.thruster) * 100).toFixed(0)}% ${v.thruster > 0 ? 'STBD' : 'PORT'}`;
-    this.thrTxt.innerHTML = `<span class="lbl">BOW THRUSTER</span><span>${thrLabel}</span>`;
 
     // Engine order (yellow) vs actual RPM (blue).
     const rpm = v.rpm.reduce((x, y) => x + y, 0) / Math.max(v.rpm.length, 1);

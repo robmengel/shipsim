@@ -10,5 +10,6 @@ export default defineConfig({
     },
   },
   worker: { format: 'es' },
-  server: { port: 5173, open: true },
+  server: { host: true, port: 5173, open: true },
+  preview: { host: true, port: 4173 },
 });

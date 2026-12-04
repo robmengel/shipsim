@@ -132,8 +132,14 @@ export class Game {
 
     this.controls = new Controls(window, resolved.maxRudder);
     this.controls.onAction = (a) => this.onAction(a);
-    this.hud = new Hud(this.container, resolved.name, resolved.maxRudder, resolved.maxRpm);
+    this.hud = new Hud(this.container, resolved.name, resolved.maxRudder, resolved.maxRpm, {
+      onThrottle: (val) => this.controls.setThrottle(val),
+      onRudder: (rad) => this.controls.setRudder(rad),
+      onThruster: (val) => this.controls.setTouchThruster(val),
+      onAction: (a) => this.controls.triggerAction(a),
+    });
     this.chart = new ChartOverlay(this.hud.root);
+    if (window.innerWidth <= 600) this.chart.setVisible(false);
     if (channelLocal.length >= 2) this.chart.setChannel(channelLocal);
 
     const weathers = WEATHER_IDS.map((id) => WEATHER_PRESETS[id]);
@@ -215,6 +221,11 @@ export class Game {
       case 'timeDown': {
         const n = CONFIG.timeScales.length;
         this.timeScaleIdx = Math.max(0, Math.min(n - 1, this.timeScaleIdx + (a === 'timeUp' ? 1 : -1)));
+        this.bridge.setTimeScale(CONFIG.timeScales[this.timeScaleIdx]!);
+        break;
+      }
+      case 'timeCycle': {
+        this.timeScaleIdx = (this.timeScaleIdx + 1) % CONFIG.timeScales.length;
         this.bridge.setTimeScale(CONFIG.timeScales[this.timeScaleIdx]!);
         break;
       }

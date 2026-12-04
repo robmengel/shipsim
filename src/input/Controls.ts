@@ -19,6 +19,7 @@ export type UiAction =
   | 'toggleCoupling'
   | 'timeUp'
   | 'timeDown'
+  | 'timeCycle'
   | 'pause'
   | 'reset'
   | 'help'
@@ -42,6 +43,7 @@ const ACTION_KEYS: Record<string, UiAction> = {
 export class Controls {
   readonly input: ControlInput = { ...NEUTRAL_INPUT };
   private readonly held = new Set<string>();
+  private touchThruster: number | null = null;
   private dirty = true;
   onAction: (a: UiAction) => void = () => {};
 
@@ -51,7 +53,10 @@ export class Controls {
   ) {
     target.addEventListener('keydown', (e) => this.keyDown(e));
     target.addEventListener('keyup', (e) => this.held.delete(e.code));
-    target.addEventListener('blur', () => this.held.clear());
+    target.addEventListener('blur', () => {
+      this.held.clear();
+      this.setTouchThruster(null);
+    });
   }
 
   setMaxRudder(maxRudderRad: number): void {
@@ -61,6 +66,7 @@ export class Controls {
 
   reset(): void {
     Object.assign(this.input, NEUTRAL_INPUT);
+    this.touchThruster = null;
     this.dirty = true;
   }
 
@@ -86,17 +92,40 @@ export class Controls {
         this.setThrottle(0);
         return;
       case 'Space':
-        this.input.rudder = 0;
-        this.dirty = true;
+        this.setRudder(0);
         return;
     }
     const action = ACTION_KEYS[code];
     if (action) this.onAction(action);
   }
 
-  private setThrottle(t: number): void {
-    this.input.throttle = Math.round(clamp(t, -1, 1) * 10) / 10;
-    this.dirty = true;
+  setThrottle(t: number): void {
+    const next = Math.round(clamp(t, -1, 1) * 10) / 10;
+    if (next !== this.input.throttle) {
+      this.input.throttle = next;
+      this.dirty = true;
+    }
+  }
+
+  setRudder(rad: number): void {
+    const next = clamp(rad, -this.maxRudder, this.maxRudder);
+    if (next !== this.input.rudder) {
+      this.input.rudder = next;
+      this.dirty = true;
+    }
+  }
+
+  setTouchThruster(val: number | null): void {
+    this.touchThruster = val === null ? null : clamp(val, -1, 1);
+    const next = this.touchThruster ?? 0;
+    if (next !== this.input.thruster) {
+      this.input.thruster = next;
+      this.dirty = true;
+    }
+  }
+
+  triggerAction(action: UiAction): void {
+    this.onAction(action);
   }
 
   /** Call once per frame. Returns true if the input changed and should be sent. */
@@ -110,7 +139,8 @@ export class Controls {
       this.dirty = true;
     }
 
-    const thr = (h.has('KeyE') ? 1 : 0) - (h.has('KeyQ') ? 1 : 0);
+    const kbThr = (h.has('KeyE') ? 1 : 0) - (h.has('KeyQ') ? 1 : 0);
+    const thr = this.touchThruster ?? kbThr;
     if (thr !== this.input.thruster) {
       this.input.thruster = thr;
       this.dirty = true;
