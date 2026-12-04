@@ -11,6 +11,7 @@ export const CONFIG = {
   vessels: [
     { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: '/data/vessels/huron-carrier.json' },
     { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: '/data/vessels/clair-runner.json' },
+    { id: 'edmund-fitzgerald', label: 'SS Edmund Fitzgerald (729 ft · 24.5 ft draft)', file: '/data/vessels/edmund-fitzgerald.json' },
   ] satisfies VesselChoice[],
   defaultVesselId: 'huron-carrier',
   portsFile: '/data/ports/ports.json',

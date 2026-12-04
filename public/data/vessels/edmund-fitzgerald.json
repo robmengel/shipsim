@@ -1,0 +1,85 @@
+{
+  "id": "edmund-fitzgerald",
+  "name": "SS Edmund Fitzgerald",
+  "description": "729 ft x 75 ft Columbia Transportation Co. Great Lakes ore carrier (1958-1975), shown at 24.5 ft connecting-channel draft.",
+  "dimensions": {
+    "length": 222.2,
+    "beam": 22.86,
+    "draft": 7.47,
+    "depth": 11.89,
+    "blockCoefficient": 0.84
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 7700,
+    "Ct": 0.0023,
+    "asternFactor": 1.5
+  },
+  "mmg": {
+    "mx": 0.02,
+    "my": 0.11,
+    "Jz": 0.0055,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.32,
+    "Yr": 0.04,
+    "Yvvv": -1.607,
+    "Yvvr": 0.379,
+    "Yvrr": -0.391,
+    "Yrrr": 0.008,
+    "Nv": -0.072,
+    "Nr": -0.045,
+    "Nvvv": -0.03,
+    "Nvvr": -0.294,
+    "Nvrr": 0.055,
+    "Nrrr": -0.013
+  },
+  "driveUnits": [
+    {
+      "y": 0,
+      "propeller": {
+        "diameter": 5.95,
+        "maxRpm": 102,
+        "rpmRate": 7,
+        "kt": [0.39, -0.35, -0.12],
+        "wakeFraction": 0.3,
+        "thrustDeduction": 0.19,
+        "asternFactor": 0.58
+      },
+      "rudder": {
+        "area": 22.0,
+        "span": 6.2,
+        "aspectRatio": 1.75,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 2.8,
+        "xR": -0.5,
+        "tR": 0.28,
+        "aH": 0.26,
+        "xH": -0.45,
+        "epsilon": 1.02,
+        "kappa": 0.55,
+        "lR": -0.9,
+        "gammaR": 0.48
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 95.0,
+    "maxThrust": 65000,
+    "rampTime": 5,
+    "fadeSpeed": 1.6
+  },
+  "visual": {
+    "style": "fitzgerald",
+    "hullColor": "#5a1d1b",
+    "bottomColor": "#241b1a",
+    "deckColor": "#53231e",
+    "houseColor": "#efede6",
+    "stackColor": "#d49b38",
+    "trimColor": "#f2f0e8",
+    "stackBandColor": "#8c1d18",
+    "hatchCount": 21
+  }
+}

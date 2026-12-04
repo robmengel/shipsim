@@ -99,12 +99,15 @@ export interface ThrusterDef {
 }
 
 export interface VisualDef {
-  style: 'laker';
+  style: 'laker' | 'fitzgerald';
   hullColor: string;
   bottomColor: string;
   deckColor: string;
   houseColor: string;
   stackColor: string;
+  trimColor?: string;
+  stackBandColor?: string;
+  hatchCount?: number;
 }
 
 export interface StructuralDef {

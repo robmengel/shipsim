@@ -14,6 +14,9 @@ const huronDef: VesselDefinition = JSON.parse(
 const clairDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
 );
+const fitzDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
+);
 
 const DT = 1 / 60;
 
@@ -28,11 +31,16 @@ describe('Froude hull speed & 500-ft MV Huron Carrier', () => {
 
     const huronKn = runSteady(huronDef);
     const clairKn = runSteady(clairDef);
-    console.log(`[waves_girder] steady speeds: huron=${huronKn.toFixed(2)} kn, clair=${clairKn.toFixed(2)} kn`);
+    const fitzKn = runSteady(fitzDef);
+    console.log(
+      `[waves_girder] steady speeds: fitz=${fitzKn.toFixed(2)} kn, huron=${huronKn.toFixed(2)} kn, clair=${clairKn.toFixed(2)} kn`,
+    );
     expect(clairKn).toBeGreaterThan(8);
     expect(clairKn).toBeLessThan(12);
     expect(huronKn).toBeGreaterThan(13.5);
     expect(huronKn).toBeLessThan(16.5);
+    expect(fitzKn).toBeGreaterThan(13.5);
+    expect(fitzKn).toBeLessThan(15.5);
     expect(huronKn).toBeGreaterThan(clairKn + 3.5);
   });
 });
