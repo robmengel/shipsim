@@ -141,12 +141,64 @@ function bluffBowBulwarkShape(L: number, B: number, tStart = 0.28, wall = 0.28):
   return s;
 }
 
+/** Fitzgerald: full beam runs aft to this fraction of L, then the cruiser stern rounds off. */
+const FITZ_STERN_TAPER = 0.37;
+
+/** Half-width of the Fitzgerald aft hull (inset from the outer skin) at `zAft` metres aft of midships. */
+function fitzSternHalfWidth(L: number, B: number, zAft: number, inset = 0): number {
+  const hb = B / 2 - inset;
+  const stern = -L / 2 + inset;
+  const taper = -L * FITZ_STERN_TAPER;
+  const y = -zAft;
+  if (y >= taper) return hb;
+  const c = new THREE.CubicBezierCurve(
+    new THREE.Vector2(hb, taper),
+    new THREE.Vector2(hb, taper + (stern - taper) * 0.62),
+    new THREE.Vector2(hb * 0.48, stern),
+    new THREE.Vector2(0, stern),
+  );
+  let best = hb;
+  let bestD = Infinity;
+  for (let i = 0; i <= 200; i++) {
+    const pt = c.getPoint(i / 200);
+    const d = Math.abs(pt.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = pt.x;
+    }
+  }
+  return Math.max(best, 0.1);
+}
+
+/** Aft-house plan that follows the cruiser-stern hull (inset), from `zFrontAft` m aft of midships to the stern. */
+function fitzAftHouseShape(L: number, B: number, zFrontAft: number, inset: number): THREE.Shape {
+  const hb = B / 2 - inset;
+  const stern = -L / 2 + inset;
+  const taper = -L * FITZ_STERN_TAPER;
+  const curve = new THREE.CubicBezierCurve(
+    new THREE.Vector2(hb, taper),
+    new THREE.Vector2(hb, taper + (stern - taper) * 0.62),
+    new THREE.Vector2(hb * 0.48, stern),
+    new THREE.Vector2(0, stern),
+  );
+  const yFront = -zFrontAft;
+  const right: THREE.Vector2[] = [new THREE.Vector2(hb, yFront)];
+  for (let i = 0; i <= 24; i++) right.push(curve.getPoint(i / 24));
+  const s = new THREE.Shape();
+  s.moveTo(-hb, yFront);
+  for (const p of right) s.lineTo(p.x, p.y);
+  for (let i = right.length - 1; i >= 1; i--) s.lineTo(-right[i]!.x, right[i]!.y);
+  s.closePath();
+  return s;
+}
+
 function aftHullShape(
   L: number,
   B: number,
   cruiserStern: boolean,
   inset = 0,
   notch?: { depth: number; halfWidth: number },
+  taperFrac = 0.34,
 ): THREE.Shape {
   const hb = B / 2 - inset;
   const stern = -L / 2 + inset;
@@ -168,7 +220,7 @@ function aftHullShape(
     s.quadraticCurveTo(-hb, stern, -hb, stern + 1.6);
     s.lineTo(-hb, 0);
   } else if (cruiserStern) {
-    const taper = -L * 0.34;
+    const taper = -L * taperFrac;
     s.moveTo(-hb, 0);
     s.lineTo(hb, 0);
     s.lineTo(hb, taper);
@@ -353,7 +405,11 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   const cruiserStern = isFitz || vis.style === 'tug';
   const parts: Array<[THREE.Group, THREE.Shape, THREE.Shape]> = [
     [foreGroup, foreHullShape(L, B, vis.style), foreHullShape(L, B, vis.style, 0.25)],
-    [aftGroup, aftHullShape(L, B, cruiserStern, 0, notch), aftHullShape(L, B, cruiserStern, 0.25, notch)],
+    [
+      aftGroup,
+      aftHullShape(L, B, cruiserStern, 0, notch, isFitz ? FITZ_STERN_TAPER : 0.34),
+      aftHullShape(L, B, cruiserStern, 0.25, notch, isFitz ? FITZ_STERN_TAPER : 0.34),
+    ],
   ];
   for (const [part, outer, inner] of parts) {
     part.add(extrudeHull(outer, T + bootTop, -T, mBottom));
@@ -560,15 +616,15 @@ function populateFitzgerald(
   const fwdCenterFwd = L / 2 - 19.5;
   const txH = 3.1;
   const txHalfW = B * 0.33;
-  const txRing = uHouseRing(fwdCenterFwd, txHalfW, -5.8, 5.6, B * 0.09);
+  const txRing = uHouseRing(fwdCenterFwd, txHalfW, -5.8, 5.6, B * 0.18);
   foreGroup.add(extrudeHull(ringToShape(txRing), txH, fcY, m.mHouse));
 
   // Portholes around the curved white Texas front + side doors.
-  const arcCyTx = fwdCenterFwd + 5.6 - B * 0.09;
+  const arcCyTx = fwdCenterFwd + 5.6 - B * 0.18;
   for (let i = 1; i <= 7; i++) {
     const a = (i / 8) * Math.PI;
     const px = Math.cos(a) * (txHalfW + 0.03);
-    const pz = -(arcCyTx + Math.sin(a) * (B * 0.09 + 0.03));
+    const pz = -(arcCyTx + Math.sin(a) * (B * 0.18 + 0.03));
     const portHole = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.14, 10), m.mGlass);
     portHole.rotation.z = Math.PI / 2;
     portHole.rotation.y = a;
@@ -582,11 +638,11 @@ function populateFitzgerald(
   // Wide curved walk-around Bridge Deck apron + curved solid white front windbreak dodger.
   const brY = fcY + txH;
   const brHalfW = B * 0.365;
-  const brRing = uHouseRing(fwdCenterFwd, brHalfW, -6.4, 6.5, B * 0.10);
+  const brRing = uHouseRing(fwdCenterFwd, brHalfW, -6.4, 6.5, B * 0.20);
   foreGroup.add(extrudeHull(ringToShape(brRing), 0.18, brY - 0.04, m.mTrim));
   foreGroup.add(extrudeHull(ringToShape(brRing), 0.06, brY + 0.14, m.mRoof));
-  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW, -1.2, 6.5, B * 0.10, 0.2), 1.02, brY + 0.16, m.mTrim));
-  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW + 0.04, -1.2, 6.54, B * 0.102, 0.24), 0.12, brY + 1.18, m.mBlack));
+  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW, -1.2, 6.5, B * 0.20, 0.2), 1.02, brY + 0.16, m.mTrim));
+  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW + 0.04, -1.2, 6.54, B * 0.202, 0.24), 0.12, brY + 1.18, m.mBlack));
   // Aft pipe railing along the Bridge Deck apron.
   foreGroup.add(box(brHalfW * 2, 0.08, 0.08, m.mBlack, 0, brY + 1.05, -(fwdCenterFwd - 6.3)));
 
@@ -594,7 +650,7 @@ function populateFitzgerald(
   const phY = brY + 0.18;
   const phFwd = fwdCenterFwd + 0.3;
   const phHalfW = B * 0.192;
-  const phNoseD = B * 0.06;
+  const phNoseD = B * 0.12;
   const sillH = 1.9;
   const glassH = 1.35;
 
@@ -733,6 +789,33 @@ function populateFitzgerald(
     }
   }
 
+  // Travelling hatch crane (cream gantry straddling the hatches).
+  const craneZ = hatchStart + pitch * 8.5;
+  const mCrane = m.mHouse;
+  for (const sd of [-1, 1]) {
+    foreGroup.add(box(0.45, 3.0, 1.1, mCrane, sd * (B * 0.4), deckY, craneZ));
+    foreGroup.add(box(0.3, 0.3, 4.2, mCrane, sd * (B * 0.4), deckY + 2.9, craneZ));
+  }
+  foreGroup.add(box(B * 0.84, 0.5, 1.2, mCrane, 0, deckY + 3.0, craneZ));
+  foreGroup.add(box(B * 0.84, 0.12, 0.12, m.mTrim, 0, deckY + 3.9, craneZ - 0.5));
+  foreGroup.add(box(B * 0.84, 0.12, 0.12, m.mTrim, 0, deckY + 3.9, craneZ + 0.5));
+
+  // Radar scanner disc and company/signal flags on the forward mast.
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.5, 0.22, 24), m.mTrim);
+  disc.position.set(0, platY + 1.75, mastZ);
+  foreGroup.add(disc);
+  const flagMat = makeStarMaterial();
+  for (const [fy, fz, fw] of [[0.9, 0.2, 1.1], [0.2, 1.0, 1.0]] as const) {
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(fw, fw * 0.7), new THREE.MeshBasicMaterial({ color: '#f4f2ee', side: THREE.DoubleSide }));
+    flag.position.set(0, platY + fy + 0.7, mastZ - fz - fw / 2);
+    flag.rotation.y = Math.PI / 2;
+    foreGroup.add(flag);
+    const star = new THREE.Mesh(new THREE.PlaneGeometry(fw * 0.5, fw * 0.5), flagMat);
+    star.position.set(0.02, platY + fy + 0.7, mastZ - fz - fw / 2);
+    star.rotation.y = Math.PI / 2;
+    foreGroup.add(star);
+  }
+
   // Hull name boards (black lettering on the white forecastle and aft cabin sides).
   const nameMat = makeNameMaterial('EDMUND FITZGERALD', '#14161a');
   for (const sd of [-1, 1]) {
@@ -746,15 +829,18 @@ function populateFitzgerald(
 
   // 6. Aft quarters: white two-deck house with portholes, boat deck, lifeboats, mast with stays and the stack.
   const aftZ = L / 2 - 20.5;
-  aftGroup.add(box(B * 0.8, 3.2, 20.0, m.mHouse, 0, deckY, aftZ));
-  aftGroup.add(box(B * 0.84, 0.18, 20.4, m.mTrim, 0, deckY + 3.2, aftZ));
+  const houseFront = aftZ - 10.0;
+  aftGroup.add(extrudeHull(fitzAftHouseShape(L, B, houseFront, 1.0), 1.9, deckY, m.mHull)); // rust-red topsides
+  aftGroup.add(extrudeHull(fitzAftHouseShape(L, B, houseFront, 1.0), 1.3, deckY + 1.9, m.mHouse)); // white name band
+  aftGroup.add(extrudeHull(fitzAftHouseShape(L, B, houseFront - 0.2, 0.6), 0.18, deckY + 3.2, m.mHull)); // red roof deck
   const portGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.1, 10);
   portGeo.rotateZ(Math.PI / 2);
   const aftPorts = new THREE.InstancedMesh(portGeo, m.mGlass, 2 * 12);
   let ai = 0;
   for (const sd of [-1, 1]) {
     for (let k = 0; k < 12; k++) {
-      mtx.makeTranslation(sd * (B * 0.4 + 0.03), deckY + 1.9, aftZ - 9 + k * 1.65);
+      const pz = aftZ - 9 + k * 1.2;
+      mtx.makeTranslation(sd * (fitzSternHalfWidth(L, B, pz, 1.0) + 0.03), deckY + 2.55, pz);
       aftPorts.setMatrixAt(ai++, mtx);
     }
   }
@@ -771,7 +857,7 @@ function populateFitzgerald(
   for (const nm of [nameMat]) {
     for (const sd of [-1, 1]) {
       const an = new THREE.Mesh(new THREE.PlaneGeometry(9, 1.0), nm);
-      an.position.set(sd * (B * 0.4 + 0.12), deckY + 0.6, aftZ - 3);
+      an.position.set(sd * (B / 2 - 1.0 + 0.1), deckY + 2.5, aftZ - 5.5);
       an.rotation.y = sd > 0 ? Math.PI / 2 : -Math.PI / 2;
       aftGroup.add(an);
     }
@@ -781,8 +867,17 @@ function populateFitzgerald(
   boatGeo.rotateX(Math.PI / 2);
   for (const side of [-1, 1]) {
     const boat = new THREE.Mesh(boatGeo, m.mTrim);
-    boat.position.set(side * (B * 0.36), deckY + 4.0, aftZ + 1.5);
+    boat.position.set(side * (B * 0.33), deckY + 4.0, aftZ - 0.5);
     aftGroup.add(boat);
+  }
+
+  // Red ventilators on the aft roof deck beside the stack.
+  for (const sd of [-1, 1]) {
+    for (const vz of [aftZ - 4.5, aftZ + 4.5]) {
+      const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 1.4, 12), m.mHull);
+      vent.position.set(sd * B * 0.3, deckY + 3.2 + 0.18 + 0.7, vz);
+      aftGroup.add(vent);
+    }
   }
 
   // Aft mast with stays down to the house and the stern.
