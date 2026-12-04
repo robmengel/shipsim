@@ -12,6 +12,15 @@ export interface ControlInput {
 
 export const NEUTRAL_INPUT: ControlInput = { throttle: 0, rudder: 0, thruster: 0 };
 
+export interface DamageSnapshot {
+  /** Hull structural integrity (100 = intact, < 85 breaches plating). */
+  hullIntegrity: number;
+  /** Flooding progress (0 = dry, 1 = foundered). */
+  floodFraction: number;
+  isGrounded: boolean;
+  isSunk: boolean;
+}
+
 export interface VesselSnapshot {
   id: string;
   defId: string;
@@ -29,10 +38,17 @@ export interface VesselSnapshot {
   /** Speed / course over ground. */
   sog: number;
   cog: number;
-  /** Vertical motions — zero until seakeeping lands. */
+  /** Vertical motions (m, rad). */
   heave: number;
   pitch: number;
   roll: number;
+  /** Water depth at midship (m below waterline), null if outside loaded bathymetry. */
+  depth: number | null;
+  /** Minimum underkeel clearance across keel stations (m; <= 0 means touching/aground). */
+  ukc: number | null;
+  /** Maximum squat sinkage at bow/stern (m, >= 0). */
+  squat: number;
+  damage: DamageSnapshot;
   /** Actuators. */
   rpm: number[];
   rudder: number[];

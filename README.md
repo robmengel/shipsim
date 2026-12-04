@@ -6,8 +6,9 @@ over real bathymetry, with physics for heavy weather, grounding, and hull failur
 ## Run locally
 ```sh
 npm install
+npm run data:stclair     # download NOAA Erie/St. Clair grid & build Lake St. Clair bathymetry tiles
 npm run dev              # http://localhost:5173
-npm test                 # headless sea trials (turning circle, zig-zag, crash stop…)
+npm test -- --run        # headless sea trials + bathymetry/squat/grounding tests
 ```
 
 ## Controls
@@ -19,13 +20,17 @@ npm test                 # headless sea trials (turning circle, zig-zag, crash s
 | Space | Rudder midships |
 | Q/E | Bow thruster port / starboard (hold) |
 | C | Cycle camera: orbit → chase → bridge → top-down |
+| M / - / = | Toggle 2D nautical chart / zoom range |
 | [ / ] | Time compression 1×–16× |
 | P / R / H | Pause / reset / toggle help |
 
-## Current test vessel
-**MV Clair Runner** — fictional 200 ft × 42 ft, 6 ft draft, twin-screw, bow thruster, mini-laker styling.
-Sea-trial results (flat, deep water): ~10.1 kn full ahead, 35° tactical diameter ≈ 3.4 L,
-10/10 zig-zag overshoot ≈ 4.5°, crash stop ≈ 3 L. Physics: MMG 3DOF manoeuvring model.
+## Current test vessel & Lake St. Clair data
+- **MV Clair Runner** — fictional 200 ft × 42 ft, 6 ft draft, twin-screw, bow thruster, mini-laker styling.
+- Sea-trial results (deep water): `10.12 kn` full ahead, 35° tactical diameter `3.37 L`,
+  10/10 zig-zag overshoot `4.5°`, crash stop `3.0 L`. Physics: MMG 3DOF + shallow-water corrections,
+  Barrass squat, multi-station keel grounding, hull breach, and progressive flooding.
+- **Bathymetry:** NOAA NCEI Lake Erie & Lake St. Clair 3-arc-second grid (`IGLD 85` Low Water Datum),
+  quantized into `public/data/bathymetry/stclair/` tiles with 4 spawn locations (`ports.json`).
 
 ## Layout
 | Path | Purpose |

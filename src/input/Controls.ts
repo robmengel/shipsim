@@ -14,7 +14,16 @@ import { DEG } from '../shared/units';
 import { clamp } from '../sim/core/math';
 import { CONFIG } from '../app/config';
 
-export type UiAction = 'camera' | 'timeUp' | 'timeDown' | 'pause' | 'reset' | 'help';
+export type UiAction =
+  | 'camera'
+  | 'timeUp'
+  | 'timeDown'
+  | 'pause'
+  | 'reset'
+  | 'help'
+  | 'chart'
+  | 'chartZoomIn'
+  | 'chartZoomOut';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
@@ -23,6 +32,9 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyP: 'pause',
   KeyR: 'reset',
   KeyH: 'help',
+  KeyM: 'chart',
+  Equal: 'chartZoomIn',
+  Minus: 'chartZoomOut',
 };
 
 export class Controls {
@@ -47,6 +59,7 @@ export class Controls {
 
   private keyDown(e: KeyboardEvent): void {
     if (e.metaKey || e.ctrlKey) return;
+    if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
     const code = e.code;
     if (code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
     if (e.repeat) return;

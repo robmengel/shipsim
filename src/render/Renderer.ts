@@ -14,6 +14,19 @@ export class Renderer {
     this.gl.toneMapping = THREE.ACESFilmicToneMapping;
     this.gl.toneMappingExposure = 0.6;
     this.gl.outputColorSpace = THREE.SRGBColorSpace;
+    this.gl.domElement.tabIndex = 0;
+    this.gl.domElement.style.outline = 'none';
+    // OrbitControls calls preventDefault() on pointerdown, which would keep HUD selects focused.
+    this.gl.domElement.addEventListener(
+      'pointerdown',
+      () => {
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== this.gl.domElement) {
+          document.activeElement.blur();
+        }
+        this.gl.domElement.focus({ preventScroll: true });
+      },
+      { capture: true },
+    );
     container.appendChild(this.gl.domElement);
 
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.5, CONFIG.render.far);

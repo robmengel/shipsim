@@ -12,7 +12,8 @@ export interface SpawnSpec {
 }
 
 export type MainToWorker =
-  | { type: 'init'; lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec }
+  | { type: 'init'; lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec; bathymetryUrl?: string }
+  | { type: 'respawn'; spawn: SpawnSpec }
   | { type: 'controls'; vesselId: string; input: ControlInput }
   | { type: 'setTimeScale'; timeScale: number }
   | { type: 'setPaused'; paused: boolean }

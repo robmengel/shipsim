@@ -24,11 +24,16 @@ export class SimBridge {
     this.worker.onerror = (e) => console.error('[sim worker]', e.message);
   }
 
-  init(lake: LakeId, vessel: VesselDefinition, spawn: SpawnSpec): Promise<void> {
+  init(lake: LakeId, vessel: VesselDefinition, spawn: SpawnSpec, bathymetryUrl?: string): Promise<void> {
     return new Promise((resolve) => {
       this.readyResolve = resolve;
-      this.send({ type: 'init', lake, vessel, spawn });
+      this.send({ type: 'init', lake, vessel, spawn, bathymetryUrl });
     });
+  }
+
+  respawn(spawn: SpawnSpec): void {
+    this.prev = this.curr = null;
+    this.send({ type: 'respawn', spawn });
   }
 
   sendControls(input: ControlInput): void {

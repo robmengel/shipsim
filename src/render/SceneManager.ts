@@ -3,10 +3,13 @@
 
 import * as THREE from 'three';
 import type { VesselSnapshot } from '../shared/types';
+import type { DepthField } from '../sim/bathymetry/DepthField';
+import type { Geo } from '../sim/world/Geo';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
-import { Ocean } from './water/Ocean';
 import { HAZE_COLOR, Sky } from './sky/Sky';
+import { buildTerrainMesh } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
+import { Ocean } from './water/Ocean';
 
 export class SceneManager {
   readonly scene = new THREE.Scene();
@@ -14,35 +17,67 @@ export class SceneManager {
   readonly ocean: Ocean;
   private readonly vessels = new Map<string, VesselMeshInfo>();
   private readonly defs = new Map<string, VesselDefinition>();
+  private readonly buoyGroup = new THREE.Group();
+  private terrainMesh: THREE.Mesh | null = null;
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.sky = new Sky(this.scene, renderer);
     const fog = this.scene.fog as THREE.FogExp2;
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
+    this.scene.add(this.buoyGroup);
   }
 
   registerDefinition(def: VesselDefinition): void {
     this.defs.set(def.id, def);
   }
 
-  /** Placeholder channel buoys (red/green pairs) so there's something to steer by. */
-  addChannelBuoys(east: number, north: number, headingDeg: number, pairs = 30, spacing = 400, width = 240): void {
+  setBathymetry(df: DepthField, geo: Geo): void {
+    if (this.terrainMesh) {
+      this.scene.remove(this.terrainMesh);
+      this.terrainMesh.geometry.dispose();
+    }
+    this.terrainMesh = buildTerrainMesh(df, geo);
+    this.scene.add(this.terrainMesh);
+    this.ocean.setBathymetry(df, geo);
+  }
+
+  /** Places gated red nun / green can buoys along a channel polyline in local ENU coords. */
+  setChannelBuoys(waypointsLocal: [number, number][], width = 240, spacing = 600): void {
+    this.buoyGroup.clear();
+    if (waypointsLocal.length < 2) return;
+
     const red = new THREE.MeshStandardMaterial({ color: '#c0281e', roughness: 0.6 });
     const green = new THREE.MeshStandardMaterial({ color: '#1f8a3b', roughness: 0.6 });
     const can = new THREE.CylinderGeometry(0.9, 0.9, 3.2, 16);
     const nun = new THREE.ConeGeometry(1.0, 3.6, 16);
-    const h = THREE.MathUtils.degToRad(headingDeg);
-    const fwd = new THREE.Vector2(Math.sin(h), Math.cos(h)); // (east, north)
-    const stbd = new THREE.Vector2(Math.cos(h), -Math.sin(h));
-    for (let i = 1; i <= pairs; i++) {
-      for (const side of [1, -1]) {
-        const e = east + fwd.x * i * spacing + stbd.x * side * (width / 2);
-        const n = north + fwd.y * i * spacing + stbd.y * side * (width / 2);
-        // Upbound (toward Lake Huron): red to starboard.
-        const m = new THREE.Mesh(side > 0 ? nun : can, side > 0 ? red : green);
-        m.position.set(e, side > 0 ? 1.4 : 1.2, -n);
-        this.scene.add(m);
+
+    let carry = 0;
+    for (let i = 0; i < waypointsLocal.length - 1; i++) {
+      const [e0, n0] = waypointsLocal[i]!;
+      const [e1, n1] = waypointsLocal[i + 1]!;
+      const segLen = Math.hypot(e1 - e0, n1 - n0);
+      if (segLen < 1) continue;
+
+      const fe = (e1 - e0) / segLen;
+      const fn = (n1 - n0) / segLen;
+      // Starboard normal (clockwise 90 deg from forward in ENU): (+fn, -fe).
+      const se = fn;
+      const sn = -fe;
+
+      let d = carry;
+      while (d <= segLen) {
+        const ce = e0 + fe * d;
+        const cn = n0 + fn * d;
+        for (const side of [1, -1]) {
+          const e = ce + se * side * (width / 2);
+          const n = cn + sn * side * (width / 2);
+          const m = new THREE.Mesh(side > 0 ? nun : can, side > 0 ? red : green);
+          m.position.set(e, side > 0 ? 1.4 : 1.2, -n);
+          this.buoyGroup.add(m);
+        }
+        d += spacing;
       }
+      carry = d - segLen;
     }
   }
 

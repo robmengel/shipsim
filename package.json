@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "data:stclair": "python3 data-pipeline/fetch_bathymetry.py --lake stclair && python3 data-pipeline/build_tiles.py --lake stclair && python3 data-pipeline/build_ports.py"
   },
   "dependencies": {
     "three": "^0.170.0"

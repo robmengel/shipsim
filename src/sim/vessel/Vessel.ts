@@ -1,10 +1,20 @@
-// Rigid-body vessel: 3DOF manoeuvring (surge, sway, yaw) integrated with RK4.
-// Vertical motions (heave/pitch/roll) are stubbed to zero until seakeeping lands.
+// Rigid-body vessel: 3DOF manoeuvring (surge, sway, yaw) integrated with RK4,
+// shallow-water corrections, Barrass squat, multi-station grounding, and flooding.
 
 import { NEUTRAL_INPUT, type ControlInput, type VesselSnapshot } from '../../shared/types';
 import { DEG, RHO_FRESH } from '../../shared/units';
+import type { DepthField } from '../bathymetry/DepthField';
 import { approach, clamp, wrap2Pi } from '../core/math';
+import { createDamageState, stepDamageModel, type DamageState } from '../damage/DamageModel';
+import {
+  computeGroundingForces,
+  computeGroundingGeometry,
+  sampleGrounding,
+  type GroundingSample,
+} from '../damage/Grounding';
 import { hullForces } from '../hydro/Maneuvering';
+import { DEEP_WATER_MULTIPLIERS, shallowWaterMultipliers, type ShallowMultipliers } from '../hydro/ShallowWater';
+import { computeSquat, ZERO_SQUAT } from '../hydro/Squat';
 import type { Geo } from '../world/Geo';
 import { propellerThrust } from './Propulsion';
 import { rudderForces } from './Rudder';
@@ -30,10 +40,19 @@ export interface ActuatorState {
   thruster: number;
 }
 
+interface GroundingStepContext {
+  sample: GroundingSample;
+  effectiveDraft: number;
+  heaveMotion: number;
+  pitch: number;
+  roll: number;
+}
+
 type Vec6 = [number, number, number, number, number, number];
 
 export class Vessel {
   readonly L: number;
+  readonly B: number;
   readonly mass: number;
   readonly Iz: number;
   private readonly mxA: number;
@@ -43,6 +62,14 @@ export class Vessel {
   state: VesselState;
   act: ActuatorState;
   input: ControlInput = { ...NEUTRAL_INPUT };
+  damage: DamageState = createDamageState();
+
+  depth: number | null = null;
+  ukc: number | null = null;
+  squat = 0;
+  heave = 0;
+  pitch = 0;
+  roll = 0;
 
   constructor(
     readonly id: string,
@@ -51,6 +78,7 @@ export class Vessel {
   ) {
     const { length: L, beam: B, draft: d, blockCoefficient: Cb } = def.dimensions;
     this.L = L;
+    this.B = B;
     this.mass = RHO_FRESH * L * B * d * Cb;
     this.Iz = this.mass * (def.gyrationRadiusFrac * L) ** 2;
     const qm = 0.5 * RHO_FRESH * L * L * d;
@@ -69,9 +97,94 @@ export class Vessel {
     this.input = { ...input };
   }
 
-  step(dt: number): void {
+  step(dt: number, geo?: Geo, depthField?: DepthField | null): void {
+    const { draft: designDraft, depth: depthMoulded, blockCoefficient: Cb } = this.def.dimensions;
+    const st = this.state;
+
+    if (depthField && geo) {
+      this.depth = depthField.sampleDepthLocal(geo, st.east, st.north);
+    }
+
+    if (this.damage.isSunk) {
+      this.act.rpm.fill(0);
+      this.act.thruster = 0;
+      st.u = 0;
+      st.v = 0;
+      st.r = 0;
+      const bedSink = this.depth !== null ? Math.max(this.depth - designDraft, 0) : depthMoulded - designDraft;
+      this.heave = -Math.min(bedSink, depthMoulded * 0.9);
+      this.ukc = 0;
+      this.squat = 0;
+      return;
+    }
+
     this.updateActuators(dt);
-    this.integrate(dt);
+
+    const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
+    const effectiveDraft = designDraft + floodSinkage;
+
+    let shallow = DEEP_WATER_MULTIPLIERS;
+    let groundingCtx: GroundingStepContext | null = null;
+
+    if (depthField && geo) {
+      const sample = sampleGrounding(depthField, geo, st.east, st.north, st.psi, this.L, this.B);
+      this.depth = sample.depthAtCenter;
+
+      const sq =
+        this.depth !== null ? computeSquat(st.u, this.depth, effectiveDraft, Cb, this.L) : ZERO_SQUAT;
+      this.squat = sq.maxBowSquat;
+
+      if (this.depth !== null) {
+        shallow = shallowWaterMultipliers(this.depth / effectiveDraft);
+      }
+
+      const geom = computeGroundingGeometry(sample, effectiveDraft, sq.meanSquat, sq.trimRad, this.L, this.B);
+      this.ukc = geom.minUkc;
+
+      const heaveMotion = -sq.meanSquat + geom.groundLift;
+      this.heave = -floodSinkage + heaveMotion;
+      this.pitch = sq.trimRad + geom.groundPitch;
+      this.roll = geom.groundRoll;
+
+      groundingCtx = {
+        sample,
+        effectiveDraft,
+        heaveMotion,
+        pitch: this.pitch,
+        roll: this.roll,
+      };
+    }
+
+    this.integrate(dt, shallow, groundingCtx);
+
+    if (groundingCtx) {
+      const gf = computeGroundingForces(
+        groundingCtx.sample,
+        this.state.psi,
+        this.state.u,
+        this.state.v,
+        this.state.r,
+        groundingCtx.effectiveDraft,
+        groundingCtx.heaveMotion,
+        groundingCtx.pitch,
+        groundingCtx.roll,
+        this.mass,
+        this.L,
+        this.B,
+      );
+      stepDamageModel(
+        this.damage,
+        gf.scrapePowerW,
+        gf.maxLocalSpeed,
+        this.ukc,
+        this.mass,
+        this.L,
+        this.B,
+        depthMoulded,
+        designDraft,
+        dt,
+      );
+    }
   }
 
   private updateActuators(dt: number): void {
@@ -90,8 +203,13 @@ export class Vessel {
   }
 
   /** Total body-frame forces for a given kinematic state (actuators held fixed). */
-  forces(u: number, v: number, r: number): { X: number; Y: number; N: number } {
-    const h = hullForces(this.def, u, v, r);
+  forces(
+    u: number,
+    v: number,
+    r: number,
+    shallow: ShallowMultipliers = DEEP_WATER_MULTIPLIERS,
+  ): { X: number; Y: number; N: number } {
+    const h = hullForces(this.def, u, v, r, shallow);
     let { X, Y, N } = h;
 
     this.def.driveUnits.forEach((du, i) => {
@@ -119,26 +237,48 @@ export class Vessel {
     return { X, Y, N };
   }
 
-  private derivs(s: Vec6): Vec6 {
+  private derivs(s: Vec6, shallow: ShallowMultipliers, groundingCtx: GroundingStepContext | null): Vec6 {
     const [, , psi, u, v, r] = s;
-    const f = this.forces(u, v, r);
+    const f = this.forces(u, v, r, shallow);
+    if (groundingCtx) {
+      const gf = computeGroundingForces(
+        groundingCtx.sample,
+        psi,
+        u,
+        v,
+        r,
+        groundingCtx.effectiveDraft,
+        groundingCtx.heaveMotion,
+        groundingCtx.pitch,
+        groundingCtx.roll,
+        this.mass,
+        this.L,
+        this.B,
+      );
+      f.X += gf.X;
+      f.Y += gf.Y;
+      f.N += gf.N;
+    }
+
     const m = this.mass;
-    const du = (f.X + (m + this.myA) * v * r) / (m + this.mxA);
-    const dv = (f.Y - (m + this.mxA) * u * r) / (m + this.myA);
-    const dr = f.N / (this.Iz + this.JzA);
+    const myEff = this.myA * shallow.myMult;
+    const jzEff = this.JzA * shallow.jzMult;
+    const du = (f.X + (m + myEff) * v * r) / (m + this.mxA);
+    const dv = (f.Y - (m + this.mxA) * u * r) / (m + myEff);
+    const dr = f.N / (this.Iz + jzEff);
     const s0 = Math.sin(psi);
     const c0 = Math.cos(psi);
     return [u * s0 + v * c0, u * c0 - v * s0, r, du, dv, dr];
   }
 
-  private integrate(dt: number): void {
+  private integrate(dt: number, shallow: ShallowMultipliers, groundingCtx: GroundingStepContext | null): void {
     const st = this.state;
     const y: Vec6 = [st.east, st.north, st.psi, st.u, st.v, st.r];
     const add = (a: Vec6, b: Vec6, k: number): Vec6 => a.map((x, i) => x + b[i]! * k) as Vec6;
-    const k1 = this.derivs(y);
-    const k2 = this.derivs(add(y, k1, dt / 2));
-    const k3 = this.derivs(add(y, k2, dt / 2));
-    const k4 = this.derivs(add(y, k3, dt));
+    const k1 = this.derivs(y, shallow, groundingCtx);
+    const k2 = this.derivs(add(y, k1, dt / 2), shallow, groundingCtx);
+    const k3 = this.derivs(add(y, k2, dt / 2), shallow, groundingCtx);
+    const k4 = this.derivs(add(y, k3, dt), shallow, groundingCtx);
     const out = y.map((x, i) => x + (dt / 6) * (k1[i]! + 2 * k2[i]! + 2 * k3[i]! + k4[i]!)) as Vec6;
     [st.east, st.north, st.psi, st.u, st.v, st.r] = out;
     st.psi = wrap2Pi(st.psi);
@@ -162,9 +302,18 @@ export class Vessel {
       r: s.r,
       sog: Math.hypot(ve, vn),
       cog: wrap2Pi(Math.atan2(ve, vn)),
-      heave: 0,
-      pitch: 0,
-      roll: 0,
+      heave: this.heave,
+      pitch: this.pitch,
+      roll: this.roll,
+      depth: this.depth,
+      ukc: this.ukc,
+      squat: this.squat,
+      damage: {
+        hullIntegrity: this.damage.hullIntegrity,
+        floodFraction: this.damage.floodFraction,
+        isGrounded: this.damage.isGrounded,
+        isSunk: this.damage.isSunk,
+      },
       rpm: [...this.act.rpm],
       rudder: [...this.act.rudder],
       thruster: this.act.thruster,

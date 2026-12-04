@@ -1,31 +1,35 @@
-// v1 HUD: speed, heading, rate of turn, engine order / RPM, rudder, thruster, position.
+// v1 HUD: speed, heading, rate of turn, depth, UKC/squat, hull status, engine/thruster/rudder gauges.
 
 import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
-import { msToKn, radToDeg } from '../shared/units';
+import { mToFt, msToKn, radToDeg } from '../shared/units';
 
 const CSS = `
 .hud{position:absolute;inset:0;pointer-events:none;font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7}
-.hud .panel{background:rgba(8,18,28,.72);border:1px solid rgba(160,200,230,.18);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px)}
-.hud .tl{position:absolute;top:12px;left:12px;min-width:235px}
+.hud .panel{background:rgba(8,18,28,.74);border:1px solid rgba(160,200,230,.18);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px)}
+.hud .tl{position:absolute;top:12px;left:12px;min-width:242px;max-width:304px}
 .hud .tr{position:absolute;top:12px;right:12px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
 .hud .status{text-align:right}
 .hud .help{white-space:pre;font-size:12px;opacity:.9;text-align:left}
-.hud .bl{position:absolute;bottom:14px;left:12px;display:flex;gap:12px;align-items:flex-end}
+.hud .bl{position:absolute;bottom:14px;left:12px;display:flex;gap:10px;align-items:flex-end}
+.hud .br{position:absolute;bottom:14px;right:12px;padding:8px 10px}
 .hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0 0 6px;color:#9fc3dc;text-transform:uppercase}
-.hud .row{display:flex;justify-content:space-between;gap:16px}
-.hud .big{font-size:22px;font-weight:600}
+.hud .spawn-slot{pointer-events:auto;margin-bottom:7px}
+.hud .spawn-select{width:100%;background:rgba(14,28,42,.92);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:4px;padding:3px 6px;font:inherit;font-size:11.5px;cursor:pointer}
+.hud .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.hud .big{font-size:21px;font-weight:600}
 .hud .lbl{color:#8fb0c6}
-.hud .gauge{width:276px}
+.hud .gauge{width:262px;font-size:12px}
 .hud .bar{position:relative;height:14px;background:rgba(255,255,255,.08);border-radius:3px;margin-top:4px}
 .hud .bar .c{position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35)}
 .hud .bar .fill{position:absolute;top:0;bottom:0;background:#3fa7e0;border-radius:2px}
 .hud .bar .cmd{position:absolute;top:-3px;bottom:-3px;width:2px;background:#ffd257}
-.hud .tele{width:78px}
+.hud .tele{width:72px}
 .hud .vbar{position:relative;height:120px;width:22px;margin:4px auto 0;background:rgba(255,255,255,.08);border-radius:3px}
 .hud .vbar .c{position:absolute;top:50%;left:0;right:0;height:1px;background:rgba(255,255,255,.35)}
 .hud .vbar .fill{position:absolute;left:0;right:0;background:#3fa7e0}
 .hud .vbar .cmd{position:absolute;left:-4px;right:-4px;height:2px;background:#ffd257}
-.hud .paused{color:#ffd257}
+.hud .paused,.hud .warn{color:#ffd257;font-weight:600}
+.hud .bad{color:#ff6b63;font-weight:600}
 `;
 
 const HELP = `W/S ↑/↓  engine order ±10%
@@ -34,8 +38,8 @@ A/D ←/→  wheel (hold)
 Space    rudder midships
 Q/E      bow thruster port/stbd
 C camera   [ ] time   P pause
-R reset    H hide help
-Drag to orbit · wheel to zoom`;
+M chart    -/= zoom   R reset
+H hide help · drag to orbit`;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, parent?: HTMLElement): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -49,7 +53,10 @@ const fmtLat = (lat: number) => `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' :
 const fmtLon = (lon: number) => `${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`;
 
 export class Hud {
-  private readonly nav: HTMLElement;
+  readonly root: HTMLElement;
+  readonly spawnSlot: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly navBody: HTMLElement;
   private readonly status: HTMLElement;
   private readonly help: HTMLElement;
   private readonly rudderFill: HTMLElement;
@@ -63,6 +70,7 @@ export class Hud {
 
   constructor(
     parent: HTMLElement,
+    vesselName: string,
     private readonly maxRudderRad: number,
     private readonly maxRpm: number,
   ) {
@@ -70,14 +78,19 @@ export class Hud {
     style.textContent = CSS;
     document.head.appendChild(style);
 
-    const root = el('div', 'hud', parent);
-    this.nav = el('div', 'panel tl', root);
-    const tr = el('div', 'tr', root);
+    this.root = el('div', 'hud', parent);
+    const tl = el('div', 'panel tl', this.root);
+    this.titleEl = el('h1', '', tl);
+    this.titleEl.textContent = vesselName;
+    this.spawnSlot = el('div', 'spawn-slot', tl);
+    this.navBody = el('div', '', tl);
+
+    const tr = el('div', 'tr', this.root);
     this.status = el('div', 'panel status', tr);
     this.help = el('div', 'panel help', tr);
     this.help.textContent = HELP;
 
-    const bl = el('div', 'bl', root);
+    const bl = el('div', 'bl', this.root);
 
     const tele = el('div', 'panel tele', bl);
     el('h1', '', tele).textContent = 'Engine';
@@ -112,17 +125,44 @@ export class Hud {
     this.help.style.display = this.help.style.display === 'none' ? '' : 'none';
   }
 
-  update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, vesselName: string): void {
+  update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string): void {
     if (!world || !v) return;
 
     const rotDegMin = radToDeg(v.r) * 60;
-    this.nav.innerHTML = `
-      <h1>${vesselName}</h1>
+    const depthStr =
+      v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${v.depth.toFixed(1)} m)`;
+
+    let ukcStr = '--';
+    if (v.ukc !== null) {
+      const ft = mToFt(v.ukc).toFixed(1);
+      const sqStr = v.squat >= 0.05 ? ` · sq ${mToFt(v.squat).toFixed(1)}ft` : '';
+      if (v.damage.isGrounded) {
+        ukcStr = `<span class="bad">${ft} ft AGROUND</span>`;
+      } else if (v.ukc < 0.6) {
+        ukcStr = `<span class="warn">${ft} ft SHOAL</span>${sqStr}`;
+      } else {
+        ukcStr = `${ft} ft${sqStr}`;
+      }
+    }
+
+    let hullStr = '100%';
+    if (v.damage.isSunk) {
+      hullStr = '<span class="bad">SUNK</span>';
+    } else if (v.damage.floodFraction > 0) {
+      hullStr = `<span class="bad">${v.damage.hullIntegrity.toFixed(0)}% · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
+    } else if (v.damage.hullIntegrity < 99.5) {
+      hullStr = `<span class="warn">${v.damage.hullIntegrity.toFixed(0)}%</span>`;
+    }
+
+    this.navBody.innerHTML = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
       <div class="row"><span class="lbl">COG</span><span>${fmtDeg(v.cog)}</span></div>
       <div class="row"><span class="lbl">ROT</span><span>${rotDegMin >= 0 ? 'STBD' : 'PORT'} ${Math.abs(rotDegMin).toFixed(0)}°/min</span></div>
       <div class="row"><span class="lbl">STW fwd/side</span><span>${msToKn(v.u).toFixed(1)} / ${msToKn(v.v).toFixed(1)} kn</span></div>
+      <div class="row"><span class="lbl">DEPTH</span><span>${depthStr}</span></div>
+      <div class="row"><span class="lbl">UKC</span><span>${ukcStr}</span></div>
+      <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
 
     const t = Math.floor(world.simTime);

@@ -1,9 +1,9 @@
-// Holds vessels and the geographic frame; advances everything one tick.
-// Environment, bathymetry and damage will plug in here.
+// Holds vessels, geographic frame, and bathymetry; advances everything one tick.
 
 import type { SpawnSpec } from '../shared/messages';
 import type { ControlInput, WorldSnapshot } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
+import type { DepthField } from './bathymetry/DepthField';
 import { Vessel } from './vessel/Vessel';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
@@ -12,9 +12,15 @@ export class World {
   time = 0;
   readonly geo: Geo;
   readonly vessels = new Map<string, Vessel>();
+  depthField: DepthField | null = null;
 
-  constructor(readonly lake: LakeId) {
+  constructor(readonly lake: LakeId, depthField: DepthField | null = null) {
     this.geo = new Geo(LAKE_ORIGINS[lake]);
+    this.depthField = depthField;
+  }
+
+  setDepthField(df: DepthField | null): void {
+    this.depthField = df;
   }
 
   spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
@@ -27,6 +33,10 @@ export class World {
       v: 0,
       r: 0,
     });
+    if (this.depthField) {
+      // Populate initial depth/UKC immediately for the first snapshot.
+      v.step(0, this.geo, this.depthField);
+    }
     this.vessels.set(id, v);
     return v;
   }
@@ -36,7 +46,9 @@ export class World {
   }
 
   step(dt: number): void {
-    for (const v of this.vessels.values()) v.step(dt);
+    for (const v of this.vessels.values()) {
+      v.step(dt, this.geo, this.depthField);
+    }
     this.time += dt;
   }
 

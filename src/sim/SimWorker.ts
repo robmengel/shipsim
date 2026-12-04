@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
-import type { MainToWorker, WorkerToMain, SpawnSpec } from '../shared/messages';
+import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
+import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { World } from './World';
@@ -14,7 +15,8 @@ const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const post = (msg: WorkerToMain): void => ctx.postMessage(msg);
 
 let world: World | null = null;
-let initArgs: { lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec } | null = null;
+let tileLoader: TileLoader | null = null;
+let initArgs: { lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec; bathymetryUrl?: string } | null = null;
 const stepper = new FixedStep(1 / SIM_HZ);
 let timeScale = 1;
 let paused = false;
@@ -24,20 +26,40 @@ const PLAYER_ID = 'player';
 
 function build(): void {
   if (!initArgs) return;
-  world = new World(initArgs.lake);
+  world = new World(initArgs.lake, tileLoader?.depthField ?? null);
   world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
   stepper.reset();
 }
 
-ctx.onmessage = (e: MessageEvent<MainToWorker>) => {
+ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
   const msg = e.data;
   try {
     switch (msg.type) {
-      case 'init':
-        initArgs = { lake: msg.lake, vessel: msg.vessel, spawn: msg.spawn };
+      case 'init': {
+        initArgs = {
+          lake: msg.lake,
+          vessel: msg.vessel,
+          spawn: msg.spawn,
+          bathymetryUrl: msg.bathymetryUrl,
+        };
+        if (msg.bathymetryUrl) {
+          tileLoader = new TileLoader(msg.bathymetryUrl);
+          await tileLoader.init(msg.spawn.lat, msg.spawn.lon);
+        } else {
+          tileLoader = null;
+        }
         build();
         post({ type: 'ready' });
         break;
+      }
+      case 'respawn': {
+        if (initArgs) {
+          initArgs.spawn = msg.spawn;
+          tileLoader?.ensureAround(msg.spawn.lat, msg.spawn.lon);
+          build();
+        }
+        break;
+      }
       case 'controls':
         world?.setControls(msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId, msg.input);
         break;
@@ -62,6 +84,11 @@ function loop(): void {
   last = now;
   if (world) {
     if (!paused) stepper.advance(realDt, timeScale, (dt) => world!.step(dt));
+    const player = world.vessels.get(PLAYER_ID);
+    if (player && tileLoader) {
+      const { lat, lon } = world.geo.toLatLon(player.state.east, player.state.north);
+      tileLoader.ensureAround(lat, lon);
+    }
     post({ type: 'snapshot', snapshot: world.snapshot(timeScale, paused) });
   }
   setTimeout(loop, POST_INTERVAL_MS);

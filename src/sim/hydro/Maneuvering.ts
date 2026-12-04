@@ -7,6 +7,7 @@
 
 import { RHO_FRESH } from '../../shared/units';
 import type { VesselDefinition } from '../vessel/VesselDefinition';
+import { DEEP_WATER_MULTIPLIERS, type ShallowMultipliers } from './ShallowWater';
 
 export interface Forces3 {
   X: number;
@@ -16,7 +17,13 @@ export interface Forces3 {
 
 const U_MIN = 0.05;
 
-export function hullForces(def: VesselDefinition, u: number, v: number, r: number): Forces3 {
+export function hullForces(
+  def: VesselDefinition,
+  u: number,
+  v: number,
+  r: number,
+  shallow: ShallowMultipliers = DEEP_WATER_MULTIPLIERS,
+): Forces3 {
   const { length: L, draft: d } = def.dimensions;
   const c = def.mmg;
 
@@ -31,19 +38,29 @@ export function hullForces(def: VesselDefinition, u: number, v: number, r: numbe
   // Resistance on wetted area (more physical than R'0 for shallow, beamy hulls),
   // plus a small linear term so the hull eventually comes to rest.
   const res = def.resistance;
-  const k = 0.5 * RHO_FRESH * res.wettedArea * res.Ct * (u < 0 ? res.asternFactor : 1);
+  const k = 0.5 * RHO_FRESH * res.wettedArea * res.Ct * (u < 0 ? res.asternFactor : 1) * shallow.resistanceMult;
   const resistance = k * u * Math.abs(u) + k * 0.1 * u;
 
   const X = q * (c.Xvv * vp2 + c.Xvr * vp * rp + c.Xrr * rp2 + c.Xvvvv * vp2 * vp2) - resistance;
 
   const Y =
     q *
-    (c.Yv * vp + c.Yr * rp + c.Yvvv * vp2 * vp + c.Yvvr * vp2 * rp + c.Yvrr * vp * rp2 + c.Yrrr * rp2 * rp);
+    (c.Yv * shallow.yvMult * vp +
+      c.Yr * rp +
+      c.Yvvv * vp2 * vp +
+      c.Yvvr * vp2 * rp +
+      c.Yvrr * vp * rp2 +
+      c.Yrrr * rp2 * rp);
 
   const N =
     q *
     L *
-    (c.Nv * vp + c.Nr * rp + c.Nvvv * vp2 * vp + c.Nvvr * vp2 * rp + c.Nvrr * vp * rp2 + c.Nrrr * rp2 * rp);
+    (c.Nv * shallow.nvMult * vp +
+      c.Nr * shallow.nrMult * rp +
+      c.Nvvv * vp2 * vp +
+      c.Nvvr * vp2 * rp +
+      c.Nvrr * vp * rp2 +
+      c.Nrrr * rp2 * rp);
 
   return { X, Y, N };
 }

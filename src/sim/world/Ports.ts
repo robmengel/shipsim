@@ -1,6 +1,6 @@
-// Port / spawn-point definitions loaded from public/data/ports/ports.json.
+// Port / spawn-point and channel definitions loaded from public/data/ports/ports.json.
 
-import type { LakeId } from './Geo';
+import type { LakeId, LatLon } from './Geo';
 
 export interface PortSpawn {
   id: string;
@@ -12,6 +12,14 @@ export interface PortSpawn {
   notes?: string;
 }
 
+export interface ChannelDef {
+  id: string;
+  lake: LakeId;
+  width: number;
+  waypoints: LatLon[];
+}
+
 export interface PortsFile {
   spawns: PortSpawn[];
+  channels?: ChannelDef[];
 }

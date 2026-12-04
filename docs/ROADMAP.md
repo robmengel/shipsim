@@ -2,9 +2,8 @@
 
 ## v1 build order
 1. ✅ **Drive a ship** — MMG 3DOF model, 200 ft test boat, flat water, cameras, HUD, worker sim.
-2. ⏳ **Lake St. Clair bathymetry** — depth tiles, underkeel clearance, shallow-water effects, squat, grounding.
-   (St. Clair first: small dataset, and its dredged channel is a great test for a 6 ft-draft boat.)
-3. Waves + seakeeping → hull girder stress → breakup.
+2. ✅ **Lake St. Clair bathymetry** — NOAA NCEI depth tiles, 3D shoreline & shoal-tinted water, 2D nautical chart minimap, shallow-water derivatives, Barrass squat, grounding, hull damage & flooding.
+3. ⏳ Waves + seakeeping → hull girder stress → breakup.
 4. Tug-barge units (ITB, ATB, hawser tow).
 5. Scale up: 1000-footer + upper-lakes bathymetry and ports.
 
