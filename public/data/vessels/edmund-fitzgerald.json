@@ -73,13 +73,13 @@
   },
   "visual": {
     "style": "fitzgerald",
-    "hullColor": "#5a1d1b",
-    "bottomColor": "#241b1a",
-    "deckColor": "#53231e",
-    "houseColor": "#efede6",
-    "stackColor": "#d49b38",
-    "trimColor": "#f2f0e8",
-    "stackBandColor": "#8c1d18",
+    "hullColor": "#7a2c20",
+    "bottomColor": "#2b1d1a",
+    "deckColor": "#9c4328",
+    "houseColor": "#f2f1ec",
+    "stackColor": "#e2b02c",
+    "trimColor": "#f5f4f0",
+    "stackBandColor": "#181a1c",
     "hatchCount": 21
   }
 }

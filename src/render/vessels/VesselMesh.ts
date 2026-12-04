@@ -17,47 +17,87 @@ export interface VesselMeshInfo {
 
 type RingPt = readonly [x: number, fwd: number];
 
-function bowTaperShape(L: number, B: number, startFrac: number, inset = 0): THREE.Shape {
+/** Fore hull shape; `bluffBow` holds full beam forward to ~40.5% L before rounding into a GL spoon bow. */
+function foreHullShape(L: number, B: number, bluffBow: boolean, inset = 0): THREE.Shape {
   const hb = B / 2 - inset;
-  const start = L * startFrac;
+  const bowStart = L * (bluffBow ? 0.405 : 0.28);
   const bow = L / 2 - inset;
-  const s = new THREE.Shape();
-  s.moveTo(-hb, start);
-  s.lineTo(hb, start);
-  s.bezierCurveTo(hb, start + (bow - start) * 0.55, hb * 0.35, bow, 0, bow);
-  s.bezierCurveTo(-hb * 0.35, bow, -hb, start + (bow - start) * 0.55, -hb, start);
-  return s;
-}
-
-/** Open U-shaped bow bulwark rail (no wall across the aft break). */
-function bowBulwarkShape(L: number, B: number, startFrac: number, wall = 0.28): THREE.Shape {
-  const hb = B / 2;
-  const hbIn = hb - wall;
-  const start = L * startFrac;
-  const bow = L / 2;
-  const bowIn = bow - wall * 1.4;
-  const s = new THREE.Shape();
-  s.moveTo(-hb, start);
-  s.bezierCurveTo(-hb, start + (bow - start) * 0.55, -hb * 0.35, bow, 0, bow);
-  s.bezierCurveTo(hb * 0.35, bow, hb, start + (bow - start) * 0.55, hb, start);
-  s.lineTo(hbIn, start);
-  s.bezierCurveTo(hbIn, start + (bowIn - start) * 0.55, hbIn * 0.35, bowIn, 0, bowIn);
-  s.bezierCurveTo(-hbIn * 0.35, bowIn, -hbIn, start + (bowIn - start) * 0.55, -hbIn, start);
-  s.closePath();
-  return s;
-}
-
-function foreHullShape(L: number, B: number, inset = 0): THREE.Shape {
-  const hb = B / 2 - inset;
-  const bowStart = L * 0.28;
-  const bow = L / 2 - inset;
+  const tipW = hb * (bluffBow ? 0.62 : 0.35);
+  const ctrlFwd = bowStart + (bow - bowStart) * (bluffBow ? 0.68 : 0.55);
   const s = new THREE.Shape();
   s.moveTo(-hb, 0);
   s.lineTo(hb, 0);
   s.lineTo(hb, bowStart);
-  s.bezierCurveTo(hb, bowStart + (bow - bowStart) * 0.55, hb * 0.35, bow, 0, bow);
-  s.bezierCurveTo(-hb * 0.35, bow, -hb, bowStart + (bow - bowStart) * 0.55, -hb, bowStart);
+  s.bezierCurveTo(hb, ctrlFwd, tipW, bow, 0, bow);
+  s.bezierCurveTo(-tipW, bow, -hb, ctrlFwd, -hb, bowStart);
   s.lineTo(-hb, 0);
+  return s;
+}
+
+/** Bluff forecastle shell from `startFrac * L` to the bow, matching `foreHullShape(..., true)`. */
+function bluffForecastleShape(L: number, B: number, startFrac: number, inset = 0): THREE.Shape {
+  const hb = B / 2 - inset;
+  const start = L * startFrac;
+  const bowStart = L * 0.405;
+  const bow = L / 2 - inset;
+  const ctrlFwd = bowStart + (bow - bowStart) * 0.68;
+  const s = new THREE.Shape();
+  s.moveTo(-hb, start);
+  s.lineTo(hb, start);
+  s.lineTo(hb, bowStart);
+  s.bezierCurveTo(hb, ctrlFwd, hb * 0.62, bow, 0, bow);
+  s.bezierCurveTo(-hb * 0.62, bow, -hb, ctrlFwd, -hb, bowStart);
+  s.lineTo(-hb, start);
+  return s;
+}
+
+/** Open-backed solid white bow bulwark hugging the forward portion of the bluff bow curve. */
+function bluffBowBulwarkShape(L: number, B: number, tStart = 0.28, wall = 0.28): THREE.Shape {
+  const hb = B / 2;
+  const bowStart = L * 0.405;
+  const bow = L / 2;
+  const ctrlFwd = bowStart + (bow - bowStart) * 0.68;
+
+  const stbdCurve = new THREE.CubicBezierCurve(
+    new THREE.Vector2(hb, bowStart),
+    new THREE.Vector2(hb, ctrlFwd),
+    new THREE.Vector2(hb * 0.62, bow),
+    new THREE.Vector2(0, bow),
+  );
+  const portCurve = new THREE.CubicBezierCurve(
+    new THREE.Vector2(0, bow),
+    new THREE.Vector2(-hb * 0.62, bow),
+    new THREE.Vector2(-hb, ctrlFwd),
+    new THREE.Vector2(-hb, bowStart),
+  );
+
+  const outer: THREE.Vector2[] = [];
+  const N = 16;
+  for (let i = 0; i <= N; i++) {
+    outer.push(stbdCurve.getPoint(tStart + ((1 - tStart) * i) / N));
+  }
+  for (let i = 1; i <= N; i++) {
+    outer.push(portCurve.getPoint(((1 - tStart) * i) / N));
+  }
+
+  // Offset inward along normal to each polyline point.
+  const inner: THREE.Vector2[] = [];
+  for (let i = outer.length - 1; i >= 0; i--) {
+    const p = outer[i]!;
+    const pPrev = outer[Math.max(0, i - 1)]!;
+    const pNext = outer[Math.min(outer.length - 1, i + 1)]!;
+    const tx = pNext.x - pPrev.x;
+    const ty = pNext.y - pPrev.y;
+    const len = Math.hypot(tx, ty) || 1;
+    // Left-hand inward normal for CCW outer (stbd -> bow -> port): (-ty, tx).
+    inner.push(new THREE.Vector2(p.x - (ty / len) * wall, p.y + (tx / len) * wall));
+  }
+
+  const s = new THREE.Shape();
+  s.moveTo(outer[0]!.x, outer[0]!.y);
+  for (let i = 1; i < outer.length; i++) s.lineTo(outer[i]!.x, outer[i]!.y);
+  for (let i = 0; i < inner.length; i++) s.lineTo(inner[i]!.x, inner[i]!.y);
+  s.closePath();
   return s;
 }
 
@@ -85,26 +125,54 @@ function aftHullShape(L: number, B: number, cruiserStern: boolean, inset = 0): T
   return s;
 }
 
-/** CCW ring in (x = stbd, fwd = forward) for a faceted V-front lake-carrier house. */
-function facetedHouseRing(
+/** Smooth U-front CCW ring in (x = stbd, fwd = forward) for curved Texas & pilothouse tiers. */
+function uHouseRing(
   centerFwd: number,
   halfW: number,
   aftOff: number,
-  shoulderOff: number,
-  cheekOff: number,
-  noseOff: number,
-  noseHalfW: number,
+  frontOff: number,
+  noseDepth: number,
+  arcSteps = 18,
 ): RingPt[] {
-  return [
-    [-halfW, centerFwd + aftOff],
-    [halfW, centerFwd + aftOff],
-    [halfW, centerFwd + shoulderOff],
-    [halfW * 0.72, centerFwd + cheekOff],
-    [noseHalfW, centerFwd + noseOff],
-    [-noseHalfW, centerFwd + noseOff],
-    [-halfW * 0.72, centerFwd + cheekOff],
-    [-halfW, centerFwd + shoulderOff],
-  ];
+  const aft = centerFwd + aftOff;
+  const arcCy = centerFwd + frontOff - noseDepth;
+  const pts: RingPt[] = [[-halfW, aft]];
+  for (let i = 0; i <= arcSteps; i++) {
+    const a = (i / arcSteps) * Math.PI;
+    pts.push([Math.cos(a) * halfW, arcCy + Math.sin(a) * noseDepth]);
+  }
+  return pts;
+}
+
+/** Open-backed U-shaped curved dodger wall around a curved deck apron. */
+function uDodgerShape(
+  centerFwd: number,
+  halfW: number,
+  sideBackOff: number,
+  frontOff: number,
+  noseDepth: number,
+  wall = 0.2,
+  arcSteps = 20,
+): THREE.Shape {
+  const back = centerFwd + sideBackOff;
+  const arcCy = centerFwd + frontOff - noseDepth;
+  const s = new THREE.Shape();
+  s.moveTo(halfW, back);
+  for (let i = 0; i <= arcSteps; i++) {
+    const a = (i / arcSteps) * Math.PI;
+    s.lineTo(Math.cos(a) * halfW, arcCy + Math.sin(a) * noseDepth);
+  }
+  s.lineTo(-halfW, back);
+  const hwIn = halfW - wall;
+  const ndIn = Math.max(noseDepth - wall, 0.2);
+  s.lineTo(-hwIn, back);
+  for (let i = arcSteps; i >= 0; i--) {
+    const a = (i / arcSteps) * Math.PI;
+    s.lineTo(Math.cos(a) * hwIn, arcCy + Math.sin(a) * ndIn);
+  }
+  s.lineTo(hwIn, back);
+  s.closePath();
+  return s;
 }
 
 function ringToShape(pts: readonly RingPt[]): THREE.Shape {
@@ -146,7 +214,6 @@ function loftedFrustum(
       positions[(base + k) * 3 + 1] = vy;
       positions[(base + k) * 3 + 2] = vz;
     });
-    // Outward CCW winding when ring is CCW in (x, fwd) -> Three (x, -z).
     indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
   }
 
@@ -157,47 +224,8 @@ function loftedFrustum(
   return new THREE.Mesh(geo, mat);
 }
 
-/** Places angled/vertical mullion posts along specific edges of a lofted window band. */
-function addMullions(
-  lower: readonly RingPt[],
-  upper: readonly RingPt[],
-  y0: number,
-  y1: number,
-  edgeCounts: Record<number, number>,
-  mat: THREE.Material,
-  parent: THREE.Group,
-  thickness = 0.14,
-): void {
-  const n = lower.length;
-  const pLo = new THREE.Vector3();
-  const pHi = new THREE.Vector3();
-  const dir = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-
-  for (const [edgeStr, count] of Object.entries(edgeCounts)) {
-    const i = Number(edgeStr);
-    const j = (i + 1) % n;
-    const [lx0, lf0] = lower[i]!;
-    const [lx1, lf1] = lower[j]!;
-    const [ux0, uf0] = upper[i]!;
-    const [ux1, uf1] = upper[j]!;
-
-    for (let s = 0; s <= count; s++) {
-      const t = s / count;
-      pLo.set(lx0 + (lx1 - lx0) * t, y0, -(lf0 + (lf1 - lf0) * t));
-      pHi.set(ux0 + (ux1 - ux0) * t, y1, -(uf0 + (uf1 - uf0) * t));
-      dir.subVectors(pHi, pLo);
-      const len = dir.length();
-      const post = new THREE.Mesh(new THREE.BoxGeometry(thickness, len, thickness), mat);
-      post.position.copy(pLo).addScaledVector(dir, 0.5);
-      post.quaternion.setFromUnitVectors(up, dir.normalize());
-      parent.add(post);
-    }
-  }
-}
-
 function extrudeHull(shape: THREE.Shape, height: number, y0: number, mat: THREE.Material): THREE.Mesh {
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments: 16 });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments: 24 });
   geo.rotateX(-Math.PI / 2); // shape +y (forward) -> -z ; extrusion -> +y
   geo.translate(0, y0, 0);
   geo.computeVertexNormals();
@@ -218,17 +246,18 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   const std = (c: string, rough = 0.7, metal = 0.2) =>
     new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: metal });
 
-  const mHull = std(vis.hullColor, 0.6, 0.3);
+  const mHull = std(vis.hullColor, 0.6, 0.28);
   const mBottom = std(vis.bottomColor, 0.7, 0.2);
   const mDeck = std(vis.deckColor, 0.85, 0.1);
-  const mHouse = std(vis.houseColor, 0.5, 0.1);
+  const mHouse = std(vis.houseColor, 0.48, 0.1);
   const mTrim = std(vis.trimColor ?? vis.houseColor, 0.45, 0.1);
   const mGlass = std('#1a2632', 0.12, 0.65);
   const mStack = std(vis.stackColor, 0.5, 0.2);
-  const mBand = std(vis.stackBandColor ?? '#8c1d18', 0.5, 0.2);
-  const mBlack = std('#16181a', 0.6, 0.2);
-  const mRoof = std('#2e363e', 0.8, 0.15);
-  const mHatch = std('#7a4a35', 0.75, 0.2);
+  const mBlack = std('#181a1c', 0.6, 0.2);
+  const mRoof = std('#cdd3d8', 0.75, 0.1);
+  const mDarkDeck = std('#2b3239', 0.85, 0.1);
+  const mHatch = std('#853d27', 0.75, 0.2);
+  const mOrange = std('#d46a28', 0.55, 0.25);
 
   const g = new THREE.Group();
   const foreGroup = new THREE.Group();
@@ -237,7 +266,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
 
   const boot = 0.35;
   const parts: Array<[THREE.Group, THREE.Shape, THREE.Shape]> = [
-    [foreGroup, foreHullShape(L, B), foreHullShape(L, B, 0.25)],
+    [foreGroup, foreHullShape(L, B, isFitz), foreHullShape(L, B, isFitz, 0.25)],
     [aftGroup, aftHullShape(L, B, isFitz), aftHullShape(L, B, isFitz, 0.25)],
   ];
   for (const [part, outer, inner] of parts) {
@@ -257,7 +286,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
       vis.hatchCount ?? 21,
       foreGroup,
       aftGroup,
-      { mHull, mDeck, mHouse, mTrim, mGlass, mStack, mBand, mBlack, mRoof, mHatch },
+      { mDeck, mHouse, mTrim, mGlass, mStack, mBlack, mRoof, mDarkDeck, mHatch, mOrange },
     );
   } else {
     bridgeEye = populateStandardLaker(
@@ -349,134 +378,156 @@ function populateFitzgerald(
   foreGroup: THREE.Group,
   aftGroup: THREE.Group,
   m: Record<
-    'mHull' | 'mDeck' | 'mHouse' | 'mTrim' | 'mGlass' | 'mStack' | 'mBand' | 'mBlack' | 'mRoof' | 'mHatch',
+    'mDeck' | 'mHouse' | 'mTrim' | 'mGlass' | 'mStack' | 'mBlack' | 'mRoof' | 'mDarkDeck' | 'mHatch' | 'mOrange',
     THREE.Material
   >,
 ): THREE.Vector3 {
-  // 1. Raised forecastle (forward 35% -> stem) with hollow white bow bulwark, windlass & jackstaff.
-  const fcH = 3.0;
-  foreGroup.add(extrudeHull(bowTaperShape(L, B, 0.35), fcH, deckY, m.mHull));
-  foreGroup.add(extrudeHull(bowTaperShape(L, B, 0.35, 0.25), 0.08, deckY + fcH, m.mDeck));
+  // 1. White-sided bluff forecastle (38.5% L -> stem) with anchor pockets, portholes, stepped bow bulwark & rails.
+  const fcH = 2.95;
+  foreGroup.add(extrudeHull(bluffForecastleShape(L, B, 0.385), fcH, deckY, m.mHouse));
+  foreGroup.add(extrudeHull(bluffForecastleShape(L, B, 0.385, 0.26), 0.08, deckY + fcH, m.mRoof));
 
   const fcY = deckY + fcH;
-  foreGroup.add(extrudeHull(bowBulwarkShape(L, B, 0.35, 0.28), 1.05, fcY, m.mTrim));
-  foreGroup.add(box(3.4, 1.3, 2.2, m.mBlack, 0, fcY, -(L / 2 - 7.5))); // anchor windlass
-
-  const jackstaff = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.4, 8), m.mTrim);
-  jackstaff.position.set(0, fcY + 2.7, -L / 2 + 1.0);
-  foreGroup.add(jackstaff);
-
-  // 2. Single streamlined V-front Texas deckhouse with mullioned panoramic windows + forward deck dodger.
-  const fwdCenterFwd = L / 2 - 21.5; // positive forward coordinate -> z = -fwdCenterFwd
-  const fwdZ = -fwdCenterFwd;
-  const txH = 2.95;
-  const txRing = facetedHouseRing(fwdCenterFwd, B * 0.35, -6.5, 1.5, 4.5, 6.2, B * 0.13);
-  const txShape = ringToShape(txRing);
-  foreGroup.add(extrudeHull(txShape, txH, fcY, m.mHouse));
-  // Texas-deck window band + vertical mullions across the 5 forward facets & aft sides.
-  const txWinRing = facetedHouseRing(fwdCenterFwd, B * 0.353, -6.55, 1.5, 4.53, 6.25, B * 0.132);
-  foreGroup.add(loftedFrustum(txWinRing, txWinRing, fcY + 1.25, fcY + 2.15, m.mGlass));
-  addMullions(txWinRing, txWinRing, fcY + 1.25, fcY + 2.15, { 1: 4, 2: 2, 3: 3, 4: 4, 5: 3, 6: 2, 7: 4 }, m.mTrim, foreGroup);
-  // Roof overhang & Texas forward walk-around dodger rail.
-  const txRoofRing = facetedHouseRing(fwdCenterFwd, B * 0.368, -6.7, 1.6, 4.65, 6.45, B * 0.138);
-  foreGroup.add(extrudeHull(ringToShape(txRoofRing), 0.18, fcY + txH - 0.06, m.mTrim));
-  foreGroup.add(extrudeHull(ringToShape(txRoofRing), 0.06, fcY + txH + 0.12, m.mRoof));
-  foreGroup.add(
-    extrudeHull(
-      bowBulwarkShape(L * 0.94, B * 0.88, 0.36, 0.22),
-      0.85,
-      fcY,
-      m.mTrim,
-    ),
-  );
-
-  // 3. Forward-raked Pilothouse (sill -> outward-slanted glass frustum -> overhanging sunvisor + dark roof).
-  const phY = fcY + txH + 0.15;
-  const sillH = 1.22;
-  const glassH = 1.1;
-  const phFwd = fwdCenterFwd + 0.4;
-
-  const phSillRing = facetedHouseRing(phFwd, B * 0.23, -4.4, 0.6, 2.7, 3.8, B * 0.095);
-  foreGroup.add(extrudeHull(ringToShape(phSillRing), sillH, phY, m.mHouse));
-
-  // Upper glass ring flares OUTWARD (+0.38 m forward, +0.20 m lateral) -> authentic forward window rake!
-  const phTopGlassRing = facetedHouseRing(phFwd, B * 0.23 + 0.2, -4.4, 0.72, 2.95, 4.18, B * 0.095 + 0.12);
-  foreGroup.add(loftedFrustum(phSillRing, phTopGlassRing, phY + sillH, phY + sillH + glassH, m.mGlass));
-  addMullions(
-    phSillRing,
-    phTopGlassRing,
-    phY + sillH,
-    phY + sillH + glassH,
-    { 1: 3, 2: 2, 3: 3, 4: 4, 5: 3, 6: 2, 7: 3 },
-    m.mTrim,
-    foreGroup,
-    0.13,
-  );
-
-  // Overhanging sunvisor ("eyebrow") shading the forward-raked glass + roof searchlight & RDF pedestal.
-  const visorRing = facetedHouseRing(phFwd, B * 0.23 + 0.45, -4.55, 0.85, 3.35, 4.72, B * 0.095 + 0.25);
-  const visorY = phY + sillH + glassH;
-  foreGroup.add(extrudeHull(ringToShape(visorRing), 0.24, visorY, m.mTrim));
-  const roofRing = facetedHouseRing(phFwd, B * 0.23 + 0.22, -4.4, 0.72, 2.95, 4.18, B * 0.095 + 0.12);
-  foreGroup.add(extrudeHull(ringToShape(roofRing), 0.08, visorY + 0.24, m.mRoof));
-  foreGroup.add(box(0.75, 0.65, 0.75, m.mTrim, 0, visorY + 0.32, -(phFwd + 2.7))); // searchlight/RDF
-
-  // 4. Hollow Full-Beam Cantilevered Bridge Wings with angled support struts & Port/Stbd nav lights.
-  const wingSpan = B * 0.485;
-  const wingIn = B * 0.23;
-  const wingW = wingSpan - wingIn;
-  const wingZ = -(phFwd + 0.2);
-  const wingD = 2.4;
-  const mPortRed = new THREE.MeshStandardMaterial({ color: '#c92a2a', emissive: '#550909', roughness: 0.4 });
-  const mStbdGrn = new THREE.MeshStandardMaterial({ color: '#1f9442', emissive: '#08421a', roughness: 0.4 });
-
+  // Stepped solid white bow bulwark forward of ~43.5% L; open dark pipe rails along aft forecastle sides.
+  foreGroup.add(extrudeHull(bluffBowBulwarkShape(L, B, 0.28, 0.26), 1.22, fcY, m.mTrim));
   for (const side of [-1, 1]) {
-    const wx = side * (wingIn + wingW / 2);
-    foreGroup.add(box(wingW, 0.18, wingD, m.mRoof, wx, phY, wingZ)); // wing deck
-    // Hollow 3-sided open-top white dodger walls (front, outer tip, aft).
-    foreGroup.add(box(wingW, 1.12, 0.15, m.mTrim, wx, phY + 0.18, wingZ - wingD / 2 + 0.08));
-    foreGroup.add(box(wingW, 1.12, 0.15, m.mTrim, wx, phY + 0.18, wingZ + wingD / 2 - 0.08));
-    foreGroup.add(box(0.16, 1.12, wingD, m.mTrim, side * (wingSpan - 0.08), phY + 0.18, wingZ));
-    // Navigation running-light board at outer tip.
-    foreGroup.add(
-      box(0.35, 0.55, 0.9, side < 0 ? mPortRed : mStbdGrn, side * (wingSpan + 0.1), phY + 0.65, wingZ - 0.2),
-    );
-    // Angled steel under-wing support bracket against the Texas house.
-    const strut = new THREE.Mesh(new THREE.BoxGeometry(wingW * 0.95, 0.2, 0.25), m.mTrim);
-    strut.position.set(side * (wingIn + wingW * 0.45), phY - 0.75, wingZ);
-    strut.rotation.z = side * 0.45;
-    foreGroup.add(strut);
+    const xRail = side * (B / 2 - 0.18);
+    const railZ0 = -L * 0.388;
+    const railZ1 = -L * 0.432;
+    foreGroup.add(box(0.1, 0.1, Math.abs(railZ1 - railZ0), m.mBlack, xRail, fcY + 0.92, 0.5 * (railZ0 + railZ1)));
+    foreGroup.add(box(0.1, 0.08, Math.abs(railZ1 - railZ0), m.mBlack, xRail, fcY + 0.48, 0.5 * (railZ0 + railZ1)));
+    for (const f of [0.39, 0.405, 0.42]) {
+      foreGroup.add(box(0.09, 0.95, 0.09, m.mBlack, xRail, fcY, -L * f));
+    }
+    // Anchor hawse pocket + forecastle portholes.
+    foreGroup.add(box(0.35, 1.35, 1.9, m.mDarkDeck, side * (B * 0.385), deckY + 0.6, -(L / 2 - 6.8)));
+    for (const pf of [0.402, 0.422, 0.442, 0.46]) {
+      const px = pf <= 0.405 ? side * (B / 2 - 0.02) : side * (B * (0.48 - (pf - 0.405) * 2.1));
+      foreGroup.add(box(0.25, 0.34, 0.34, m.mGlass, px, deckY + 1.65, -L * pf));
+    }
   }
 
-  // 5. Aft-raked forward radar mast with crosstree yardarm and dual marine radar scanners.
-  const mastPivot = new THREE.Group();
-  mastPivot.position.set(0, visorY + 0.28, -(phFwd - 3.0));
-  mastPivot.rotation.x = 0.06;
-  const fwdMast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 11.2, 10), m.mTrim);
-  fwdMast.position.y = 5.6;
-  mastPivot.add(fwdMast);
-  mastPivot.add(box(6.8, 0.2, 0.22, m.mTrim, 0, 7.2, 0)); // crosstree yardarm
-  mastPivot.add(box(3.4, 0.26, 0.34, m.mBlack, 0, 9.6, -0.35)); // S-band radar scanner
-  mastPivot.add(box(2.2, 0.2, 0.28, m.mBlack, 0, 11.3, 0)); // X-band top scanner
-  foreGroup.add(mastPivot);
+  foreGroup.add(box(3.2, 1.2, 2.0, m.mBlack, 0, fcY, -(L / 2 - 7.8))); // bow windlass
+  const jackstaff = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8), m.mTrim);
+  jackstaff.position.set(0, fcY + 2.6, -L / 2 + 1.0);
+  foreGroup.add(jackstaff);
 
-  // 6. 21 one-piece ore carrier hatch covers along the spar deck + forward travelling hatch crane.
-  const hatchStart = -L * 0.35 + 4.5;
-  const hatchEnd = L * 0.33 - 4.0;
+  // 2. Curved U-front Texas deckhouse with portholes + wide walk-around Bridge Deck apron & curved front dodger.
+  const fwdCenterFwd = L / 2 - 19.5;
+  const txH = 2.75;
+  const txHalfW = B * 0.33;
+  const txRing = uHouseRing(fwdCenterFwd, txHalfW, -5.8, 5.6, B * 0.22);
+  foreGroup.add(extrudeHull(ringToShape(txRing), txH, fcY, m.mHouse));
+
+  // Portholes around the curved white Texas front + side doors.
+  const arcCyTx = fwdCenterFwd + 5.6 - B * 0.22;
+  for (let i = 1; i <= 7; i++) {
+    const a = (i / 8) * Math.PI;
+    const px = Math.cos(a) * (txHalfW + 0.03);
+    const pz = -(arcCyTx + Math.sin(a) * (B * 0.22 + 0.03));
+    const portHole = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.14, 10), m.mGlass);
+    portHole.rotation.z = Math.PI / 2;
+    portHole.rotation.y = a;
+    portHole.position.set(px, fcY + 1.55, pz);
+    foreGroup.add(portHole);
+  }
+  for (const side of [-1, 1]) {
+    foreGroup.add(box(0.12, 1.85, 0.9, m.mDarkDeck, side * (txHalfW + 0.02), fcY + 0.15, -(fwdCenterFwd - 2.6)));
+  }
+
+  // Wide curved walk-around Bridge Deck apron + curved solid white front windbreak dodger.
+  const brY = fcY + txH;
+  const brHalfW = B * 0.365;
+  const brRing = uHouseRing(fwdCenterFwd, brHalfW, -6.4, 6.5, B * 0.25);
+  foreGroup.add(extrudeHull(ringToShape(brRing), 0.18, brY - 0.04, m.mTrim));
+  foreGroup.add(extrudeHull(ringToShape(brRing), 0.06, brY + 0.14, m.mRoof));
+  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW, -1.2, 6.5, B * 0.25, 0.2), 1.02, brY + 0.16, m.mTrim));
+  foreGroup.add(extrudeHull(uDodgerShape(fwdCenterFwd, brHalfW + 0.04, -1.2, 6.54, B * 0.252, 0.24), 0.12, brY + 1.18, m.mBlack));
+  // Aft pipe railing along the Bridge Deck apron.
+  foreGroup.add(box(brHalfW * 2, 0.08, 0.08, m.mBlack, 0, brY + 1.05, -(fwdCenterFwd - 6.3)));
+
+  // 3. Compact wingless rounded-front Pilothouse + outward-raked mullioned windows + raised roof housing + bell.
+  const phY = brY + 0.18;
+  const phFwd = fwdCenterFwd + 0.3;
+  const phHalfW = B * 0.192;
+  const phNoseD = B * 0.15;
+  const sillH = 1.16;
+  const glassH = 0.96;
+
+  const phSillRing = uHouseRing(phFwd, phHalfW, -3.8, 3.6, phNoseD, 16);
+  foreGroup.add(extrudeHull(ringToShape(phSillRing), sillH, phY, m.mHouse));
+
+  const phTopRing = uHouseRing(phFwd, phHalfW + 0.16, -3.8, 3.92, phNoseD + 0.22, 16);
+  foreGroup.add(loftedFrustum(phSillRing, phTopRing, phY + sillH, phY + sillH + glassH, m.mGlass));
+
+  // Slanted white window mullions along the curved front arc.
+  const arcCyLo = phFwd + 3.6 - phNoseD;
+  const arcCyHi = phFwd + 3.92 - (phNoseD + 0.22);
+  const pLo = new THREE.Vector3();
+  const pHi = new THREE.Vector3();
+  const mDir = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i <= 10; i++) {
+    const a = (i / 10) * Math.PI;
+    pLo.set(Math.cos(a) * phHalfW, phY + sillH, -(arcCyLo + Math.sin(a) * phNoseD));
+    pHi.set(
+      Math.cos(a) * (phHalfW + 0.16),
+      phY + sillH + glassH,
+      -(arcCyHi + Math.sin(a) * (phNoseD + 0.22)),
+    );
+    mDir.subVectors(pHi, pLo);
+    const mul = new THREE.Mesh(new THREE.BoxGeometry(0.13, mDir.length(), 0.13), m.mTrim);
+    mul.position.copy(pLo).addScaledVector(mDir, 0.5);
+    mul.quaternion.setFromUnitVectors(up, mDir.normalize());
+    foreGroup.add(mul);
+  }
+
+  // Neat curved white sunvisor + dark roof + raised rounded upper radar/compass housing + brass bell.
+  const visorRing = uHouseRing(phFwd, phHalfW + 0.42, -3.95, 4.35, phNoseD + 0.45, 16);
+  const visorY = phY + sillH + glassH;
+  foreGroup.add(extrudeHull(ringToShape(visorRing), 0.22, visorY, m.mTrim));
+  foreGroup.add(extrudeHull(ringToShape(phTopRing), 0.08, visorY + 0.22, m.mRoof));
+
+  const capRing = uHouseRing(phFwd - 0.7, phHalfW * 0.64, -2.5, 2.3, phNoseD * 0.6, 12);
+  foreGroup.add(extrudeHull(ringToShape(capRing), 0.92, visorY + 0.28, m.mHouse));
+  foreGroup.add(extrudeHull(ringToShape(capRing), 0.08, visorY + 1.2, m.mRoof));
+  const bellMat = new THREE.MeshStandardMaterial({ color: '#d8ad3b', roughness: 0.3, metalness: 0.75 });
+  const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.28, 0.38, 12), bellMat);
+  bell.position.set(0, visorY + 0.6, -(phFwd + 2.5));
+  foreGroup.add(bell);
+
+  // 4. Orange-buff A-frame / tripod radar mast stepped aft of the pilothouse.
+  const mastZ = -(phFwd - 4.5);
+  const mastBaseY = visorY + 0.24;
+  const centerPole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.19, 10.6, 10), m.mOrange);
+  centerPole.position.set(0, mastBaseY + 5.3, mastZ);
+  foreGroup.add(centerPole);
+  for (const side of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 8.2, 8), m.mOrange);
+    leg.position.set(side * 1.4, mastBaseY + 3.6, mastZ - 0.5);
+    leg.rotation.z = side * 0.32;
+    foreGroup.add(leg);
+  }
+  foreGroup.add(box(5.6, 0.18, 0.2, m.mOrange, 0, mastBaseY + 6.8, mastZ));
+  foreGroup.add(box(3.2, 0.24, 0.32, m.mTrim, 0, mastBaseY + 8.8, mastZ - 0.2));
+  foreGroup.add(box(2.0, 0.2, 0.26, m.mBlack, 0, mastBaseY + 10.7, mastZ));
+
+  // 5. 21 one-piece ore carrier hatch covers along the spar deck + forward travelling gantry crane.
+  const hatchStart = -L * 0.36 + 3.5;
+  const hatchEnd = L * 0.34 - 3.5;
   const pitch = (hatchEnd - hatchStart) / hatchCount;
   for (let i = 0; i < hatchCount; i++) {
     const z = hatchStart + pitch * (i + 0.5);
-    (z < 0 ? foreGroup : aftGroup).add(box(B * 0.68, 0.58, pitch * 0.62, m.mHatch, 0, deckY, z));
+    (z < 0 ? foreGroup : aftGroup).add(box(B * 0.68, 0.55, pitch * 0.62, m.mHatch, 0, deckY, z));
   }
 
-  const craneMat = new THREE.MeshStandardMaterial({ color: '#d97828', roughness: 0.6, metalness: 0.25 });
   const craneZ = hatchStart + pitch * 1.6;
-  foreGroup.add(box(0.55, 3.3, 1.4, craneMat, -B * 0.37, deckY, craneZ));
-  foreGroup.add(box(0.55, 3.3, 1.4, craneMat, B * 0.37, deckY, craneZ));
-  foreGroup.add(box(B * 0.78, 0.7, 1.6, craneMat, 0, deckY + 3.2, craneZ));
+  foreGroup.add(box(0.55, 3.3, 1.4, m.mOrange, -B * 0.37, deckY, craneZ));
+  foreGroup.add(box(0.55, 3.3, 1.4, m.mOrange, B * 0.37, deckY, craneZ));
+  foreGroup.add(box(B * 0.78, 0.7, 1.6, m.mOrange, 0, deckY + 3.2, craneZ));
   foreGroup.add(box(2.2, 1.1, 1.8, m.mHouse, 0, deckY + 3.9, craneZ));
 
-  // 7. Aft quarters, upper boat deck, white lifeboats, and raked Columbia crimson-banded funnel.
+  // 6. Aft quarters, upper boat deck, white lifeboats, and black-buff-black Columbia funnel.
   const aftZ = L / 2 - 20.5;
   aftGroup.add(box(B * 0.8, 3.2, 20.0, m.mHouse, 0, deckY, aftZ));
   aftGroup.add(box(B * 0.805, 0.75, 20.05, m.mGlass, 0, deckY + 1.4, aftZ));
@@ -499,15 +550,15 @@ function populateFitzgerald(
   const stackPivot = new THREE.Group();
   stackPivot.position.set(0, deckY + 6.0, aftZ + 3.2);
   stackPivot.rotation.x = 0.08;
-  const lower = new THREE.Mesh(new THREE.CylinderGeometry(1.98, 2.22, 2.4, 24), m.mStack);
-  lower.position.y = 1.2;
-  const band = new THREE.Mesh(new THREE.CylinderGeometry(1.88, 1.98, 1.25, 24), m.mBand);
-  band.position.y = 3.02;
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.78, 1.88, 1.05, 24), m.mBlack);
-  cap.position.y = 4.17;
-  stackPivot.add(lower, band, cap);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(2.14, 2.26, 0.9, 24), m.mBlack);
+  collar.position.y = 0.45;
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 2.14, 2.6, 24), m.mStack);
+  body.position.y = 2.2;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.78, 1.9, 1.25, 24), m.mBlack);
+  cap.position.y = 4.12;
+  stackPivot.add(collar, body, cap);
   aftGroup.add(stackPivot);
 
-  // Eye right outside the center forward-raked window under the sunvisor.
-  return new THREE.Vector3(0, phY + sillH + glassH * 0.48, -(phFwd + 4.85));
+  // Bridge eye cleanly in front of the curved pilothouse glass under the sunvisor.
+  return new THREE.Vector3(0, phY + sillH + glassH * 0.48, -(phFwd + 4.4));
 }
