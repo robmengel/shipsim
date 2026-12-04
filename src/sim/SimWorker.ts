@@ -1,1 +1,69 @@
-// Web Worker entry. Fixed-timestep loop (e.g. 60 Hz), steps World, posts snapshots.
+/// <reference lib="webworker" />
+// Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
+
+import type { MainToWorker, WorkerToMain, SpawnSpec } from '../shared/messages';
+import { FixedStep } from './core/FixedStep';
+import type { VesselDefinition } from './vessel/VesselDefinition';
+import { World } from './World';
+import type { LakeId } from './world/Geo';
+
+const SIM_HZ = 60;
+const POST_INTERVAL_MS = 1000 / 60;
+
+const ctx = self as unknown as DedicatedWorkerGlobalScope;
+const post = (msg: WorkerToMain): void => ctx.postMessage(msg);
+
+let world: World | null = null;
+let initArgs: { lake: LakeId; vessel: VesselDefinition; spawn: SpawnSpec } | null = null;
+const stepper = new FixedStep(1 / SIM_HZ);
+let timeScale = 1;
+let paused = false;
+let last = performance.now();
+
+const PLAYER_ID = 'player';
+
+function build(): void {
+  if (!initArgs) return;
+  world = new World(initArgs.lake);
+  world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
+  stepper.reset();
+}
+
+ctx.onmessage = (e: MessageEvent<MainToWorker>) => {
+  const msg = e.data;
+  try {
+    switch (msg.type) {
+      case 'init':
+        initArgs = { lake: msg.lake, vessel: msg.vessel, spawn: msg.spawn };
+        build();
+        post({ type: 'ready' });
+        break;
+      case 'controls':
+        world?.setControls(msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId, msg.input);
+        break;
+      case 'setTimeScale':
+        timeScale = msg.timeScale;
+        break;
+      case 'setPaused':
+        paused = msg.paused;
+        break;
+      case 'reset':
+        build();
+        break;
+    }
+  } catch (err) {
+    post({ type: 'error', message: String(err) });
+  }
+};
+
+function loop(): void {
+  const now = performance.now();
+  const realDt = Math.min((now - last) / 1000, 0.25);
+  last = now;
+  if (world) {
+    if (!paused) stepper.advance(realDt, timeScale, (dt) => world!.step(dt));
+    post({ type: 'snapshot', snapshot: world.snapshot(timeScale, paused) });
+  }
+  setTimeout(loop, POST_INTERVAL_MS);
+}
+loop();

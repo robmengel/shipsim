@@ -5,10 +5,27 @@ over real bathymetry, with physics for heavy weather, grounding, and hull failur
 
 ## Run locally
 ```sh
-brew install node        # if needed (Node 20+)
 npm install
 npm run dev              # http://localhost:5173
+npm test                 # headless sea trials (turning circle, zig-zag, crash stop…)
 ```
+
+## Controls
+| Key | Action |
+|---|---|
+| W/S or ↑/↓ | Engine order ±10% (telegraph steps) |
+| X | Engine stop |
+| A/D or ←/→ | Wheel — move rudder command while held |
+| Space | Rudder midships |
+| Q/E | Bow thruster port / starboard (hold) |
+| C | Cycle camera: orbit → chase → bridge → top-down |
+| [ / ] | Time compression 1×–16× |
+| P / R / H | Pause / reset / toggle help |
+
+## Current test vessel
+**MV Clair Runner** — fictional 200 ft × 42 ft, 6 ft draft, twin-screw, bow thruster, mini-laker styling.
+Sea-trial results (flat, deep water): ~10.1 kn full ahead, 35° tactical diameter ≈ 3.4 L,
+10/10 zig-zag overshoot ≈ 4.5°, crash stop ≈ 3 L. Physics: MMG 3DOF manoeuvring model.
 
 ## Layout
 | Path | Purpose |

@@ -1,0 +1,109 @@
+{
+  "id": "clair-runner",
+  "name": "MV Clair Runner",
+  "description": "Fictional 200 ft x 42 ft shallow-draft (6 ft) twin-screw motor vessel in miniature laker style. Lake St. Clair test boat.",
+  "dimensions": {
+    "length": 61.0,
+    "beam": 12.8,
+    "draft": 1.83,
+    "depth": 4.6,
+    "blockCoefficient": 0.8
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 900,
+    "Ct": 0.005,
+    "asternFactor": 1.4
+  },
+  "mmg": {
+    "mx": 0.02,
+    "my": 0.10,
+    "Jz": 0.005,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.315,
+    "Yr": 0.04,
+    "Yvvv": -1.607,
+    "Yvvr": 0.379,
+    "Yvrr": -0.391,
+    "Yrrr": 0.008,
+    "Nv": -0.07,
+    "Nr": -0.035,
+    "Nvvv": -0.03,
+    "Nvvr": -0.294,
+    "Nvrr": 0.055,
+    "Nrrr": -0.013
+  },
+  "driveUnits": [
+    {
+      "y": -3.2,
+      "propeller": {
+        "diameter": 1.7,
+        "maxRpm": 330,
+        "rpmRate": 40,
+        "kt": [0.2931, -0.2753, -0.1385],
+        "wakeFraction": 0.25,
+        "thrustDeduction": 0.2,
+        "asternFactor": 0.65
+      },
+      "rudder": {
+        "area": 2.0,
+        "span": 1.6,
+        "aspectRatio": 1.28,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 5,
+        "xR": -0.5,
+        "tR": 0.3,
+        "aH": 0.25,
+        "xH": -0.45,
+        "epsilon": 1.0,
+        "kappa": 0.5,
+        "lR": -0.9,
+        "gammaR": 0.5
+      }
+    },
+    {
+      "y": 3.2,
+      "propeller": {
+        "diameter": 1.7,
+        "maxRpm": 330,
+        "rpmRate": 40,
+        "kt": [0.2931, -0.2753, -0.1385],
+        "wakeFraction": 0.25,
+        "thrustDeduction": 0.2,
+        "asternFactor": 0.65
+      },
+      "rudder": {
+        "area": 2.0,
+        "span": 1.6,
+        "aspectRatio": 1.28,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 5,
+        "xR": -0.5,
+        "tR": 0.3,
+        "aH": 0.25,
+        "xH": -0.45,
+        "epsilon": 1.0,
+        "kappa": 0.5,
+        "lR": -0.9,
+        "gammaR": 0.5
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 25.0,
+    "maxThrust": 20000,
+    "rampTime": 3,
+    "fadeSpeed": 1.0
+  },
+  "visual": {
+    "style": "laker",
+    "hullColor": "#2b2f33",
+    "bottomColor": "#8c2a22",
+    "deckColor": "#6e3a2e",
+    "houseColor": "#e8e6df",
+    "stackColor": "#c8a032"
+  }
+}

@@ -1,1 +1,124 @@
-// Maps devices -> ControlInput (throttle, rudder, thrusters). Keyboard + gamepad.
+// Maps keyboard (and basic gamepad) to ControlInput plus discrete UI actions.
+//
+//   W / S, ↑ / ↓   engine order ±10% (telegraph-style steps)
+//   X              engine stop
+//   A / D, ← / →   wheel: move rudder command while held
+//   Space          rudder midships
+//   Q / E          bow thruster to port / starboard (hold)
+//   C              cycle camera      [ / ]  time compression
+//   P              pause             R      reset
+//   H              toggle help
+
+import { NEUTRAL_INPUT, type ControlInput } from '../shared/types';
+import { DEG } from '../shared/units';
+import { clamp } from '../sim/core/math';
+import { CONFIG } from '../app/config';
+
+export type UiAction = 'camera' | 'timeUp' | 'timeDown' | 'pause' | 'reset' | 'help';
+
+const ACTION_KEYS: Record<string, UiAction> = {
+  KeyC: 'camera',
+  BracketRight: 'timeUp',
+  BracketLeft: 'timeDown',
+  KeyP: 'pause',
+  KeyR: 'reset',
+  KeyH: 'help',
+};
+
+export class Controls {
+  readonly input: ControlInput = { ...NEUTRAL_INPUT };
+  private readonly held = new Set<string>();
+  private dirty = true;
+  onAction: (a: UiAction) => void = () => {};
+
+  constructor(
+    target: Window,
+    private readonly maxRudder = 35 * DEG,
+  ) {
+    target.addEventListener('keydown', (e) => this.keyDown(e));
+    target.addEventListener('keyup', (e) => this.held.delete(e.code));
+    target.addEventListener('blur', () => this.held.clear());
+  }
+
+  reset(): void {
+    Object.assign(this.input, NEUTRAL_INPUT);
+    this.dirty = true;
+  }
+
+  private keyDown(e: KeyboardEvent): void {
+    if (e.metaKey || e.ctrlKey) return;
+    const code = e.code;
+    if (code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
+    if (e.repeat) return;
+    this.held.add(code);
+
+    const step = CONFIG.throttleStep;
+    switch (code) {
+      case 'KeyW':
+      case 'ArrowUp':
+        this.setThrottle(this.input.throttle + step);
+        return;
+      case 'KeyS':
+      case 'ArrowDown':
+        this.setThrottle(this.input.throttle - step);
+        return;
+      case 'KeyX':
+        this.setThrottle(0);
+        return;
+      case 'Space':
+        this.input.rudder = 0;
+        this.dirty = true;
+        return;
+    }
+    const action = ACTION_KEYS[code];
+    if (action) this.onAction(action);
+  }
+
+  private setThrottle(t: number): void {
+    this.input.throttle = Math.round(clamp(t, -1, 1) * 10) / 10;
+    this.dirty = true;
+  }
+
+  /** Call once per frame. Returns true if the input changed and should be sent. */
+  update(dt: number): boolean {
+    const h = this.held;
+    const left = h.has('KeyA') || h.has('ArrowLeft');
+    const right = h.has('KeyD') || h.has('ArrowRight');
+    if (left !== right) {
+      const rate = CONFIG.rudderInputRateDeg * DEG * dt;
+      this.input.rudder = clamp(this.input.rudder + (right ? rate : -rate), -this.maxRudder, this.maxRudder);
+      this.dirty = true;
+    }
+
+    const thr = (h.has('KeyE') ? 1 : 0) - (h.has('KeyQ') ? 1 : 0);
+    if (thr !== this.input.thruster) {
+      this.input.thruster = thr;
+      this.dirty = true;
+    }
+
+    this.pollGamepad();
+
+    const was = this.dirty;
+    this.dirty = false;
+    return was;
+  }
+
+  /** Right stick X = rudder (absolute); left stick Y nudges engine order. */
+  private gpThrottleAcc = 0;
+  private pollGamepad(): void {
+    const gp = navigator.getGamepads?.().find((g) => g);
+    if (!gp) return;
+    const dz = (x: number) => (Math.abs(x) < 0.15 ? 0 : x);
+    const rx = dz(gp.axes[2] ?? 0);
+    if (rx !== 0) {
+      this.input.rudder = rx * this.maxRudder;
+      this.dirty = true;
+    }
+    const ly = dz(gp.axes[1] ?? 0);
+    this.gpThrottleAcc += -ly * 0.02;
+    if (Math.abs(this.gpThrottleAcc) >= CONFIG.throttleStep) {
+      this.setThrottle(this.input.throttle + Math.sign(this.gpThrottleAcc) * CONFIG.throttleStep);
+      this.gpThrottleAcc = 0;
+    }
+  }
+}

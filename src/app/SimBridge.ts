@@ -1,1 +1,94 @@
-// Main-thread side of the worker protocol. Sends inputs, receives interpolatable state snapshots.
+// Main-thread side of the worker protocol. Sends inputs, receives snapshots and
+// interpolates between the last two so rendering is smooth at any refresh rate.
+
+import type { MainToWorker, SpawnSpec, WorkerToMain } from '../shared/messages';
+import type { ControlInput, VesselSnapshot, WorldSnapshot } from '../shared/types';
+import { clamp, lerp, lerpAngle } from '../sim/core/math';
+import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
+import type { LakeId } from '../sim/world/Geo';
+
+interface Stamped {
+  snap: WorldSnapshot;
+  at: number;
+}
+
+export class SimBridge {
+  private readonly worker: Worker;
+  private prev: Stamped | null = null;
+  private curr: Stamped | null = null;
+  private readyResolve: (() => void) | null = null;
+
+  constructor() {
+    this.worker = new Worker(new URL('../sim/SimWorker.ts', import.meta.url), { type: 'module' });
+    this.worker.onmessage = (e: MessageEvent<WorkerToMain>) => this.onMessage(e.data);
+    this.worker.onerror = (e) => console.error('[sim worker]', e.message);
+  }
+
+  init(lake: LakeId, vessel: VesselDefinition, spawn: SpawnSpec): Promise<void> {
+    return new Promise((resolve) => {
+      this.readyResolve = resolve;
+      this.send({ type: 'init', lake, vessel, spawn });
+    });
+  }
+
+  sendControls(input: ControlInput): void {
+    this.send({ type: 'controls', vesselId: 'player', input });
+  }
+  setTimeScale(timeScale: number): void {
+    this.send({ type: 'setTimeScale', timeScale });
+  }
+  setPaused(paused: boolean): void {
+    this.send({ type: 'setPaused', paused });
+  }
+  reset(): void {
+    this.prev = this.curr = null;
+    this.send({ type: 'reset' });
+  }
+
+  /** Latest raw snapshot (for HUD numbers). */
+  get latest(): WorldSnapshot | null {
+    return this.curr?.snap ?? null;
+  }
+
+  /** Interpolated vessel states for rendering. */
+  interpolated(now: number): VesselSnapshot[] {
+    if (!this.curr) return [];
+    if (!this.prev) return this.curr.snap.vessels;
+    const span = this.curr.at - this.prev.at;
+    const t = span > 0 ? clamp((now - this.curr.at) / span, 0, 1) : 1;
+    return this.curr.snap.vessels.map((c) => {
+      const p = this.prev!.snap.vessels.find((v) => v.id === c.id);
+      if (!p) return c;
+      return {
+        ...c,
+        east: lerp(p.east, c.east, t),
+        north: lerp(p.north, c.north, t),
+        heading: lerpAngle(p.heading, c.heading, t),
+        heave: lerp(p.heave, c.heave, t),
+        pitch: lerp(p.pitch, c.pitch, t),
+        roll: lerp(p.roll, c.roll, t),
+        rudder: c.rudder.map((r, i) => lerp(p.rudder[i] ?? r, r, t)),
+      };
+    });
+  }
+
+  private send(msg: MainToWorker): void {
+    this.worker.postMessage(msg);
+  }
+
+  private onMessage(msg: WorkerToMain): void {
+    switch (msg.type) {
+      case 'ready':
+        this.readyResolve?.();
+        this.readyResolve = null;
+        break;
+      case 'snapshot':
+        this.prev = this.curr;
+        this.curr = { snap: msg.snapshot, at: performance.now() };
+        break;
+      case 'error':
+        console.error('[sim]', msg.message);
+        break;
+    }
+  }
+}

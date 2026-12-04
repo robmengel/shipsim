@@ -1,1 +1,174 @@
-// Rigid body state (6DOF pose, 3DOF maneuvering + vertical response) and per-tick integration.
+// Rigid-body vessel: 3DOF manoeuvring (surge, sway, yaw) integrated with RK4.
+// Vertical motions (heave/pitch/roll) are stubbed to zero until seakeeping lands.
+
+import { NEUTRAL_INPUT, type ControlInput, type VesselSnapshot } from '../../shared/types';
+import { DEG, RHO_FRESH } from '../../shared/units';
+import { approach, clamp, wrap2Pi } from '../core/math';
+import { hullForces } from '../hydro/Maneuvering';
+import type { Geo } from '../world/Geo';
+import { propellerThrust } from './Propulsion';
+import { rudderForces } from './Rudder';
+import type { VesselDefinition } from './VesselDefinition';
+
+export interface VesselState {
+  /** Local ENU position (m). */
+  east: number;
+  north: number;
+  /** Heading (rad, clockwise from north). */
+  psi: number;
+  u: number;
+  v: number;
+  r: number;
+}
+
+export interface ActuatorState {
+  /** Shaft speed per drive unit (rpm). */
+  rpm: number[];
+  /** Rudder angle per drive unit (rad). */
+  rudder: number[];
+  /** Bow thruster output, -1..1. */
+  thruster: number;
+}
+
+type Vec6 = [number, number, number, number, number, number];
+
+export class Vessel {
+  readonly L: number;
+  readonly mass: number;
+  readonly Iz: number;
+  private readonly mxA: number;
+  private readonly myA: number;
+  private readonly JzA: number;
+
+  state: VesselState;
+  act: ActuatorState;
+  input: ControlInput = { ...NEUTRAL_INPUT };
+
+  constructor(
+    readonly id: string,
+    readonly def: VesselDefinition,
+    initial: VesselState,
+  ) {
+    const { length: L, beam: B, draft: d, blockCoefficient: Cb } = def.dimensions;
+    this.L = L;
+    this.mass = RHO_FRESH * L * B * d * Cb;
+    this.Iz = this.mass * (def.gyrationRadiusFrac * L) ** 2;
+    const qm = 0.5 * RHO_FRESH * L * L * d;
+    this.mxA = def.mmg.mx * qm;
+    this.myA = def.mmg.my * qm;
+    this.JzA = def.mmg.Jz * qm * L * L;
+    this.state = { ...initial };
+    this.act = {
+      rpm: def.driveUnits.map(() => 0),
+      rudder: def.driveUnits.map(() => 0),
+      thruster: 0,
+    };
+  }
+
+  setInput(input: ControlInput): void {
+    this.input = { ...input };
+  }
+
+  step(dt: number): void {
+    this.updateActuators(dt);
+    this.integrate(dt);
+  }
+
+  private updateActuators(dt: number): void {
+    const inp = this.input;
+    this.def.driveUnits.forEach((du, i) => {
+      const p = du.propeller;
+      const target = clamp(inp.throttle, -1, 1) * p.maxRpm;
+      this.act.rpm[i] = approach(this.act.rpm[i]!, target, p.rpmRate * dt);
+
+      const rd = du.rudder;
+      const maxA = rd.maxAngleDeg * DEG;
+      this.act.rudder[i] = approach(this.act.rudder[i]!, clamp(inp.rudder, -maxA, maxA), rd.rateDegPerSec * DEG * dt);
+    });
+    const bt = this.def.bowThruster;
+    if (bt) this.act.thruster = approach(this.act.thruster, clamp(inp.thruster, -1, 1), dt / bt.rampTime);
+  }
+
+  /** Total body-frame forces for a given kinematic state (actuators held fixed). */
+  forces(u: number, v: number, r: number): { X: number; Y: number; N: number } {
+    const h = hullForces(this.def, u, v, r);
+    let { X, Y, N } = h;
+
+    this.def.driveUnits.forEach((du, i) => {
+      const p = du.propeller;
+      const n = this.act.rpm[i]! / 60;
+      const uP = u - r * du.y; // local surge at an off-centre shaft
+      const prop = propellerThrust(p, n, uP);
+      const T = (1 - p.thrustDeduction) * prop.thrust;
+      X += T;
+      N += -du.y * T;
+
+      const rud = rudderForces(du.rudder, this.L, this.act.rudder[i]!, prop.ua, n, p.diameter, prop.kt, v, r);
+      X += rud.X;
+      Y += rud.Y;
+      N += rud.N - du.y * rud.X;
+    });
+
+    const bt = this.def.bowThruster;
+    if (bt && this.act.thruster !== 0) {
+      const fade = 1 / (1 + (Math.abs(u) / bt.fadeSpeed) ** 1.5);
+      const F = this.act.thruster * bt.maxThrust * fade;
+      Y += F;
+      N += bt.x * F;
+    }
+    return { X, Y, N };
+  }
+
+  private derivs(s: Vec6): Vec6 {
+    const [, , psi, u, v, r] = s;
+    const f = this.forces(u, v, r);
+    const m = this.mass;
+    const du = (f.X + (m + this.myA) * v * r) / (m + this.mxA);
+    const dv = (f.Y - (m + this.mxA) * u * r) / (m + this.myA);
+    const dr = f.N / (this.Iz + this.JzA);
+    const s0 = Math.sin(psi);
+    const c0 = Math.cos(psi);
+    return [u * s0 + v * c0, u * c0 - v * s0, r, du, dv, dr];
+  }
+
+  private integrate(dt: number): void {
+    const st = this.state;
+    const y: Vec6 = [st.east, st.north, st.psi, st.u, st.v, st.r];
+    const add = (a: Vec6, b: Vec6, k: number): Vec6 => a.map((x, i) => x + b[i]! * k) as Vec6;
+    const k1 = this.derivs(y);
+    const k2 = this.derivs(add(y, k1, dt / 2));
+    const k3 = this.derivs(add(y, k2, dt / 2));
+    const k4 = this.derivs(add(y, k3, dt));
+    const out = y.map((x, i) => x + (dt / 6) * (k1[i]! + 2 * k2[i]! + 2 * k3[i]! + k4[i]!)) as Vec6;
+    [st.east, st.north, st.psi, st.u, st.v, st.r] = out;
+    st.psi = wrap2Pi(st.psi);
+  }
+
+  snapshot(geo: Geo): VesselSnapshot {
+    const s = this.state;
+    const { lat, lon } = geo.toLatLon(s.east, s.north);
+    const ve = s.u * Math.sin(s.psi) + s.v * Math.cos(s.psi);
+    const vn = s.u * Math.cos(s.psi) - s.v * Math.sin(s.psi);
+    return {
+      id: this.id,
+      defId: this.def.id,
+      east: s.east,
+      north: s.north,
+      lat,
+      lon,
+      heading: s.psi,
+      u: s.u,
+      v: s.v,
+      r: s.r,
+      sog: Math.hypot(ve, vn),
+      cog: wrap2Pi(Math.atan2(ve, vn)),
+      heave: 0,
+      pitch: 0,
+      roll: 0,
+      rpm: [...this.act.rpm],
+      rudder: [...this.act.rudder],
+      thruster: this.act.thruster,
+      input: { ...this.input },
+    };
+  }
+}

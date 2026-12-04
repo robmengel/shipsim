@@ -1,0 +1,13 @@
+{
+  "spawns": [
+    {
+      "id": "stclair-channel-sw",
+      "name": "Lake St. Clair — main channel, SW end",
+      "lake": "stclair",
+      "lat": 42.395,
+      "lon": -82.79,
+      "headingDeg": 40,
+      "notes": "Approximate; will be snapped to the dredged channel once bathymetry is loaded."
+    }
+  ]
+}
