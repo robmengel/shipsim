@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import type { VesselDefinition } from '../../sim/vessel/VesselDefinition';
 
+import { buildTregurthaMesh } from './TregurthaMesh';
+
 export interface VesselMeshInfo {
   defId: string;
   length: number;
@@ -319,6 +321,7 @@ function strutBetween(
 }
 
 export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
+  if (def.visual.style === 'tregurtha') return buildTregurthaMesh(def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const isFitz = vis.style === 'fitzgerald';

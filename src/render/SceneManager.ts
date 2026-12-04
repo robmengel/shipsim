@@ -128,8 +128,8 @@ export class SceneManager {
       if (!activeIds.has(id)) {
         this.scene.remove(info.group);
         info.group.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (mesh.isMesh) mesh.geometry.dispose();
+          const geomObj = o as THREE.Mesh | THREE.Line;
+          if (geomObj.geometry) geomObj.geometry.dispose();
         });
         this.vessels.delete(id);
       }
@@ -140,8 +140,8 @@ export class SceneManager {
       if (info && (info.defId !== v.defId || Math.abs(info.draft - v.draft) > 0.02)) {
         this.scene.remove(info.group);
         info.group.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (mesh.isMesh) mesh.geometry.dispose();
+          const geomObj = o as THREE.Mesh | THREE.Line;
+          if (geomObj.geometry) geomObj.geometry.dispose();
         });
         this.vessels.delete(v.id);
         info = undefined;

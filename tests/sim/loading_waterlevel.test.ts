@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FOOT, KNOT } from '../../src/shared/units';
+import { DEG, FOOT, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
 import { applyLoadCondition, LOAD_IDS, WATER_LEVEL_BY_ID } from '../../src/sim/vessel/Loading';
 import { Vessel } from '../../src/sim/vessel/Vessel';
@@ -15,6 +15,9 @@ const tugDef: VesselDefinition = JSON.parse(
 );
 const bargeDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/great-lakes-barge.json', import.meta.url), 'utf8'),
+);
+const tregurthaDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
 );
 
 function loadStClairDepthField(): DepthField {
@@ -123,5 +126,98 @@ describe('load conditions & water level offsets', () => {
     expect(summerLoaded.minUkcFt).toBeGreaterThan(1.0);
     expect(datumBallast.grounded).toBe(false);
     expect(datumBallast.minUkcFt).toBeGreaterThan(7.5);
+  });
+});
+
+describe('MV Paul R. Tregurtha (1,013.5 ft)', () => {
+  it('reaches steady full-ahead speed (13.0-15.5 kn) and runs faster in ballast', () => {
+    const loadedDef = applyLoadCondition(tregurthaDef, 'loaded');
+    const ballastDef = applyLoadCondition(tregurthaDef, 'ballast');
+
+    const loaded = new Vessel('tregurtha-loaded', loadedDef, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
+    const ballast = new Vessel('tregurtha-ballast', ballastDef, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
+    loaded.setInput({ throttle: 1, rudder: 0, thruster: 0 });
+    ballast.setInput({ throttle: 1, rudder: 0, thruster: 0 });
+
+    const steps = Math.round(1200 / DT);
+    for (let i = 0; i < steps; i++) {
+      loaded.step(DT);
+      ballast.step(DT);
+    }
+
+    const loadedKn = loaded.state.u / KNOT;
+    const ballastKn = ballast.state.u / KNOT;
+    console.log(`[tregurtha] steady speeds: loaded=${loadedKn.toFixed(2)} kn, ballast=${ballastKn.toFixed(2)} kn`);
+    expect(loadedKn).toBeGreaterThanOrEqual(13.0);
+    expect(loadedKn).toBeLessThanOrEqual(15.5);
+    expect(ballastKn).toBeGreaterThan(loadedKn);
+  });
+
+  it('completes a twin-rudder turning circle and turns at rest under bow thruster', () => {
+    const turner = new Vessel('tregurtha-turn', tregurthaDef, { east: 0, north: 0, psi: 0, u: 7.3, v: 0, r: 0 });
+    turner.setInput({ throttle: 1, rudder: 35 * DEG, thruster: 0 });
+    let tactical = 0;
+    let unwrapped = 0;
+    let lastPsi = 0;
+    const steps = Math.round(900 / DT);
+    for (let i = 0; i < steps; i++) {
+      turner.step(DT);
+      let d = turner.state.psi - lastPsi;
+      if (d < -Math.PI) d += 2 * Math.PI;
+      if (d > Math.PI) d -= 2 * Math.PI;
+      unwrapped += d;
+      lastPsi = turner.state.psi;
+      if (!tactical && unwrapped >= Math.PI) tactical = turner.state.east;
+    }
+    const L = tregurthaDef.dimensions.length;
+    console.log(`[tregurtha] 35° tactical dia=${(tactical / L).toFixed(2)} L`);
+    expect(tactical / L).toBeGreaterThan(1.5);
+    expect(tactical / L).toBeLessThan(5.0);
+
+    const thrusterOnly = new Vessel('tregurtha-thruster', tregurthaDef, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
+    thrusterOnly.setInput({ throttle: 0, rudder: 0, thruster: 1 });
+    for (let i = 0; i < Math.round(60 / DT); i++) {
+      thrusterOnly.step(DT);
+    }
+    expect(thrusterOnly.state.psi).toBeGreaterThan(0.01);
+    expect(thrusterOnly.state.r).toBeGreaterThan(0);
+  });
+
+  it('clears Windmill Pt at 25 ft under +2.0 ft summer water and ballast, while datum + heavy grounds', () => {
+    const spawn = { lat: 42.35833, lon: -82.92, headingDeg: 67.5, speedKn: 7.5 };
+    const runPass = (loadId: (typeof LOAD_IDS)[number], waterLevelM: number) => {
+      const df = loadStClairDepthField();
+      const world = new World('stclair', df, 'calm', 42, waterLevelM, loadId);
+      const v = world.spawnVessel('player', tregurthaDef, spawn);
+      world.setControls('player', { throttle: 0.5, rudder: 0, thruster: 0 });
+      let minUkc = Infinity;
+      for (let i = 0; i < Math.round(45 / DT); i++) {
+        world.step(DT);
+        if (v.ukc !== null && v.ukc < minUkc) minUkc = v.ukc;
+      }
+      return {
+        draftFt: v.def.dimensions.draft / FOOT,
+        depthFt: (v.depth ?? 0) / FOOT,
+        minUkcFt: minUkc / FOOT,
+        grounded: v.damage.isGrounded,
+      };
+    };
+
+    const datumHeavy = runPass('heavy', WATER_LEVEL_BY_ID.datum.offsetM);
+    const summerLoaded = runPass('loaded', WATER_LEVEL_BY_ID.summer.offsetM);
+    const datumBallast = runPass('ballast', WATER_LEVEL_BY_ID.datum.offsetM);
+
+    console.log(
+      `[tregurtha] Windmill Pt @ 7.5kn: ` +
+        `datum+heavy(draft=${datumHeavy.draftFt.toFixed(1)}ft, depth=${datumHeavy.depthFt.toFixed(1)}ft, minUkc=${datumHeavy.minUkcFt.toFixed(1)}ft, grounded=${datumHeavy.grounded}) | ` +
+        `summer+loaded(draft=${summerLoaded.draftFt.toFixed(1)}ft, depth=${summerLoaded.depthFt.toFixed(1)}ft, minUkc=${summerLoaded.minUkcFt.toFixed(1)}ft, grounded=${summerLoaded.grounded}) | ` +
+        `datum+ballast(draft=${datumBallast.draftFt.toFixed(1)}ft, minUkc=${datumBallast.minUkcFt.toFixed(1)}ft, grounded=${datumBallast.grounded})`,
+    );
+
+    expect(datumHeavy.grounded).toBe(true);
+    expect(summerLoaded.grounded).toBe(false);
+    expect(summerLoaded.minUkcFt).toBeGreaterThan(0.3);
+    expect(datumBallast.grounded).toBe(false);
+    expect(datumBallast.minUkcFt).toBeGreaterThan(7.0);
   });
 });

@@ -20,6 +20,7 @@ export const CONFIG = {
     { id: 'huron-carrier', label: 'MV Huron Carrier (500 ft · 18 ft draft)', file: '/data/vessels/huron-carrier.json' },
     { id: 'clair-runner', label: 'MV Clair Runner (200 ft · 6 ft draft)', file: '/data/vessels/clair-runner.json' },
     { id: 'edmund-fitzgerald', label: 'SS Edmund Fitzgerald (729 ft · 24.5 ft draft)', file: '/data/vessels/edmund-fitzgerald.json' },
+    { id: 'paul-r-tregurtha', label: 'MV Paul R. Tregurtha (1,013.5 ft · 25 ft draft)', file: '/data/vessels/paul-r-tregurtha.json' },
     {
       id: 'atb-mackinac',
       label: 'ATB Mackinac / Superior (531 ft · Pinned Notch)',

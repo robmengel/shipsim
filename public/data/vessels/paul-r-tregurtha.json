@@ -1,0 +1,110 @@
+{
+  "id": "paul-r-tregurtha",
+  "name": "MV Paul R. Tregurtha",
+  "description": "1,013.5 ft x 105 ft Great Lakes thousand-footer self-unloader (Interlake Steamship Co.), 25 ft Lake St. Clair connecting-channel draft (27 ft summer marks), twin-screw with bow thruster.",
+  "dimensions": {
+    "length": 308.91,
+    "beam": 32.0,
+    "draft": 7.62,
+    "depth": 17.07,
+    "blockCoefficient": 0.87
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 13050,
+    "Ct": 0.0021,
+    "asternFactor": 1.55
+  },
+  "mmg": {
+    "mx": 0.018,
+    "my": 0.115,
+    "Jz": 0.006,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.34,
+    "Yr": 0.045,
+    "Yvvv": -1.65,
+    "Yvvr": 0.38,
+    "Yvrr": -0.40,
+    "Yrrr": 0.008,
+    "Nv": -0.082,
+    "Nr": -0.048,
+    "Nvvv": -0.032,
+    "Nvvr": -0.31,
+    "Nvrr": 0.055,
+    "Nrrr": -0.014
+  },
+  "driveUnits": [
+    {
+      "y": -6.8,
+      "propeller": {
+        "diameter": 5.33,
+        "maxRpm": 116,
+        "rpmRate": 8,
+        "kt": [0.40, -0.35, -0.12],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.17,
+        "asternFactor": 0.60
+      },
+      "rudder": {
+        "area": 21.0,
+        "span": 6.2,
+        "aspectRatio": 1.83,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 3.0,
+        "xR": -0.49,
+        "tR": 0.28,
+        "aH": 0.25,
+        "xH": -0.45,
+        "epsilon": 1.04,
+        "kappa": 0.55,
+        "lR": -0.9,
+        "gammaR": 0.45
+      }
+    },
+    {
+      "y": 6.8,
+      "propeller": {
+        "diameter": 5.33,
+        "maxRpm": 116,
+        "rpmRate": 8,
+        "kt": [0.40, -0.35, -0.12],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.17,
+        "asternFactor": 0.60
+      },
+      "rudder": {
+        "area": 21.0,
+        "span": 6.2,
+        "aspectRatio": 1.83,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 3.0,
+        "xR": -0.49,
+        "tR": 0.28,
+        "aH": 0.25,
+        "xH": -0.45,
+        "epsilon": 1.04,
+        "kappa": 0.55,
+        "lR": -0.9,
+        "gammaR": 0.45
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 136.0,
+    "maxThrust": 175000,
+    "rampTime": 5,
+    "fadeSpeed": 1.6
+  },
+  "visual": {
+    "style": "tregurtha",
+    "hullColor": "#7f2f2c",
+    "bottomColor": "#4a1b1d",
+    "deckColor": "#6b2f30",
+    "houseColor": "#e9e9e4",
+    "stackColor": "#e8742a",
+    "hatchCount": 24
+  }
+}
