@@ -1,7 +1,7 @@
 // 2D nautical chart minimap with depth-contour shading, shipping channel, wake trail, and own-ship icon.
 
 import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
-import type { DepthField } from '../sim/bathymetry/DepthField';
+import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { Geo } from '../sim/world/Geo';
 
@@ -16,6 +16,7 @@ export class ChartOverlay {
   private chartBitmap: HTMLCanvasElement | null = null;
   private df: DepthField | null = null;
   private geo: Geo | null = null;
+  private bathyBounds: GridBounds | undefined;
   private waterLevelM = 0;
   private westE = 0;
   private eastE = 1;
@@ -75,10 +76,11 @@ export class ChartOverlay {
     this.ctx = ctx;
   }
 
-  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0, bounds?: GridBounds): void {
     this.df = df;
     this.geo = geo;
     this.waterLevelM = waterLevelM;
+    this.bathyBounds = bounds;
     this.rebuildChartBitmap();
   }
 
@@ -92,48 +94,55 @@ export class ChartOverlay {
     const geo = this.geo;
     if (!df || !geo) return;
     const m = df.manifest;
-    [this.westE, this.northN] = geo.toLocal({ lat: m.ulLat, lon: m.ulLon });
+    const b = this.bathyBounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
+    const rows = b.r1 - b.r0 + 1;
+    const cols = b.c1 - b.c0 + 1;
+    [this.westE, this.northN] = geo.toLocal({ lat: m.ulLat - b.r0 * m.dLat, lon: m.ulLon + b.c0 * m.dLon });
     [this.eastE, this.southN] = geo.toLocal({
-      lat: m.ulLat - (m.rows - 1) * m.dLat,
-      lon: m.ulLon + (m.cols - 1) * m.dLon,
+      lat: m.ulLat - b.r1 * m.dLat,
+      lon: m.ulLon + b.c1 * m.dLon,
     });
 
     const bmp = document.createElement('canvas');
-    bmp.width = m.cols;
-    bmp.height = m.rows;
+    bmp.width = cols;
+    bmp.height = rows;
     const bctx = bmp.getContext('2d');
     if (!bctx) return;
 
-    const img = bctx.createImageData(m.cols, m.rows);
+    const img = bctx.createImageData(cols, rows);
     const d = img.data;
-    for (let r = 0; r < m.rows; r++) {
-      for (let c = 0; c < m.cols; c++) {
+    for (let ir = 0; ir < rows; ir++) {
+      const r = b.r0 + ir;
+      for (let ic = 0; ic < cols; ic++) {
+        const c = b.c0 + ic;
         const elev = df.sampleGrid(r, c);
         const relElev = elev === null ? null : elev - this.waterLevelM;
-        let R = 216;
-        let G = 207;
-        let B = 168; // #d8cfa8 land
-        if (relElev !== null && relElev < 0) {
-          const h = -relElev;
-          if (h < 2.2) {
-            R = 126;
-            G = 196;
-            B = 230; // #7ec4e6 shoal danger
-          } else if (h < 4.0) {
-            R = 185;
-            G = 223;
-            B = 242; // #b9dff2
-          } else if (h < 6.5) {
-            R = 228;
-            G = 242;
-            B = 248; // #e4f2f8
+        let R = 247;
+        let G = 251;
+        let B = 253; // #f7fbfd deep / unloaded water
+        if (relElev !== null) {
+          if (relElev >= 0) {
+            R = 216;
+            G = 207;
+            B = 168; // #d8cfa8 land
           } else {
-            R = 247;
-            G = 251;
-            B = 253; // #f7fbfd dredged channel
+            const h = -relElev;
+            if (h < 2.2) {
+              R = 126;
+              G = 196;
+              B = 230; // #7ec4e6 shoal danger
+            } else if (h < 4.0) {
+              R = 185;
+              G = 223;
+              B = 242; // #b9dff2
+            } else if (h < 6.5) {
+              R = 228;
+              G = 242;
+              B = 248; // #e4f2f8
+            }
           }
         }
-        const i = (r * m.cols + c) * 4;
+        const i = (ir * cols + ic) * 4;
         d[i] = R;
         d[i + 1] = G;
         d[i + 2] = B;
@@ -190,14 +199,15 @@ export class ChartOverlay {
       ((v.north + halfM - north) / (2 * halfM)) * SIZE_PX,
     ];
 
-    if (this.chartBitmap && this.df) {
-      const m = this.df.manifest;
+    if (this.chartBitmap) {
+      const w = this.chartBitmap.width;
+      const h = this.chartBitmap.height;
       const widthM = this.eastE - this.westE;
       const heightM = this.northN - this.southN;
-      const sx = ((v.east - halfM - this.westE) / widthM) * m.cols;
-      const sy = ((this.northN - (v.north + halfM)) / heightM) * m.rows;
-      const sw = ((2 * halfM) / widthM) * m.cols;
-      const sh = ((2 * halfM) / heightM) * m.rows;
+      const sx = ((v.east - halfM - this.westE) / widthM) * w;
+      const sy = ((this.northN - (v.north + halfM)) / heightM) * h;
+      const sw = ((2 * halfM) / widthM) * w;
+      const sh = ((2 * halfM) / heightM) * h;
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(this.chartBitmap, sx, sy, sw, sh, 0, 0, SIZE_PX, SIZE_PX);
     }

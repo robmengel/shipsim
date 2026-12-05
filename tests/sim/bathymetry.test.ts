@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEG, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
@@ -6,15 +6,43 @@ import { FixedStep } from '../../src/sim/core/FixedStep';
 import { computeSquat } from '../../src/sim/hydro/Squat';
 import { Vessel } from '../../src/sim/vessel/Vessel';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
+import { World } from '../../src/sim/World';
+import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
 import type { PortsFile } from '../../src/sim/world/Ports';
 
 const def: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
 );
+const tregurthaDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
+);
 const ports: PortsFile = JSON.parse(
   readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
 );
+
+function loadLakeWindow(lake: LakeId, lat: number, lon: number, radiusDeg = 0.14): DepthField {
+  const dir = new URL(`../../public/data/bathymetry/${lake}/`, import.meta.url);
+  const manifest: BathymetryManifest = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+  const df = new DepthField(manifest);
+  const lonRadius = radiusDeg / Math.max(Math.cos((lat * Math.PI) / 180), 0.3);
+  const rMin = Math.max(0, Math.min(manifest.rows - 1, Math.floor((manifest.ulLat - (lat + radiusDeg)) / manifest.dLat)));
+  const rMax = Math.max(0, Math.min(manifest.rows - 1, Math.floor((manifest.ulLat - (lat - radiusDeg)) / manifest.dLat)));
+  const cMin = Math.max(0, Math.min(manifest.cols - 1, Math.floor((lon - lonRadius - manifest.ulLon) / manifest.dLon)));
+  const cMax = Math.max(0, Math.min(manifest.cols - 1, Math.floor((lon + lonRadius - manifest.ulLon) / manifest.dLon)));
+  const tr0 = Math.floor(rMin / manifest.tileSize);
+  const tr1 = Math.floor(rMax / manifest.tileSize);
+  const tc0 = Math.floor(cMin / manifest.tileSize);
+  const tc1 = Math.floor(cMax / manifest.tileSize);
+  for (let tr = tr0; tr <= tr1; tr++) {
+    for (let tc = tc0; tc <= tc1; tc++) {
+      if (df.isTileOmitted(tr, tc)) continue;
+      const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
+      const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      df.setTile(tr, tc, new Int16Array(aligned));
+    }
+  }
+  return df;
+}
 
 function loadStClairDepthField(): DepthField {
   const dir = new URL('../../public/data/bathymetry/stclair/', import.meta.url);
@@ -75,7 +103,7 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
 
   it('loads all tiles and resolves expected depths at all 4 spawns', () => {
     expect(df.loadedTileCount).toBe(df.manifest.tileRows * df.manifest.tileCols);
-    for (const s of ports.spawns) {
+    for (const s of ports.spawns.filter((sp) => sp.lake === 'stclair')) {
       const h = df.sampleDepth(s.lat, s.lon);
       expect(h).not.toBeNull();
       if (s.id === 'stclair-anchor-bay') {
@@ -193,5 +221,87 @@ describe('grounding, hull damage, and recovery', () => {
 
     expect(v.damage.isGrounded).toBe(false);
     expect(v.state.u).toBeLessThan(-0.5);
+  });
+});
+
+describe('All Great Lakes NOAA bathymetry & ports', () => {
+  const ALL_LAKES: readonly LakeId[] = ['stclair', 'erie', 'huron', 'michigan', 'superior', 'ontario'];
+
+  it('has manifests and at least 3 spawns for all 6 Great Lakes', () => {
+    for (const lake of ALL_LAKES) {
+      const manifestUrl = new URL(`../../public/data/bathymetry/${lake}/manifest.json`, import.meta.url);
+      expect(existsSync(manifestUrl)).toBe(true);
+      const lakeSpawns = ports.spawns.filter((s) => s.lake === lake);
+      expect(lakeSpawns.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('every port spawn across all 6 lakes has navigable water at spawn and 1 km ahead', () => {
+    for (const s of ports.spawns) {
+      const df = loadLakeWindow(s.lake, s.lat, s.lon, 0.14);
+      const h = df.sampleDepth(s.lat, s.lon);
+      expect(h).not.toBeNull();
+      if (s.id === 'stclair-anchor-bay') {
+        expect(h!).toBeGreaterThanOrEqual(2.0);
+        continue;
+      }
+      expect(h!).toBeGreaterThanOrEqual(8.0);
+      if (s.lake !== 'stclair') {
+        const geo = new Geo(LAKE_ORIGINS[s.lake]);
+        const [e0, n0] = geo.toLocal({ lat: s.lat, lon: s.lon });
+        const hdgRad = s.headingDeg * DEG;
+        const ahead = geo.toLatLon(e0 + 1000 * Math.sin(hdgRad), n0 + 1000 * Math.cos(hdgRad));
+        const aheadDepth = df.sampleDepth(ahead.lat, ahead.lon);
+        expect(aheadDepth).not.toBeNull();
+        expect(aheadDepth!).toBeGreaterThanOrEqual(7.0);
+      }
+    }
+  });
+
+  it('returns dry land for omitted inland tiles and bounds large lake windows', () => {
+    const supManifest: BathymetryManifest = JSON.parse(
+      readFileSync(new URL('../../public/data/bathymetry/superior/manifest.json', import.meta.url), 'utf8'),
+    );
+    expect(supManifest.tileMask).toBeDefined();
+    const zeroIdx = supManifest.tileMask!.indexOf('0');
+    expect(zeroIdx).toBeGreaterThanOrEqual(0);
+    const tr = Math.floor(zeroIdx / supManifest.tileCols);
+    const tc = zeroIdx % supManifest.tileCols;
+    const supDf = new DepthField(supManifest);
+    const r = Math.min(supManifest.rows - 1, tr * supManifest.tileSize + 1);
+    const c = Math.min(supManifest.cols - 1, tc * supManifest.tileSize + 1);
+    const d = supDf.sampleDepth(supManifest.ulLat - r * supManifest.dLat, supManifest.ulLon + c * supManifest.dLon);
+    expect(d).not.toBeNull();
+    expect(d!).toBeLessThanOrEqual(0);
+
+    const supBounds = supDf.getWindowBounds(46.79, -92.04);
+    expect((supBounds.r1 - supBounds.r0 + 1) * (supBounds.c1 - supBounds.c0 + 1)).toBeLessThanOrEqual(1_200_000);
+
+    const stcDf = loadStClairDepthField();
+    expect(stcDf.getWindowBounds(42.45, -82.7)).toEqual({
+      r0: 0,
+      r1: stcDf.manifest.rows - 1,
+      c0: 0,
+      c1: stcDf.manifest.cols - 1,
+    });
+  });
+
+  it('MV Paul R. Tregurtha sails cleanly for 30 s from superior-duluth and erie-cleveland', () => {
+    for (const spawnId of ['superior-duluth', 'erie-cleveland']) {
+      const spawn = ports.spawns.find((s) => s.id === spawnId);
+      expect(spawn).toBeDefined();
+      const df = loadLakeWindow(spawn!.lake, spawn!.lat, spawn!.lon, 0.2);
+      const world = new World(spawn!.lake, df, 'calm', 42);
+      const v = world.spawnVessel('player', tregurthaDef, {
+        lat: spawn!.lat,
+        lon: spawn!.lon,
+        headingDeg: spawn!.headingDeg,
+        speedKn: 10,
+      });
+      world.setControls('player', { throttle: 1, rudder: 0, thruster: 0 });
+      for (let i = 0; i < Math.round(30 / DT); i++) world.step(DT);
+      expect(v.damage.isGrounded).toBe(false);
+      expect(v.state.u).toBeGreaterThan(4);
+    }
   });
 });

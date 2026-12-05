@@ -10,6 +10,8 @@ from pathlib import Path
 
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 
+ALL_DATASETS = ("erie", "huron", "michigan", "ontario", "superior")
+
 SOURCES = {
     "stclair": ("erie", "https://www.ngdc.noaa.gov/mgg/greatlakes/erie/data/binary_float/erie_lld.flt.tar.gz"),
     "erie": ("erie", "https://www.ngdc.noaa.gov/mgg/greatlakes/erie/data/binary_float/erie_lld.flt.tar.gz"),
@@ -62,9 +64,13 @@ def fetch_lake(lake: str) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch NOAA NCEI Great Lakes binary float bathymetry.")
-    parser.add_argument("--lake", default="stclair", choices=sorted(SOURCES.keys()))
+    parser.add_argument("--lake", default="stclair", choices=["all", *sorted(SOURCES.keys())])
     args = parser.parse_args()
-    fetch_lake(args.lake)
+    if args.lake == "all":
+        for ds in ALL_DATASETS:
+            fetch_lake(ds)
+    else:
+        fetch_lake(args.lake)
 
 
 if __name__ == "__main__":

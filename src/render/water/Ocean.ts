@@ -3,7 +3,7 @@
 // bathymetry shoal tint, inland discard, and logarithmic depth compatibility.
 
 import * as THREE from 'three';
-import type { DepthField } from '../../sim/bathymetry/DepthField';
+import type { DepthField, GridBounds } from '../../sim/bathymetry/DepthField';
 import { N_WAVE_COMPONENTS, type WaveComponent } from '../../sim/environment/Waves';
 import type { Geo } from '../../sim/world/Geo';
 
@@ -284,15 +284,20 @@ export class Ocean {
     }
   }
 
-  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0, bounds?: GridBounds): void {
     const m = df.manifest;
-    const pixels = new Uint8Array(m.cols * m.rows * 4);
-    for (let r = 0; r < m.rows; r++) {
-      for (let c = 0; c < m.cols; c++) {
+    const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
+    const rows = b.r1 - b.r0 + 1;
+    const cols = b.c1 - b.c0 + 1;
+    const pixels = new Uint8Array(cols * rows * 4);
+    for (let ir = 0; ir < rows; ir++) {
+      const r = b.r0 + ir;
+      for (let ic = 0; ic < cols; ic++) {
+        const c = b.c0 + ic;
         const elev = df.sampleGrid(r, c);
         const depth = elev === null ? 10 : Math.max(0, waterLevelM - elev);
         const enc = Math.round(Math.min(Math.max(depth / 10, 0), 1) * 255);
-        const idx = (r * m.cols + c) * 4;
+        const idx = (ir * cols + ic) * 4;
         pixels[idx] = enc;
         pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.8 ? 255 : 0;
         pixels[idx + 2] = enc;
@@ -300,17 +305,17 @@ export class Ocean {
       }
     }
     this.bathyTex.dispose();
-    this.bathyTex = new THREE.DataTexture(pixels, m.cols, m.rows, THREE.RGBAFormat);
+    this.bathyTex = new THREE.DataTexture(pixels, cols, rows, THREE.RGBAFormat);
     this.bathyTex.magFilter = THREE.LinearFilter;
     this.bathyTex.minFilter = THREE.LinearFilter;
     this.bathyTex.wrapS = THREE.ClampToEdgeWrapping;
     this.bathyTex.wrapT = THREE.ClampToEdgeWrapping;
     this.bathyTex.needsUpdate = true;
 
-    const [westE, northN] = geo.toLocal({ lat: m.ulLat, lon: m.ulLon });
+    const [westE, northN] = geo.toLocal({ lat: m.ulLat - b.r0 * m.dLat, lon: m.ulLon + b.c0 * m.dLon });
     const [eastE, southN] = geo.toLocal({
-      lat: m.ulLat - (m.rows - 1) * m.dLat,
-      lon: m.ulLon + (m.cols - 1) * m.dLon,
+      lat: m.ulLat - b.r1 * m.dLat,
+      lon: m.ulLon + b.c1 * m.dLon,
     });
     const xMin = westE;
     const zMin = -northN;

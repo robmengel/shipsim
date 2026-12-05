@@ -16,7 +16,7 @@ permissions:
   deployments: write
 
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,12 +31,12 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Cache Lake St. Clair bathymetry tiles
+      - name: Cache Great Lakes bathymetry tiles
         id: cache-bathy
         uses: actions/cache@v4
         with:
           path: public/data/bathymetry
-          key: bathymetry-stclair-${{ hashFiles('data-pipeline/**') }}
+          key: bathymetry-all-${{ hashFiles('data-pipeline/*.py', 'data-pipeline/requirements.txt') }}
 
       - name: Set up Python
         if: steps.cache-bathy.outputs.cache-hit != 'true'
@@ -50,9 +50,9 @@ jobs:
         if: steps.cache-bathy.outputs.cache-hit != 'true'
         run: pip install -r data-pipeline/requirements.txt
 
-      - name: Generate Lake St. Clair bathymetry
+      - name: Generate Great Lakes bathymetry
         if: steps.cache-bathy.outputs.cache-hit != 'true'
-        run: npm run data:stclair
+        run: npm run data:all
 
       - name: Run tests
         run: npm test -- --run
@@ -62,31 +62,11 @@ jobs:
           VITE_BASE_PATH: ${{ vars.VITE_BASE_PATH || '/' }}
         run: npm run build
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist
-          retention-days: 1
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    if: >-
-      github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-
       - name: Ensure Cloudflare Pages project exists
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -126,6 +106,10 @@ jobs:
           echo "Created Cloudflare Pages project '${PROJECT_NAME}'."
 
       - name: Publish to Cloudflare Pages
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

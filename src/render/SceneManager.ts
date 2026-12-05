@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import type { CouplingSnapshot, VesselSnapshot } from '../shared/types';
-import type { DepthField } from '../sim/bathymetry/DepthField';
+import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import type { WaveComponent } from '../sim/environment/Waves';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
@@ -26,6 +26,7 @@ export class SceneManager {
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
   private waterLevelM = 0;
+  private bathyBounds: GridBounds | undefined;
   private readonly hawserLine: THREE.Line;
   private readonly hawserMat: THREE.LineBasicMaterial;
   private readonly hawserPos = new Float32Array((HAWSER_SEGS + 1) * 3);
@@ -51,10 +52,11 @@ export class SceneManager {
     this.defs.set(def.id, def);
   }
 
-  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0): void {
+  setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0, bounds?: GridBounds): void {
     this.depthField = df;
     this.geo = geo;
     this.waterLevelM = waterLevelM;
+    this.bathyBounds = bounds;
     this.rebuildBathymetryVisuals();
   }
 
@@ -68,10 +70,11 @@ export class SceneManager {
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
       this.terrainMesh.geometry.dispose();
+      (this.terrainMesh.material as THREE.Material).dispose();
     }
-    this.terrainMesh = buildTerrainMesh(this.depthField, this.geo, 2, this.waterLevelM);
+    this.terrainMesh = buildTerrainMesh(this.depthField, this.geo, 2, this.waterLevelM, this.bathyBounds);
     this.scene.add(this.terrainMesh);
-    this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM);
+    this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds);
   }
 
   setWaveField(components: readonly WaveComponent[], hsM: number): void {

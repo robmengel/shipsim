@@ -35,6 +35,177 @@
       "lon": -82.75,
       "headingDeg": 165,
       "notes": "Shallow bay ~2.5 m (8 ft); good for squat and grounding."
+    },
+    {
+      "id": "erie-detroit-river",
+      "name": "Detroit River Light (Downbound) (27 ft)",
+      "lake": "erie",
+      "lat": 41.9175,
+      "lon": -83.085,
+      "headingDeg": 150,
+      "notes": "Approach depth ~8.2 m (27 ft)."
+    },
+    {
+      "id": "erie-toledo",
+      "name": "Toledo / Maumee Bay Approach (27 ft)",
+      "lake": "erie",
+      "lat": 41.83,
+      "lon": -83.11,
+      "headingDeg": 60,
+      "notes": "Approach depth ~8.2 m (27 ft)."
+    },
+    {
+      "id": "erie-cleveland",
+      "name": "Cleveland Harbor Approach (44 ft)",
+      "lake": "erie",
+      "lat": 41.54,
+      "lon": -81.72,
+      "headingDeg": 330,
+      "notes": "Approach depth ~13.5 m (44 ft)."
+    },
+    {
+      "id": "erie-buffalo",
+      "name": "Buffalo / Eastern Lake Erie (32 ft)",
+      "lake": "erie",
+      "lat": 42.84917,
+      "lon": -78.91917,
+      "headingDeg": 245,
+      "notes": "Approach depth ~9.7 m (32 ft)."
+    },
+    {
+      "id": "huron-port-huron",
+      "name": "Port Huron / Blue Water Approach (31 ft)",
+      "lake": "huron",
+      "lat": 43.06417,
+      "lon": -82.3775,
+      "headingDeg": 350,
+      "notes": "Approach depth ~9.5 m (31 ft)."
+    },
+    {
+      "id": "huron-detour",
+      "name": "DeTour Passage / Soo Approach (52 ft)",
+      "lake": "huron",
+      "lat": 45.95,
+      "lon": -83.88,
+      "headingDeg": 170,
+      "notes": "Approach depth ~15.8 m (52 ft)."
+    },
+    {
+      "id": "huron-straits-east",
+      "name": "Straits of Mackinac \u2014 East (137 ft)",
+      "lake": "huron",
+      "lat": 45.82,
+      "lon": -84.48,
+      "headingDeg": 275,
+      "notes": "Approach depth ~41.6 m (137 ft)."
+    },
+    {
+      "id": "michigan-chicago",
+      "name": "Chicago / Calumet Approach (34 ft)",
+      "lake": "michigan",
+      "lat": 41.76,
+      "lon": -87.48,
+      "headingDeg": 35,
+      "notes": "Approach depth ~10.4 m (34 ft)."
+    },
+    {
+      "id": "michigan-gary",
+      "name": "Gary / Indiana Harbor Approach (45 ft)",
+      "lake": "michigan",
+      "lat": 41.7,
+      "lon": -87.34,
+      "headingDeg": 345,
+      "notes": "Approach depth ~13.6 m (45 ft)."
+    },
+    {
+      "id": "michigan-milwaukee",
+      "name": "Milwaukee Harbor Approach (56 ft)",
+      "lake": "michigan",
+      "lat": 43.02,
+      "lon": -87.84,
+      "headingDeg": 85,
+      "notes": "Approach depth ~17.1 m (56 ft)."
+    },
+    {
+      "id": "michigan-straits-west",
+      "name": "Straits of Mackinac \u2014 West (82 ft)",
+      "lake": "michigan",
+      "lat": 45.8,
+      "lon": -84.85,
+      "headingDeg": 80,
+      "notes": "Approach depth ~24.9 m (82 ft)."
+    },
+    {
+      "id": "superior-duluth",
+      "name": "Duluth-Superior Harbor Approach (78 ft)",
+      "lake": "superior",
+      "lat": 46.79,
+      "lon": -92.04,
+      "headingDeg": 65,
+      "notes": "Approach depth ~23.8 m (78 ft)."
+    },
+    {
+      "id": "superior-two-harbors",
+      "name": "Two Harbors Ore Docks Approach (319 ft)",
+      "lake": "superior",
+      "lat": 47.0,
+      "lon": -91.64,
+      "headingDeg": 135,
+      "notes": "Approach depth ~97.3 m (319 ft)."
+    },
+    {
+      "id": "superior-thunder-bay",
+      "name": "Thunder Bay / Sleeping Giant (83 ft)",
+      "lake": "superior",
+      "lat": 48.35,
+      "lon": -89.1,
+      "headingDeg": 140,
+      "notes": "Approach depth ~25.4 m (83 ft)."
+    },
+    {
+      "id": "superior-marquette",
+      "name": "Marquette / Presque Isle Approach (197 ft)",
+      "lake": "superior",
+      "lat": 46.58,
+      "lon": -87.34,
+      "headingDeg": 55,
+      "notes": "Approach depth ~60.0 m (197 ft)."
+    },
+    {
+      "id": "superior-whitefish-bay",
+      "name": "Whitefish Bay / Soo Approach (296 ft)",
+      "lake": "superior",
+      "lat": 46.72,
+      "lon": -84.88,
+      "headingDeg": 340,
+      "notes": "Approach depth ~90.1 m (296 ft)."
+    },
+    {
+      "id": "ontario-toronto",
+      "name": "Toronto Harbor Approach (265 ft)",
+      "lake": "ontario",
+      "lat": 43.6,
+      "lon": -79.32,
+      "headingDeg": 130,
+      "notes": "Approach depth ~80.6 m (265 ft)."
+    },
+    {
+      "id": "ontario-welland",
+      "name": "Port Weller / Welland Canal (84 ft)",
+      "lake": "ontario",
+      "lat": 43.27,
+      "lon": -79.22,
+      "headingDeg": 25,
+      "notes": "Approach depth ~25.7 m (84 ft)."
+    },
+    {
+      "id": "ontario-kingston",
+      "name": "Kingston / St. Lawrence Approach (44 ft)",
+      "lake": "ontario",
+      "lat": 44.15333,
+      "lon": -76.53417,
+      "headingDeg": 235,
+      "notes": "Approach depth ~13.4 m (44 ft)."
     }
   ],
   "channels": [

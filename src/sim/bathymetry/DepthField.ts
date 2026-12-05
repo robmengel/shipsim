@@ -19,6 +19,15 @@ export interface BathymetryManifest {
   nodata: number;
   minElevation: number;
   maxElevation: number;
+  tileMask?: string;
+  omittedElevation?: number;
+}
+
+export interface GridBounds {
+  r0: number;
+  r1: number;
+  c0: number;
+  c1: number;
 }
 
 export class DepthField {
@@ -30,6 +39,27 @@ export class DepthField {
 
   tileKey(tr: number, tc: number): number {
     return tr * this.manifest.tileCols + tc;
+  }
+
+  isTileOmitted(tr: number, tc: number): boolean {
+    return this.manifest.tileMask?.[this.tileKey(tr, tc)] === '0';
+  }
+
+  isWindowed(maxCells = 700_000): boolean {
+    return this.manifest.rows * this.manifest.cols > maxCells;
+  }
+
+  getWindowBounds(centerLat: number, centerLon: number, radiusDeg = 0.28, maxCells = 700_000): GridBounds {
+    const m = this.manifest;
+    if (!this.isWindowed(maxCells)) {
+      return { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
+    }
+    const lonRadius = radiusDeg / Math.max(Math.cos((centerLat * Math.PI) / 180), 0.3);
+    const r0 = Math.max(0, Math.min(m.rows - 1, Math.floor((m.ulLat - (centerLat + radiusDeg)) / m.dLat)));
+    const r1 = Math.max(r0, Math.min(m.rows - 1, Math.ceil((m.ulLat - (centerLat - radiusDeg)) / m.dLat)));
+    const c0 = Math.max(0, Math.min(m.cols - 1, Math.floor((centerLon - lonRadius - m.ulLon) / m.dLon)));
+    const c1 = Math.max(c0, Math.min(m.cols - 1, Math.ceil((centerLon + lonRadius - m.ulLon) / m.dLon)));
+    return { r0, r1, c0, c1 };
   }
 
   tileDims(tr: number, tc: number): [rows: number, cols: number] {
@@ -57,6 +87,7 @@ export class DepthField {
     if (rowIdx < 0 || rowIdx >= m.rows || colIdx < 0 || colIdx >= m.cols) return null;
     const tr = Math.floor(rowIdx / m.tileSize);
     const tc = Math.floor(colIdx / m.tileSize);
+    if (this.isTileOmitted(tr, tc)) return m.omittedElevation ?? 15;
     const tile = this.tiles.get(this.tileKey(tr, tc));
     if (!tile) return null;
     const [, tileCols] = this.tileDims(tr, tc);

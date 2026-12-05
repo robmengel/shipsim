@@ -6,13 +6,14 @@ over real bathymetry, with physics for heavy weather, grounding, and hull failur
 ## Run locally
 ```sh
 npm install
-npm run data:stclair     # download NOAA Erie/St. Clair grid & build Lake St. Clair bathymetry tiles
+npm run data:all         # download all NOAA Great Lakes grids & build bathymetry tiles
+# or: npm run data:stclair  # Lake St. Clair only (faster)
 npm run dev              # http://localhost:5173
 npm test -- --run        # headless sea trials + bathymetry/squat/grounding tests
 ```
 
 ## Deploy (Cloudflare Pages)
-Pushes to `master` (and same-repo pull requests) automatically generate and cache the Lake St. Clair bathymetry tiles, run the test suite, build `dist/`, and publish to Cloudflare Pages via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+Pushes to `master` (and same-repo pull requests) automatically generate and cache bathymetry tiles for all 6 Great Lakes (`stclair`, `erie`, `huron`, `michigan`, `superior`, `ontario`), run the test suite, build `dist/`, and publish to Cloudflare Pages via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
 
 Configure these in **GitHub Repository Settings → Secrets and variables → Actions**:
 - **Secrets (required):**

@@ -1,18 +1,25 @@
 // Builds a 3D shoreline & lakebed mesh from quantized bathymetry tiles.
 
 import * as THREE from 'three';
-import type { DepthField } from '../../sim/bathymetry/DepthField';
+import type { DepthField, GridBounds } from '../../sim/bathymetry/DepthField';
 import type { Geo } from '../../sim/world/Geo';
 
-export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2, waterLevelM = 0): THREE.Mesh {
+export function buildTerrainMesh(
+  df: DepthField,
+  geo: Geo,
+  stride = 2,
+  waterLevelM = 0,
+  bounds?: GridBounds,
+): THREE.Mesh {
   const m = df.manifest;
+  const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
   const rowsList: number[] = [];
-  for (let r = 0; r < m.rows; r += stride) rowsList.push(r);
-  if (rowsList[rowsList.length - 1] !== m.rows - 1) rowsList.push(m.rows - 1);
+  for (let r = b.r0; r <= b.r1; r += stride) rowsList.push(r);
+  if (rowsList[rowsList.length - 1] !== b.r1) rowsList.push(b.r1);
 
   const colsList: number[] = [];
-  for (let c = 0; c < m.cols; c += stride) colsList.push(c);
-  if (colsList[colsList.length - 1] !== m.cols - 1) colsList.push(m.cols - 1);
+  for (let c = b.c0; c <= b.c1; c += stride) colsList.push(c);
+  if (colsList[colsList.length - 1] !== b.c1) colsList.push(b.c1);
 
   const nr = rowsList.length;
   const nc = colsList.length;
@@ -33,7 +40,7 @@ export function buildTerrainMesh(df: DepthField, geo: Geo, stride = 2, waterLeve
       const c = colsList[ic]!;
       const lon = m.ulLon + c * m.dLon;
       const [east, north] = geo.toLocal({ lat, lon });
-      const elev = df.sampleGrid(r, c) ?? -2.0;
+      const elev = df.sampleGrid(r, c) ?? -10.0;
       const relElev = elev - waterLevelM;
 
       // Keep dry land/marshes (relElev >= 0) cleanly above y=0 water, and lakebed cleanly below.

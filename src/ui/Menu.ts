@@ -1,6 +1,6 @@
 // Vessel, spawn location, weather, cargo load, and water-level selectors in the top-left HUD panel.
 
-import type { VesselChoice } from '../app/config';
+import { LAKE_LABELS, type VesselChoice } from '../app/config';
 import type { WeatherPreset } from '../sim/environment/Weather';
 import type { LoadPreset, WaterLevelPreset } from '../sim/vessel/Loading';
 import type { PortSpawn } from '../sim/world/Ports';
@@ -21,17 +21,31 @@ function makeSelect<T extends { id: string }>(
   labelOf: (item: T) => string,
   initialId: string,
   onPick: (item: T) => void,
+  groupOf?: (item: T) => string,
 ): HTMLSelectElement {
   const select = document.createElement('select');
   select.className = `hud-select ${cls}`;
   select.setAttribute('aria-label', ariaLabel);
 
+  const groups = new Map<string, HTMLOptGroupElement>();
   for (const item of items) {
+    let parent: HTMLElement = select;
+    if (groupOf) {
+      const gLabel = groupOf(item);
+      let optgroup = groups.get(gLabel);
+      if (!optgroup) {
+        optgroup = document.createElement('optgroup');
+        optgroup.label = gLabel;
+        groups.set(gLabel, optgroup);
+        select.appendChild(optgroup);
+      }
+      parent = optgroup;
+    }
     const opt = document.createElement('option');
     opt.value = item.id;
     opt.textContent = labelOf(item);
     if (item.id === initialId) opt.selected = true;
-    select.appendChild(opt);
+    parent.appendChild(opt);
   }
 
   const releaseFocus = () => {
@@ -90,6 +104,7 @@ export class Menu {
       (s) => s.name,
       initialSpawnId,
       cb.onSelectSpawn,
+      (s) => LAKE_LABELS[s.lake] ?? s.lake,
     );
     this.weatherSelect = makeSelect(
       slot,

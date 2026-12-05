@@ -12,12 +12,14 @@ import type { LakeId } from './world/Geo';
 
 const SIM_HZ = 60;
 const POST_INTERVAL_MS = 1000 / 60;
+const TILE_RADIUS_DEG = 0.28;
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const post = (msg: WorkerToMain): void => ctx.postMessage(msg);
 
 let world: World | null = null;
 let tileLoader: TileLoader | null = null;
+let tilePrefetchTick = 0;
 let initArgs: {
   lake: LakeId;
   vessel?: VesselDefinition;
@@ -66,6 +68,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
   try {
     switch (msg.type) {
       case 'init': {
+        world = null;
         initArgs = {
           lake: msg.lake,
           vessel: msg.vessel,
@@ -79,7 +82,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         };
         if (msg.bathymetryUrl) {
           tileLoader = new TileLoader(msg.bathymetryUrl);
-          await tileLoader.init(msg.spawn.lat, msg.spawn.lon);
+          await tileLoader.init(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
         } else {
           tileLoader = null;
         }
@@ -103,7 +106,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
             initArgs.vessel = msg.vessel;
             initArgs.tugBarge = undefined;
           }
-          tileLoader?.ensureAround(msg.spawn.lat, msg.spawn.lon);
+          await tileLoader?.loadAround(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
           build();
         }
         break;
@@ -161,9 +164,9 @@ function loop(): void {
   if (world) {
     if (!paused) stepper.advance(realDt, timeScale, (dt) => world!.step(dt));
     const player = world.vessels.get(PLAYER_ID);
-    if (player && tileLoader) {
+    if (player && tileLoader && ++tilePrefetchTick % 30 === 0) {
       const { lat, lon } = world.geo.toLatLon(player.state.east, player.state.north);
-      tileLoader.ensureAround(lat, lon);
+      tileLoader.ensureAround(lat, lon, TILE_RADIUS_DEG);
     }
     post({ type: 'snapshot', snapshot: world.snapshot(timeScale, paused) });
   }

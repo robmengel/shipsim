@@ -7,7 +7,7 @@ import { SceneManager } from '../render/SceneManager';
 import { DEG } from '../shared/units';
 import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
-import { WEATHER_IDS, WEATHER_PRESETS } from '../sim/environment/Weather';
+import { WEATHER_IDS, WEATHER_PRESETS, type WeatherId } from '../sim/environment/Weather';
 import {
   LOAD_IDS,
   LOAD_PRESETS,
@@ -21,8 +21,11 @@ import type { PortsFile, PortSpawn } from '../sim/world/Ports';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
-import { CONFIG, type VesselChoice } from './config';
+import { bathymetryUrlForLake, CONFIG, type VesselChoice } from './config';
 import { SimBridge, type VesselTarget } from './SimBridge';
+
+const VISUAL_RADIUS_DEG = 0.28;
+const RECENTER_DIST_M = 10_000;
 
 async function loadJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -49,12 +52,19 @@ export class Game {
   private controls!: Controls;
   private hud!: Hud;
   private chart!: ChartOverlay;
+  private ports!: PortsFile;
   private currentChoice!: VesselChoice;
   private currentResolved!: ResolvedVessel;
   private currentSpawn!: PortSpawn;
+  private currentGeo: Geo = new Geo(LAKE_ORIGINS[CONFIG.lake]);
+  private currentWeatherId: WeatherId = CONFIG.defaultWeatherId;
   private currentLoadId: LoadConditionId = CONFIG.defaultLoadId;
   private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
   private depthField: DepthField | null = null;
+  private mainTileLoader: TileLoader | null = null;
+  private windowCenter: { lat: number; lon: number } | null = null;
+  private loadGen = 0;
+  private refreshPending = false;
   private timeScaleIdx = 0;
   private paused = false;
   private lastFrame = performance.now();
@@ -128,15 +138,9 @@ export class Game {
 
     const spawn = ports.spawns.find((s) => s.id === CONFIG.spawnId) ?? ports.spawns[0];
     if (!spawn) throw new Error('No spawn points defined');
+    this.ports = ports;
     this.currentSpawn = spawn;
-
-    const geo = new Geo(LAKE_ORIGINS[spawn.lake]);
-
-    const channel = ports.channels?.find((c) => c.lake === spawn.lake);
-    const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => geo.toLocal(w)) : [];
-    if (channelLocal.length >= 2) {
-      this.scene.setChannelBuoys(channelLocal, channel!.width, 600);
-    }
+    this.currentGeo = new Geo(LAKE_ORIGINS[spawn.lake]);
 
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
@@ -151,7 +155,6 @@ export class Game {
     });
     this.chart = new ChartOverlay(this.hud.root);
     if (window.innerWidth <= 600) this.chart.setVisible(false);
-    if (channelLocal.length >= 2) this.chart.setChannel(channelLocal);
 
     const weathers = WEATHER_IDS.map((id) => WEATHER_PRESETS[id]);
     const loads = LOAD_IDS.map((id) => LOAD_PRESETS[id]);
@@ -162,15 +165,18 @@ export class Game {
       ports.spawns,
       spawn.id,
       weathers,
-      CONFIG.defaultWeatherId,
+      this.currentWeatherId,
       loads,
       this.currentLoadId,
       WATER_LEVEL_LIST,
       CONFIG.defaultWaterLevelId,
       {
         onSelectVessel: (choice) => this.switchVessel(choice),
-        onSelectSpawn: (s) => this.respawn(s),
-        onSelectWeather: (w) => this.bridge.setWeather(w.id),
+        onSelectSpawn: (s) => void this.respawn(s),
+        onSelectWeather: (w) => {
+          this.currentWeatherId = w.id;
+          this.bridge.setWeather(w.id);
+        },
         onSelectLoad: (l) => {
           this.currentLoadId = l.id;
           this.bridge.setLoad(l.id);
@@ -187,28 +193,76 @@ export class Game {
 
     this.bridge.onWaveField = (info) => this.scene.setWaveField(info.waveComponents, info.hsM);
 
-    const bathymetryUrl = new URL(CONFIG.bathymetryUrl, window.location.href).href;
-    const loader = new TileLoader(bathymetryUrl);
+    await this.loadLake(spawn);
+
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private async loadLake(spawn: PortSpawn): Promise<void> {
+    const gen = ++this.loadGen;
+    this.currentSpawn = spawn;
+    this.currentGeo = new Geo(LAKE_ORIGINS[spawn.lake]);
+    this.depthField = null;
+    this.windowCenter = null;
+
+    this.controls.reset();
+    this.cameraRig.resetTarget();
+    this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
+    this.chart.clearTrail();
+
+    const channel = this.ports.channels?.find((c) => c.lake === spawn.lake);
+    const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
+    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, 600);
+    this.chart.setChannel(channelLocal);
+
+    const bathyUrl = new URL(bathymetryUrlForLake(spawn.lake), window.location.href).href;
+    const loader = new TileLoader(bathyUrl);
+    loader.onTilesLoaded = () => this.scheduleWindowRefresh();
+    this.mainTileLoader = loader;
+
     const [waveInfo, depthField] = await Promise.all([
       this.bridge.init(
         spawn.lake,
-        resolved.target,
+        this.currentResolved.target,
         { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
-        bathymetryUrl,
-        CONFIG.defaultWeatherId,
+        bathyUrl,
+        this.currentWeatherId,
         this.currentLoadId,
         this.currentWaterLevelM,
       ),
-      loader.init(spawn.lat, spawn.lon),
+      loader.init(spawn.lat, spawn.lon, VISUAL_RADIUS_DEG),
     ]);
+
+    if (gen !== this.loadGen) return;
 
     this.depthField = depthField;
     this.depthField.waterLevel = this.currentWaterLevelM;
-    this.scene.setBathymetry(depthField, geo, this.currentWaterLevelM);
     this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM);
-    this.chart.setBathymetry(depthField, geo, this.currentWaterLevelM);
+    this.applyBathymetryWindow(spawn.lat, spawn.lon);
+  }
 
-    requestAnimationFrame((t) => this.frame(t));
+  private applyBathymetryWindow(lat: number, lon: number): void {
+    if (!this.depthField) return;
+    this.windowCenter = { lat, lon };
+    const bounds = this.depthField.getWindowBounds(lat, lon, VISUAL_RADIUS_DEG);
+    this.scene.setBathymetry(this.depthField, this.currentGeo, this.currentWaterLevelM, bounds);
+    this.chart.setBathymetry(this.depthField, this.currentGeo, this.currentWaterLevelM, bounds);
+  }
+
+  private scheduleWindowRefresh(): void {
+    if (this.refreshPending || !this.depthField || !this.windowCenter) return;
+    this.refreshPending = true;
+    queueMicrotask(() => {
+      this.refreshPending = false;
+      if (!this.depthField || !this.windowCenter) return;
+      this.applyBathymetryWindow(this.windowCenter.lat, this.windowCenter.lon);
+    });
+  }
+
+  private approxDistM(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+    const [ae, an] = this.currentGeo.toLocal(a);
+    const [be, bn] = this.currentGeo.toLocal(b);
+    return Math.hypot(ae - be, an - bn);
   }
 
   private switchVessel(choice: VesselChoice): void {
@@ -231,7 +285,11 @@ export class Game {
     );
   }
 
-  private respawn(spawn: PortSpawn): void {
+  private async respawn(spawn: PortSpawn): Promise<void> {
+    if (spawn.lake !== this.currentSpawn.lake) {
+      await this.loadLake(spawn);
+      return;
+    }
     this.currentSpawn = spawn;
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -243,6 +301,16 @@ export class Game {
       this.currentLoadId,
       this.currentWaterLevelM,
     );
+    if (this.depthField?.isWindowed()) {
+      const distM = this.windowCenter ? this.approxDistM(this.windowCenter, spawn) : Infinity;
+      if (distM > 8_000) {
+        const gen = this.loadGen;
+        await this.mainTileLoader?.loadAround(spawn.lat, spawn.lon, VISUAL_RADIUS_DEG);
+        if (gen === this.loadGen) {
+          this.applyBathymetryWindow(spawn.lat, spawn.lon);
+        }
+      }
+    }
   }
 
   private onAction(a: UiAction): void {
@@ -315,6 +383,13 @@ export class Game {
     this.scene.ocean.update(simTime, this.renderer.camera);
 
     const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    if (playerSnap && this.depthField?.isWindowed() && this.windowCenter) {
+      const posLatLon = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
+      if (this.approxDistM(this.windowCenter, posLatLon) > RECENTER_DIST_M) {
+        this.mainTileLoader?.ensureAround(posLatLon.lat, posLatLon.lon, VISUAL_RADIUS_DEG);
+        this.applyBathymetryWindow(posLatLon.lat, posLatLon.lon);
+      }
+    }
     this.hud.update(world, playerSnap, this.cameraRig.mode);
     this.chart.update(playerSnap, world ?? undefined);
     this.renderer.render(this.scene.scene);

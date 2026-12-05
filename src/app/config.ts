@@ -1,6 +1,7 @@
 // Global tunables.
 
 import type { CouplingType } from '../shared/types';
+import type { LakeId } from '../sim/world/Geo';
 
 export interface VesselChoice {
   id: string;
@@ -17,6 +18,17 @@ export interface VesselChoice {
 const RAW_BASE = import.meta.env?.BASE_URL ?? '/';
 const BASE_URL = RAW_BASE.endsWith('/') ? RAW_BASE : `${RAW_BASE}/`;
 export const assetUrl = (path: string): string => `${BASE_URL}${path.replace(/^\/+/, '')}`;
+
+export const LAKE_LABELS: Record<LakeId, string> = {
+  stclair: 'Lake St. Clair',
+  erie: 'Lake Erie',
+  huron: 'Lake Huron',
+  michigan: 'Lake Michigan',
+  superior: 'Lake Superior',
+  ontario: 'Lake Ontario',
+};
+
+export const bathymetryUrlForLake = (lake: LakeId): string => assetUrl(`data/bathymetry/${lake}`);
 
 export const CONFIG = {
   lake: 'stclair' as const,

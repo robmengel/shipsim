@@ -1,15 +1,19 @@
-"""Build public/data/ports/ports.json using Lake St. Clair bathymetry tiles."""
+"""Build public/data/ports/ports.json using generated Great Lakes bathymetry tiles."""
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-TILE_DIR = ROOT / "public" / "data" / "bathymetry" / "stclair"
+BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
+TILE_DIR = BATHY_ROOT / "stclair"
 OUT_PATH = ROOT / "public" / "data" / "ports" / "ports.json"
+
+LAKE_ORDER = ("stclair", "erie", "huron", "michigan", "superior", "ontario")
 
 
 def load_stclair_elevation() -> tuple[dict, np.ndarray]:
@@ -81,68 +85,276 @@ def trace_channel(manifest: dict, elev: np.ndarray) -> list[dict[str, float]]:
     return waypoints
 
 
+def load_patch(
+    tile_dir: Path,
+    manifest: dict,
+    lat: float,
+    lon: float,
+    radius_deg: float,
+) -> tuple[int, int, np.ndarray]:
+    ul_lat, ul_lon = manifest["ulLat"], manifest["ulLon"]
+    dlat, dlon = manifest["dLat"], manifest["dLon"]
+    rows, cols = manifest["rows"], manifest["cols"]
+    ts = manifest["tileSize"]
+    tile_cols = manifest["tileCols"]
+    tile_mask = manifest.get("tileMask")
+    omitted_elev = float(manifest.get("omittedElevation", 15.0))
+    lon_radius = radius_deg / max(math.cos(math.radians(lat)), 0.3)
+
+    r0 = max(0, int(math.floor((ul_lat - (lat + radius_deg)) / dlat)))
+    r1 = min(rows, int(math.ceil((ul_lat - (lat - radius_deg)) / dlat)) + 1)
+    c0 = max(0, int(math.floor((lon - lon_radius - ul_lon) / dlon)))
+    c1 = min(cols, int(math.ceil((lon + lon_radius - ul_lon) / dlon)) + 1)
+
+    patch = np.full((r1 - r0, c1 - c0), np.nan, dtype=np.float32)
+    tr0, tr1 = r0 // ts, (r1 - 1) // ts
+    tc0, tc1 = c0 // ts, (c1 - 1) // ts
+
+    for tr in range(tr0, tr1 + 1):
+        trs = tr * ts
+        tre = min(rows, trs + ts)
+        sr0, sr1 = max(r0, trs), min(r1, tre)
+        for tc in range(tc0, tc1 + 1):
+            tcs = tc * ts
+            tce = min(cols, tcs + ts)
+            sc0, sc1 = max(c0, tcs), min(c1, tce)
+            pr0, pr1 = sr0 - r0, sr1 - r0
+            pc0, pc1 = sc0 - c0, sc1 - c0
+            if tile_mask and tile_mask[tr * tile_cols + tc] == "0":
+                patch[pr0:pr1, pc0:pc1] = omitted_elev
+                continue
+            raw = np.fromfile(tile_dir / f"t_{tr}_{tc}.bin", dtype="<i2").reshape((tre - trs, tce - tcs))
+            sub = raw[sr0 - trs : sr1 - trs, sc0 - tcs : sc1 - tcs]
+            valid = sub != manifest["nodata"]
+            block = np.where(valid, sub.astype(np.float32) * manifest["elevationScale"], np.nan)
+            patch[pr0:pr1, pc0:pc1] = block
+
+    return r0, c0, patch
+
+
+def patch_depth(
+    manifest: dict,
+    r0: int,
+    c0: int,
+    patch: np.ndarray,
+    lat: float,
+    lon: float,
+) -> float | None:
+    fr = (manifest["ulLat"] - lat) / manifest["dLat"]
+    fc = (lon - manifest["ulLon"]) / manifest["dLon"]
+    ri0 = int(math.floor(fr))
+    ci0 = int(math.floor(fc))
+    ri1 = min(ri0 + 1, manifest["rows"] - 1)
+    ci1 = min(ci0 + 1, manifest["cols"] - 1)
+    if ri0 < r0 or ri1 >= r0 + patch.shape[0] or ci0 < c0 or ci1 >= c0 + patch.shape[1]:
+        return None
+    wr = fr - ri0
+    wc = fc - ci0
+    z00 = float(patch[ri0 - r0, ci0 - c0])
+    z01 = float(patch[ri0 - r0, ci1 - c0])
+    z10 = float(patch[ri1 - r0, ci0 - c0])
+    z11 = float(patch[ri1 - r0, ci1 - c0])
+    if any(math.isnan(z) for z in (z00, z01, z10, z11)):
+        return None
+    top = z00 + (z01 - z00) * wc
+    bot = z10 + (z11 - z10) * wc
+    return -(top + (bot - top) * wr)
+
+
+def find_navigable_spawn(
+    tile_dir: Path,
+    manifest: dict,
+    lat: float,
+    lon: float,
+    heading_deg: float,
+    search_radius_deg: float = 0.06,
+    min_depth_m: float = 9.5,
+    clear_ahead_m: float = 1500.0,
+) -> tuple[float, float, float]:
+    patch_radius = search_radius_deg + clear_ahead_m / 111_000.0 + 0.025
+    r0, c0, patch = load_patch(tile_dir, manifest, lat, lon, patch_radius)
+
+    ul_lat, ul_lon = manifest["ulLat"], manifest["ulLon"]
+    dlat, dlon = manifest["dLat"], manifest["dLon"]
+    m_per_deg_lat = 111_320.0
+    m_per_deg_lon = 111_320.0 * max(math.cos(math.radians(lat)), 0.3)
+
+    lon_search = search_radius_deg / max(math.cos(math.radians(lat)), 0.3)
+    sr0 = max(r0, int(math.floor((ul_lat - (lat + search_radius_deg)) / dlat)))
+    sr1 = min(r0 + patch.shape[0], int(math.ceil((ul_lat - (lat - search_radius_deg)) / dlat)) + 1)
+    sc0 = max(c0, int(math.floor((lon - lon_search - ul_lon) / dlon)))
+    sc1 = min(c0 + patch.shape[1], int(math.ceil((lon + lon_search - ul_lon) / dlon)) + 1)
+
+    sub_patch = patch[sr0 - r0 : sr1 - r0, sc0 - c0 : sc1 - c0]
+    deep_rows, deep_cols = np.nonzero((-sub_patch) >= min_depth_m)
+    if deep_rows.size == 0:
+        raise RuntimeError(f"No cells >= {min_depth_m} m within {search_radius_deg} deg of ({lat}, {lon})")
+
+    cand_lats = ul_lat - (sr0 + deep_rows) * dlat
+    cand_lons = ul_lon + (sc0 + deep_cols) * dlon
+    dist2 = ((cand_lats - lat) * m_per_deg_lat) ** 2 + ((cand_lons - lon) * m_per_deg_lon) ** 2
+    order = np.argsort(dist2)
+
+    hdg_rad = math.radians(heading_deg)
+    fwd_e, fwd_n = math.sin(hdg_rad), math.cos(hdg_rad)
+    lat_e, lat_n = fwd_n, -fwd_e
+    fwd_dists = np.linspace(150.0, clear_ahead_m, 10)
+
+    for idx in order:
+        c_lat = round(float(cand_lats[idx]), 5)
+        c_lon = round(float(cand_lons[idx]), 5)
+        spawn_depth = patch_depth(manifest, r0, c0, patch, c_lat, c_lon)
+        if spawn_depth is None or spawn_depth < min_depth_m:
+            continue
+        ok = True
+        for d in fwd_dists:
+            for off in (-120.0, 0.0, 120.0):
+                de = float(d) * fwd_e + off * lat_e
+                dn = float(d) * fwd_n + off * lat_n
+                dp = patch_depth(manifest, r0, c0, patch, c_lat + dn / m_per_deg_lat, c_lon + de / m_per_deg_lon)
+                if dp is None or dp < min_depth_m - 1.0:
+                    ok = False
+                    break
+            if not ok:
+                break
+        if ok:
+            return c_lat, c_lon, spawn_depth
+
+    raise RuntimeError(
+        f"No navigable spawn (>= {min_depth_m} m, {clear_ahead_m} m clear ahead) near ({lat}, {lon}) hdg={heading_deg}"
+    )
+
+
+PORT_SPECS: dict[str, list[dict]] = {
+    "erie": [
+        {"id": "erie-detroit-river", "label": "Detroit River Light (Downbound)", "lat": 41.95, "lon": -83.11, "headingDeg": 150, "minDepthM": 8.2},
+        {"id": "erie-toledo", "label": "Toledo / Maumee Bay Approach", "lat": 41.83, "lon": -83.11, "headingDeg": 60, "minDepthM": 8.2},
+        {"id": "erie-cleveland", "label": "Cleveland Harbor Approach", "lat": 41.54, "lon": -81.72, "headingDeg": 330, "minDepthM": 9.5},
+        {"id": "erie-buffalo", "label": "Buffalo / Eastern Lake Erie", "lat": 42.85, "lon": -78.92, "headingDeg": 245, "minDepthM": 9.5},
+    ],
+    "huron": [
+        {"id": "huron-port-huron", "label": "Port Huron / Blue Water Approach", "lat": 43.05, "lon": -82.41, "headingDeg": 350, "minDepthM": 9.5},
+        {"id": "huron-detour", "label": "DeTour Passage / Soo Approach", "lat": 45.95, "lon": -83.88, "headingDeg": 170, "minDepthM": 9.5},
+        {"id": "huron-straits-east", "label": "Straits of Mackinac — East", "lat": 45.82, "lon": -84.60, "headingDeg": 275, "minDepthM": 9.5},
+    ],
+    "michigan": [
+        {"id": "michigan-chicago", "label": "Chicago / Calumet Approach", "lat": 41.76, "lon": -87.48, "headingDeg": 35, "minDepthM": 9.5},
+        {"id": "michigan-gary", "label": "Gary / Indiana Harbor Approach", "lat": 41.70, "lon": -87.34, "headingDeg": 345, "minDepthM": 9.5},
+        {"id": "michigan-milwaukee", "label": "Milwaukee Harbor Approach", "lat": 43.02, "lon": -87.84, "headingDeg": 85, "minDepthM": 9.5},
+        {"id": "michigan-straits-west", "label": "Straits of Mackinac — West", "lat": 45.80, "lon": -84.85, "headingDeg": 80, "minDepthM": 9.5},
+    ],
+    "superior": [
+        {"id": "superior-duluth", "label": "Duluth-Superior Harbor Approach", "lat": 46.79, "lon": -92.04, "headingDeg": 65, "minDepthM": 9.5},
+        {"id": "superior-two-harbors", "label": "Two Harbors Ore Docks Approach", "lat": 47.00, "lon": -91.64, "headingDeg": 135, "minDepthM": 9.5},
+        {"id": "superior-thunder-bay", "label": "Thunder Bay / Sleeping Giant", "lat": 48.35, "lon": -89.10, "headingDeg": 140, "minDepthM": 9.5},
+        {"id": "superior-marquette", "label": "Marquette / Presque Isle Approach", "lat": 46.58, "lon": -87.34, "headingDeg": 55, "minDepthM": 9.5},
+        {"id": "superior-whitefish-bay", "label": "Whitefish Bay / Soo Approach", "lat": 46.72, "lon": -84.88, "headingDeg": 340, "minDepthM": 9.5},
+    ],
+    "ontario": [
+        {"id": "ontario-toronto", "label": "Toronto Harbor Approach", "lat": 43.60, "lon": -79.32, "headingDeg": 130, "minDepthM": 9.5},
+        {"id": "ontario-welland", "label": "Port Weller / Welland Canal", "lat": 43.27, "lon": -79.22, "headingDeg": 25, "minDepthM": 9.5},
+        {"id": "ontario-kingston", "label": "Kingston / St. Lawrence Approach", "lat": 44.16, "lon": -76.54, "headingDeg": 235, "minDepthM": 9.5},
+    ],
+}
+
+
 def main() -> None:
-    manifest, elev = load_stclair_elevation()
+    spawns: list[dict] = []
+    channels: list[dict] = []
 
-    w_lat, w_lon, w_depth = snap_deepest(manifest, elev, 42.360, -82.9158, 0.004)
-    m_lat, m_lon, m_depth = snap_deepest(manifest, elev, 42.440, -82.7892, 0.004)
-    c_lat, c_lon, c_depth = snap_deepest(manifest, elev, 42.525, -82.6745, 0.004)
-    a_lat, a_lon = 42.615, -82.750
-    a_depth = sample_depth(manifest, elev, a_lat, a_lon)
+    for lake in LAKE_ORDER:
+        tile_dir = BATHY_ROOT / lake
+        manifest_path = tile_dir / "manifest.json"
+        if not manifest_path.exists():
+            continue
 
-    channels = [
-        {
-            "id": "stclair-main-channel",
-            "lake": "stclair",
-            "width": 240,
-            "waypoints": trace_channel(manifest, elev),
-        }
-    ]
+        if lake == "stclair":
+            manifest, elev = load_stclair_elevation()
+            w_lat, w_lon, w_depth = snap_deepest(manifest, elev, 42.360, -82.9158, 0.004)
+            m_lat, m_lon, m_depth = snap_deepest(manifest, elev, 42.440, -82.7892, 0.004)
+            c_lat, c_lon, c_depth = snap_deepest(manifest, elev, 42.525, -82.6745, 0.004)
+            a_lat, a_lon = 42.615, -82.750
+            a_depth = sample_depth(manifest, elev, a_lat, a_lon)
 
-    spawns = [
-        {
-            "id": "stclair-windmill-pt",
-            "name": "Windmill Pt / Peche Island (Upbound, 26 ft)",
-            "lake": "stclair",
-            "lat": w_lat,
-            "lon": w_lon,
-            "headingDeg": 42,
-            "notes": f"Channel depth ~{w_depth:.1f} m ({w_depth / 0.3048:.0f} ft).",
-        },
-        {
-            "id": "stclair-midlake",
-            "name": "Mid-Lake Shipping Channel (Upbound, 26 ft)",
-            "lake": "stclair",
-            "lat": m_lat,
-            "lon": m_lon,
-            "headingDeg": 41,
-            "notes": f"Channel depth ~{m_depth:.1f} m ({m_depth / 0.3048:.0f} ft).",
-        },
-        {
-            "id": "stclair-cutoff",
-            "name": "St. Clair Cutoff / Flats (Downbound, 27 ft)",
-            "lake": "stclair",
-            "lat": c_lat,
-            "lon": c_lon,
-            "headingDeg": 221,
-            "notes": f"Channel depth ~{c_depth:.1f} m ({c_depth / 0.3048:.0f} ft).",
-        },
-        {
-            "id": "stclair-anchor-bay",
-            "name": "Anchor Bay Shoals (Shallow Test, 8 ft)",
-            "lake": "stclair",
-            "lat": a_lat,
-            "lon": a_lon,
-            "headingDeg": 165,
-            "notes": f"Shallow bay ~{a_depth:.1f} m ({a_depth / 0.3048:.0f} ft); good for squat and grounding.",
-        },
-    ]
+            channels.append(
+                {
+                    "id": "stclair-main-channel",
+                    "lake": "stclair",
+                    "width": 240,
+                    "waypoints": trace_channel(manifest, elev),
+                }
+            )
+            spawns.extend(
+                [
+                    {
+                        "id": "stclair-windmill-pt",
+                        "name": "Windmill Pt / Peche Island (Upbound, 26 ft)",
+                        "lake": "stclair",
+                        "lat": w_lat,
+                        "lon": w_lon,
+                        "headingDeg": 42,
+                        "notes": f"Channel depth ~{w_depth:.1f} m ({w_depth / 0.3048:.0f} ft).",
+                    },
+                    {
+                        "id": "stclair-midlake",
+                        "name": "Mid-Lake Shipping Channel (Upbound, 26 ft)",
+                        "lake": "stclair",
+                        "lat": m_lat,
+                        "lon": m_lon,
+                        "headingDeg": 41,
+                        "notes": f"Channel depth ~{m_depth:.1f} m ({m_depth / 0.3048:.0f} ft).",
+                    },
+                    {
+                        "id": "stclair-cutoff",
+                        "name": "St. Clair Cutoff / Flats (Downbound, 27 ft)",
+                        "lake": "stclair",
+                        "lat": c_lat,
+                        "lon": c_lon,
+                        "headingDeg": 221,
+                        "notes": f"Channel depth ~{c_depth:.1f} m ({c_depth / 0.3048:.0f} ft).",
+                    },
+                    {
+                        "id": "stclair-anchor-bay",
+                        "name": "Anchor Bay Shoals (Shallow Test, 8 ft)",
+                        "lake": "stclair",
+                        "lat": a_lat,
+                        "lon": a_lon,
+                        "headingDeg": 165,
+                        "notes": f"Shallow bay ~{a_depth:.1f} m ({a_depth / 0.3048:.0f} ft); good for squat and grounding.",
+                    },
+                ]
+            )
+            continue
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for spec in PORT_SPECS.get(lake, []):
+            p_lat, p_lon, p_depth = find_navigable_spawn(
+                tile_dir,
+                manifest,
+                spec["lat"],
+                spec["lon"],
+                spec["headingDeg"],
+                min_depth_m=spec["minDepthM"],
+            )
+            depth_ft = int(round(p_depth / 0.3048))
+            spawns.append(
+                {
+                    "id": spec["id"],
+                    "name": f"{spec['label']} ({depth_ft} ft)",
+                    "lake": lake,
+                    "lat": p_lat,
+                    "lon": p_lon,
+                    "headingDeg": spec["headingDeg"],
+                    "notes": f"Approach depth ~{p_depth:.1f} m ({depth_ft} ft).",
+                }
+            )
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps({"spawns": spawns, "channels": channels}, indent=2) + "\n", encoding="utf-8")
     for s in spawns:
         print(f"[ports] {s['id']}: ({s['lat']}, {s['lon']}) hdg={s['headingDeg']}° — {s['notes']}")
-    print(f"[ports] channel waypoints: {len(channels[0]['waypoints'])} -> {OUT_PATH}")
+    if channels:
+        print(f"[ports] channel waypoints: {len(channels[0]['waypoints'])} -> {OUT_PATH}")
 
 
 if __name__ == "__main__":

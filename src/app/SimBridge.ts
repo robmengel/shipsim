@@ -47,6 +47,7 @@ export class SimBridge {
     loadId?: LoadConditionId,
     waterLevelM?: number,
   ): Promise<WaveFieldInfo> {
+    this.prev = this.curr = null;
     return new Promise((resolve) => {
       this.readyResolve = resolve;
       this.send({
