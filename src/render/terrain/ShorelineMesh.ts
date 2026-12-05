@@ -50,7 +50,8 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group 
   const apronPos: number[] = [];
   const apronIdx: number[] = [];
   const b = data.bounds;
-  const maxLon = Math.min(b.east, -82.941);
+  // Stop just west of the OSM multipolygon's artificial closing line across the river mouth (-82.942..-82.940)
+  const maxLon = Math.min(b.east, -82.944);
   const yBot = -1.4;
   const yTop = 1.65;
   const apronW = 75;
