@@ -11,6 +11,7 @@ export interface MenuCallbacks {
   onSelectWeather: (weather: WeatherPreset) => void;
   onSelectLoad: (load: LoadPreset) => void;
   onSelectWaterLevel: (waterLevel: WaterLevelPreset) => void;
+  onReset: () => void;
 }
 
 function makeSelect<T extends { id: string }>(
@@ -138,5 +139,16 @@ export class Menu {
       initialWaterLevelId,
       cb.onSelectWaterLevel,
     );
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'btn btn-mini reset-voyage-btn';
+    resetBtn.textContent = '↺ Reset Voyage (R)';
+    resetBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    resetBtn.addEventListener('click', () => {
+      resetBtn.blur();
+      cb.onReset();
+    });
+    slot.appendChild(resetBtn);
   }
 }

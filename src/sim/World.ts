@@ -1,9 +1,17 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
 import type { SpawnSpec } from '../shared/messages';
-import type { ControlInput, CouplingType, LoadConditionId, LockId, WorldSnapshot } from '../shared/types';
+import type {
+  ControlInput,
+  CouplingType,
+  LoadConditionId,
+  LockId,
+  SavedWorldState,
+  WorldSnapshot,
+} from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
+import { clamp } from './core/math';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { LockSystem, type LockVesselPose } from './locks/LockSystem';
@@ -213,6 +221,61 @@ export class World {
     this.vessels.set(unit.tug.id, unit.tug);
     this.vessels.set(unit.bargeId, unit.barge);
     return unit;
+  }
+
+  /** Restores saved vessel poses, controls, damage/flooding, couplings, and lock states. */
+  restoreState(saved: SavedWorldState): void {
+    this.time = Math.max(0, saved.simTime);
+
+    for (const sv of saved.vessels) {
+      const v = this.vessels.get(sv.id);
+      if (!v) continue;
+      v.state = {
+        east: sv.east,
+        north: sv.north,
+        psi: sv.psi,
+        u: sv.u,
+        v: sv.v,
+        r: sv.r,
+      };
+      v.act = {
+        rpm: v.act.rpm.map((fallback, i) => sv.rpm[i] ?? fallback),
+        rudder: v.act.rudder.map((fallback, i) => sv.rudder[i] ?? fallback),
+        thruster: clamp(sv.thruster, -1, 1),
+      };
+      v.input = {
+        throttle: clamp(sv.input.throttle, -1, 1),
+        rudder: sv.input.rudder,
+        thruster: clamp(sv.input.thruster, -1, 1),
+      };
+      const hi = clamp(sv.damage.hullIntegrity, 0, 100);
+      const broken = Boolean(sv.damage.isBroken);
+      const breachArea = broken ? 2.5 : hi < 85 ? 0.015 * ((85 - hi) / 85) ** 1.5 : 0;
+      v.damage = {
+        hullIntegrity: hi,
+        breachArea,
+        floodFraction: clamp(sv.damage.floodFraction, 0, 1),
+        girderStress: Math.max(0, sv.damage.girderStress),
+        girderHogging: Boolean(sv.damage.girderHogging),
+        structuralFatigue: clamp(sv.damage.structuralFatigue, 0, 100),
+        isGrounded: Boolean(sv.damage.isGrounded),
+        isBroken: broken,
+        isSunk: Boolean(sv.damage.isSunk),
+      };
+    }
+
+    if (saved.coupling) {
+      for (const unit of this.units.values()) {
+        unit.coupling.status = saved.coupling.status;
+        unit.coupling.fatigue = clamp(saved.coupling.fatigue, 0, 100);
+      }
+    }
+
+    if (saved.locks && this.lockSystem) {
+      this.lockSystem.restoreState(saved.locks, this.lockPoses());
+    }
+
+    this.refreshZeroStep();
   }
 
   setControls(id: string, input: ControlInput): void {

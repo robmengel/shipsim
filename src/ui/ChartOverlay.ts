@@ -162,6 +162,18 @@ export class ChartOverlay {
     this.trail.length = 0;
   }
 
+  getTrailSnapshot(maxPoints = 120): [number, number][] {
+    const start = Math.max(0, this.trail.length - maxPoints);
+    return this.trail.slice(start).map(([e, n]) => [Math.round(e * 10) / 10, Math.round(n * 10) / 10]);
+  }
+
+  setTrail(points: readonly [number, number][]): void {
+    this.trail.length = 0;
+    for (const [e, n] of points.slice(-250)) {
+      this.trail.push([e, n]);
+    }
+  }
+
   setVisible(v: boolean): void {
     this.visible = v;
     this.root.style.display = this.visible ? '' : 'none';

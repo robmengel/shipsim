@@ -9,6 +9,7 @@ import type {
   LockId,
   LockPhase,
   LockSignal,
+  SavedLockComplexState,
 } from '../../shared/types';
 import { G } from '../../shared/units';
 import { clamp, wrapPi } from '../core/math';
@@ -664,6 +665,68 @@ export class LockSystem {
     }
     // ready_exit
     return down ? ['red', 'green'] : ['green', 'red'];
+  }
+
+  /** Restore saved lock chamber elevations, gates, phase progress, and mooring lines. */
+  restoreState(saved: SavedLockComplexState, vessels: readonly LockVesselPose[]): void {
+    this.activeLockId = saved.activeLockId;
+    const primary = vessels[0];
+    for (const sc of saved.chambers) {
+      const ch = this.chambers[sc.id];
+      if (!ch) continue;
+      ch.phase = sc.phase;
+      ch.direction = sc.direction;
+      ch.waterElevationM = clamp(sc.waterElevationM, SOO_LOWER_POOL_M, SOO_UPPER_POOL_M);
+      ch.westGateOpen = clamp(sc.westGateOpen, 0, 1);
+      ch.eastGateOpen = clamp(sc.eastGateOpen, 0, 1);
+
+      const prog = clamp(sc.progress, 0, 1);
+      let dur = 0;
+      let startWaterM = ch.waterElevationM;
+      let targetWaterM = ch.waterElevationM;
+      if (sc.phase === 'transferring') {
+        dur = SOO_TRANSFER_DURATION_S;
+        startWaterM = sc.direction === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
+        targetWaterM = sc.direction === 'downbound' ? SOO_LOWER_POOL_M : SOO_UPPER_POOL_M;
+      } else if (sc.phase === 'equalizing_entry') {
+        dur = SOO_EMPTY_EQUALIZE_S;
+        targetWaterM = sc.direction === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
+        const sVal = sm(prog);
+        startWaterM =
+          sVal < 0.98
+            ? clamp((ch.waterElevationM - targetWaterM * sVal) / (1 - sVal), SOO_LOWER_POOL_M, SOO_UPPER_POOL_M)
+            : ch.waterElevationM;
+      } else if (sc.phase === 'opening_entry' || sc.phase === 'closing_entry' || sc.phase === 'opening_exit') {
+        dur = SOO_GATE_DURATION_S;
+      }
+
+      ch.phaseDurationS = dur;
+      ch.phaseElapsedS = prog * dur;
+      ch.startWaterM = startWaterM;
+      ch.targetWaterM = targetWaterM;
+      ch.transferElapsedS = sc.phase === 'transferring' ? ch.phaseElapsedS : 0;
+
+      if (sc.moored && primary) {
+        ch.moored = true;
+        ch.moorVesselId = primary.id;
+        [ch.moorAnchorS, ch.moorAnchorT] = worldToLock(primary.east, primary.north);
+        ch.moorAnchorPsi = primary.psi;
+      } else {
+        ch.moored = false;
+        ch.moorVesselId = null;
+      }
+    }
+
+    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWalls(this.chambers)];
+    const pose = this.combinedUnitPose(vessels);
+    if (pose) {
+      const activeCh = this.chambers[this.activeLockId];
+      this.lastClearance = this.computeClearance(activeCh, pose, vessels);
+      this.updateMooringLineEndpoints(activeCh, pose, vessels);
+    } else {
+      this.lastClearance = null;
+      this.cachedMooringLines = [];
+    }
   }
 
   snapshot(vessels: readonly LockVesselPose[]): LockComplexSnapshot {

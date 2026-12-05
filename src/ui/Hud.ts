@@ -52,6 +52,7 @@ const CSS = `
 .hud .btn.warn-btn{border-color:rgba(255,210,87,.55);color:#ffd257}
 .hud .btn-mini{padding:2px 6px;font-size:10px}
 .hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
+.hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
 .hud .menu-toggle{display:none}
 .hud .paused,.hud .warn{color:#ffd257;font-weight:600}
 .hud .bad{color:#ff6b63;font-weight:600}
@@ -238,7 +239,8 @@ export class Hud {
     makeButton('MAP', 'btn', actions, () => cb.onAction?.('chart'));
     this.couplingBtn = makeButton('PIN', 'btn warn-btn', actions, () => cb.onAction?.('toggleCoupling'));
     this.couplingBtn.style.display = 'none';
-    makeButton('↺', 'btn', actions, () => cb.onAction?.('reset'));
+    const resetTopBtn = makeButton('↺', 'btn', actions, () => cb.onAction?.('reset'));
+    resetTopBtn.title = 'Reset voyage & clear saved state (R)';
     makeButton('?', 'btn', actions, () => cb.onAction?.('help'));
 
     const isCompact = () => window.innerWidth <= 768 || window.innerHeight <= 540;

@@ -8,7 +8,7 @@ import { FixedStep } from './core/FixedStep';
 import type { WeatherId } from './environment/Weather';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { World } from './World';
-import type { LakeId } from './world/Geo';
+import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
 
 const SIM_HZ = 60;
 const POST_INTERVAL_MS = 1000 / 60;
@@ -80,13 +80,20 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           waterLevelM: msg.waterLevelM ?? 0,
           seed: msg.seed ?? 20261204,
         };
+        const v0 = msg.restoreState?.vessels[0];
+        const initCenter = v0
+          ? new Geo(LAKE_ORIGINS[msg.lake]).toLatLon(v0.east, v0.north)
+          : { lat: msg.spawn.lat, lon: msg.spawn.lon };
         if (msg.bathymetryUrl) {
           tileLoader = new TileLoader(msg.bathymetryUrl);
-          await tileLoader.init(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
+          await tileLoader.init(initCenter.lat, initCenter.lon, TILE_RADIUS_DEG);
         } else {
           tileLoader = null;
         }
         build();
+        if (msg.restoreState) {
+          world!.restoreState(msg.restoreState);
+        }
         post({
           type: 'ready',
           waveComponents: world!.env.waveComponents,
@@ -152,7 +159,10 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         paused = msg.paused;
         break;
       case 'reset':
-        build();
+        if (initArgs) {
+          await tileLoader?.loadAround(initArgs.spawn.lat, initArgs.spawn.lon, TILE_RADIUS_DEG);
+          build();
+        }
         break;
     }
   } catch (err) {

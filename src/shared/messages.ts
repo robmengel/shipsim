@@ -4,7 +4,14 @@ import type { WeatherId } from '../sim/environment/Weather';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import type { LakeId } from '../sim/world/Geo';
-import type { ControlInput, CouplingType, LoadConditionId, LockId, WorldSnapshot } from './types';
+import type {
+  ControlInput,
+  CouplingType,
+  LoadConditionId,
+  LockId,
+  SavedWorldState,
+  WorldSnapshot,
+} from './types';
 
 export interface SpawnSpec {
   lat: number;
@@ -32,6 +39,7 @@ export type MainToWorker =
       loadId?: LoadConditionId;
       waterLevelM?: number;
       seed?: number;
+      restoreState?: SavedWorldState;
     }
   | {
       type: 'respawn';

@@ -2,7 +2,14 @@
 // interpolates vessel pose & simTime between the last two snapshots.
 
 import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
-import type { ControlInput, LoadConditionId, LockId, VesselSnapshot, WorldSnapshot } from '../shared/types';
+import type {
+  ControlInput,
+  LoadConditionId,
+  LockId,
+  SavedWorldState,
+  VesselSnapshot,
+  WorldSnapshot,
+} from '../shared/types';
 import { clamp, lerp, lerpAngle } from '../sim/core/math';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { WeatherId } from '../sim/environment/Weather';
@@ -46,6 +53,7 @@ export class SimBridge {
     weather?: WeatherId,
     loadId?: LoadConditionId,
     waterLevelM?: number,
+    restoreState?: SavedWorldState,
   ): Promise<WaveFieldInfo> {
     this.prev = this.curr = null;
     return new Promise((resolve) => {
@@ -59,6 +67,7 @@ export class SimBridge {
         weather,
         loadId,
         waterLevelM,
+        ...(restoreState ? { restoreState } : {}),
       });
     });
   }

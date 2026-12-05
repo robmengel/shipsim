@@ -14,6 +14,7 @@ import {
   WATER_LEVEL_BY_ID,
   WATER_LEVEL_LIST,
   type LoadConditionId,
+  type WaterLevelId,
 } from '../sim/vessel/Loading';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS } from '../sim/world/Geo';
@@ -23,10 +24,18 @@ import { Hud } from '../ui/Hud';
 import { LockHud } from '../ui/LockHud';
 import { Menu } from '../ui/Menu';
 import { bathymetryUrlForLake, CONFIG, type VesselChoice } from './config';
+import {
+  clearPersistedSession,
+  extractSavedWorldState,
+  loadPersistedSession,
+  savePersistedSession,
+  type PersistedSession,
+} from './SessionStore';
 import { SimBridge, type VesselTarget } from './SimBridge';
 
 const VISUAL_RADIUS_DEG = 0.28;
 const RECENTER_DIST_M = 10_000;
+const SAVE_INTERVAL_MS = 20_000;
 
 async function loadJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -61,12 +70,14 @@ export class Game {
   private currentGeo: Geo = new Geo(LAKE_ORIGINS[CONFIG.lake]);
   private currentWeatherId: WeatherId = CONFIG.defaultWeatherId;
   private currentLoadId: LoadConditionId = CONFIG.defaultLoadId;
+  private currentWaterLevelId: WaterLevelId = CONFIG.defaultWaterLevelId;
   private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
   private depthField: DepthField | null = null;
   private mainTileLoader: TileLoader | null = null;
   private windowCenter: { lat: number; lon: number } | null = null;
   private loadGen = 0;
   private refreshPending = false;
+  private lastSaveMs = 0;
   private timeScaleIdx = 0;
   private paused = false;
   private lastFrame = performance.now();
@@ -132,17 +143,31 @@ export class Game {
       }
     }
 
-    const defaultChoice = CONFIG.vessels.find((v) => v.id === CONFIG.defaultVesselId) ?? CONFIG.vessels[0];
-    const resolved = defaultChoice ? this.resolvedChoices.get(defaultChoice.id) : undefined;
-    if (!defaultChoice || !resolved) throw new Error('No vessel definitions loaded');
-    this.currentChoice = defaultChoice;
+    const restored = loadPersistedSession(CONFIG.vessels, ports.spawns);
+    const initialChoice =
+      (restored ? CONFIG.vessels.find((v) => v.id === restored.vesselChoiceId) : undefined) ??
+      CONFIG.vessels.find((v) => v.id === CONFIG.defaultVesselId) ??
+      CONFIG.vessels[0];
+    const resolved = initialChoice ? this.resolvedChoices.get(initialChoice.id) : undefined;
+    if (!initialChoice || !resolved) throw new Error('No vessel definitions loaded');
+    this.currentChoice = initialChoice;
     this.currentResolved = resolved;
 
-    const spawn = ports.spawns.find((s) => s.id === CONFIG.spawnId) ?? ports.spawns[0];
+    const spawn =
+      (restored ? ports.spawns.find((s) => s.id === restored.spawnId) : undefined) ??
+      ports.spawns.find((s) => s.id === CONFIG.spawnId) ??
+      ports.spawns[0];
     if (!spawn) throw new Error('No spawn points defined');
     this.ports = ports;
     this.currentSpawn = spawn;
     this.currentGeo = new Geo(LAKE_ORIGINS[spawn.lake]);
+
+    if (restored) {
+      this.currentWeatherId = restored.weatherId;
+      this.currentLoadId = restored.loadId;
+      this.currentWaterLevelId = restored.waterLevelId;
+      this.currentWaterLevelM = WATER_LEVEL_BY_ID[restored.waterLevelId].offsetM;
+    }
 
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
@@ -164,7 +189,7 @@ export class Game {
     new Menu(
       this.hud.spawnSlot,
       CONFIG.vessels,
-      defaultChoice.id,
+      initialChoice.id,
       ports.spawns,
       spawn.id,
       weathers,
@@ -172,36 +197,47 @@ export class Game {
       loads,
       this.currentLoadId,
       WATER_LEVEL_LIST,
-      CONFIG.defaultWaterLevelId,
+      this.currentWaterLevelId,
       {
         onSelectVessel: (choice) => this.switchVessel(choice),
         onSelectSpawn: (s) => void this.respawn(s),
         onSelectWeather: (w) => {
           this.currentWeatherId = w.id;
           this.bridge.setWeather(w.id);
+          this.lastSaveMs = 0;
         },
         onSelectLoad: (l) => {
           this.currentLoadId = l.id;
           this.bridge.setLoad(l.id);
+          this.lastSaveMs = 0;
         },
         onSelectWaterLevel: (wl) => {
+          this.currentWaterLevelId = wl.id;
           this.currentWaterLevelM = wl.offsetM;
           if (this.depthField) this.depthField.waterLevel = wl.offsetM;
           this.bridge.setWaterLevel(wl.offsetM);
           this.scene.setWaterLevel(wl.offsetM);
           this.chart.setWaterLevel(wl.offsetM);
+          this.lastSaveMs = 0;
         },
+        onReset: () => this.resetVoyage(),
       },
     );
 
+    window.addEventListener('pagehide', () => this.saveSessionNow());
+    window.addEventListener('beforeunload', () => this.saveSessionNow());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.saveSessionNow();
+    });
+
     this.bridge.onWaveField = (info) => this.scene.setWaveField(info.waveComponents, info.hsM);
 
-    await this.loadLake(spawn);
+    await this.loadLake(spawn, restored ?? undefined);
 
     requestAnimationFrame((t) => this.frame(t));
   }
 
-  private async loadLake(spawn: PortSpawn): Promise<void> {
+  private async loadLake(spawn: PortSpawn, restore?: PersistedSession): Promise<void> {
     const gen = ++this.loadGen;
     this.currentSpawn = spawn;
     this.currentGeo = new Geo(LAKE_ORIGINS[spawn.lake]);
@@ -209,9 +245,15 @@ export class Game {
     this.windowCenter = null;
 
     this.controls.reset();
+    const savedPlayer = restore?.world.vessels[0];
+    if (savedPlayer) {
+      this.controls.setThrottle(savedPlayer.input.throttle);
+      this.controls.setRudder(savedPlayer.input.rudder);
+    }
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
+    if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
     this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
 
@@ -220,6 +262,9 @@ export class Game {
     this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, spawn.lake === 'soo' ? 450 : 600);
     this.chart.setChannel(channelLocal);
 
+    const tileCenter = savedPlayer
+      ? this.currentGeo.toLatLon(savedPlayer.east, savedPlayer.north)
+      : { lat: spawn.lat, lon: spawn.lon };
     const bathyUrl = new URL(bathymetryUrlForLake(spawn.lake), window.location.href).href;
     const loader = new TileLoader(bathyUrl);
     loader.onTilesLoaded = () => this.scheduleWindowRefresh();
@@ -234,8 +279,9 @@ export class Game {
         this.currentWeatherId,
         this.currentLoadId,
         this.currentWaterLevelM,
+        restore?.world,
       ),
-      loader.init(spawn.lat, spawn.lon, VISUAL_RADIUS_DEG),
+      loader.init(tileCenter.lat, tileCenter.lon, VISUAL_RADIUS_DEG),
     ]);
 
     if (gen !== this.loadGen) return;
@@ -243,7 +289,8 @@ export class Game {
     this.depthField = depthField;
     this.depthField.waterLevel = this.currentWaterLevelM;
     this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM);
-    this.applyBathymetryWindow(spawn.lat, spawn.lon);
+    this.applyBathymetryWindow(tileCenter.lat, tileCenter.lon);
+    this.lastSaveMs = performance.now();
   }
 
   private applyBathymetryWindow(lat: number, lon: number): void {
@@ -273,6 +320,8 @@ export class Game {
   private switchVessel(choice: VesselChoice): void {
     const resolved = this.resolvedChoices.get(choice.id);
     if (!resolved) return;
+    clearPersistedSession();
+    this.lastSaveMs = performance.now();
     this.currentChoice = choice;
     this.currentResolved = resolved;
     this.controls.setMaxRudder(resolved.maxRudder);
@@ -291,6 +340,8 @@ export class Game {
   }
 
   private async respawn(spawn: PortSpawn): Promise<void> {
+    clearPersistedSession();
+    this.lastSaveMs = performance.now();
     if (spawn.lake !== this.currentSpawn.lake) {
       await this.loadLake(spawn);
       return;
@@ -356,10 +407,7 @@ export class Game {
         this.bridge.setPaused(this.paused);
         break;
       case 'reset':
-        this.controls.reset();
-        this.cameraRig.resetTarget();
-        this.chart.clearTrail();
-        this.bridge.reset();
+        this.resetVoyage();
         break;
       case 'help':
         this.hud.toggleHelp();
@@ -411,7 +459,46 @@ export class Game {
     this.hud.update(world, playerSnap, this.cameraRig.mode);
     this.lockHud.update(world?.locks, playerSnap);
     this.chart.update(playerSnap, world ?? undefined);
+    if (world && now - this.lastSaveMs >= SAVE_INTERVAL_MS) {
+      this.saveSessionNow(now);
+    }
     this.renderer.render(this.scene.scene);
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private resetVoyage(): void {
+    clearPersistedSession();
+    this.lastSaveMs = performance.now();
+    this.controls.reset();
+    this.cameraRig.resetTarget();
+    this.chart.clearTrail();
+    this.bridge.reset();
+    if (this.depthField?.isWindowed() && this.windowCenter) {
+      if (this.approxDistM(this.windowCenter, this.currentSpawn) > 8_000) {
+        const gen = this.loadGen;
+        void this.mainTileLoader?.loadAround(this.currentSpawn.lat, this.currentSpawn.lon, VISUAL_RADIUS_DEG).then(() => {
+          if (gen === this.loadGen) this.applyBathymetryWindow(this.currentSpawn.lat, this.currentSpawn.lon);
+        });
+      }
+    }
+  }
+
+  private saveSessionNow(now = performance.now()): void {
+    const world = this.bridge.latest;
+    if (!world || world.vessels.length === 0) return;
+    const saved = savePersistedSession({
+      version: 1,
+      savedAtMs: Date.now(),
+      vesselChoiceId: this.currentChoice.id,
+      spawnId: this.currentSpawn.id,
+      lake: this.currentSpawn.lake,
+      weatherId: this.currentWeatherId,
+      loadId: this.currentLoadId,
+      waterLevelId: this.currentWaterLevelId,
+      waterLevelM: this.currentWaterLevelM,
+      world: extractSavedWorldState(world),
+      trail: this.chart.getTrailSnapshot(120),
+    });
+    if (saved) this.lastSaveMs = now;
   }
 }

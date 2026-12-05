@@ -179,3 +179,46 @@ export interface WorldSnapshot {
   couplings: CouplingSnapshot[];
   locks?: LockComplexSnapshot;
 }
+
+export interface SavedVesselState {
+  id: string;
+  east: number;
+  north: number;
+  psi: number;
+  u: number;
+  v: number;
+  r: number;
+  rpm: number[];
+  rudder: number[];
+  thruster: number;
+  input: ControlInput;
+  damage: DamageSnapshot;
+}
+
+export interface SavedCouplingState {
+  status: CouplingStatus;
+  fatigue: number;
+}
+
+export interface SavedLockChamberState {
+  id: LockId;
+  phase: LockPhase;
+  direction: LockDirection;
+  waterElevationM: number;
+  westGateOpen: number;
+  eastGateOpen: number;
+  progress: number;
+  moored: boolean;
+}
+
+export interface SavedLockComplexState {
+  activeLockId: LockId;
+  chambers: SavedLockChamberState[];
+}
+
+export interface SavedWorldState {
+  simTime: number;
+  vessels: SavedVesselState[];
+  coupling?: SavedCouplingState;
+  locks?: SavedLockComplexState;
+}
