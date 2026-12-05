@@ -112,21 +112,54 @@ def postprocess_soo_grid(
     out = sub.copy()
     valid = out != nodata
 
-    # Lower St. Marys (east of spillway/locks): offset NOAA Superior datum (+6.40 m) into lower pool.
-    lower_water = valid & (out < 0) & (s >= 0)
-    out[lower_water] = np.minimum(out[lower_water] + 6.40, -0.5)
+    # 1. Lower St. Marys (east of spillway/locks, s >= 0): shift ALL valid cells (+6.40 m) from
+    # Lake Superior datum into Lower St. Marys datum without clamping below 0, naturally
+    # restoring downtown Sault Ste. Marie (MI/ON) and Whitefish Island as dry land.
+    east_valid = valid & (s >= 0.0)
+    out[east_valid] = out[east_valid] + 6.40
 
-    # Carve/deepen West Approach Canal (-4200 <= s <= 0, centered on locks).
-    td = np.abs(t - 20.0)
-    w_west = np.clip((195.0 - td) / 90.0, 0.0, 1.0) * ((s >= -4200.0) & (s <= 0.0) & valid)
-    out = np.where(w_west > 0.05, np.minimum(out, -9.5 * w_west + (1.0 - w_west) * out), out)
+    # 2. Carve navigable West & East Ship Approach Canals sized strictly for the lock approaches,
+    # widening smoothly into the open upper/lower rivers outside the pier zone (|s| > 650).
+    outer_w = np.clip((np.abs(s) - 650.0) / 500.0, 0.0, 1.0)
+    west_t_min = -68.0 - 77.0 * outer_w
+    west_t_max = 82.0 + 18.0 * outer_w
+    w_west = valid & (s >= -4200.0) & (s <= 0.0) & (t >= west_t_min) & (t <= west_t_max)
+    out[w_west] = np.minimum(out[w_west], -9.5)
 
-    # Carve/deepen East Approach Canal (0 <= s <= 3500).
-    w_east = np.clip((195.0 - td) / 90.0, 0.0, 1.0) * ((s > 0.0) & (s <= 3500.0) & valid)
-    out = np.where(w_east > 0.05, np.minimum(out, -9.2 * w_east + (1.0 - w_east) * out), out)
+    east_t_min = -68.0 - 42.0 * outer_w
+    east_t_max = 82.0 + 48.0 * outer_w
+    w_east = valid & (s > 0.0) & (s <= 3500.0) & (t >= east_t_min) & (t <= east_t_max)
+    out[w_east] = np.minimum(out[w_east], -9.2)
 
-    # Engineered concrete lock slot floor (-250 <= s <= 250, -45 <= t <= 95).
-    lock_slot = valid & (s >= -250.0) & (s <= 250.0) & (t >= -45.0) & (t <= 95.0)
+    # 3. Engineered lock chambers & sill slot (-210 <= s <= 210, -24 <= t <= +74).
+    lock_slot = valid & (s >= -210.0) & (s <= 210.0) & (t >= -24.0) & (t <= 74.0)
+    out[lock_slot] = -9.75
+
+    # 4. Reinforce coarse 93m NOAA land banks bordering both sides of the Soo Locks:
+    # Michigan South Bank (t >= 95 in 93m grid -> covered up to t=74 by 3D Soo Locks Park seawall/embankment)
+    mi_blend = np.clip((s - (-1250.0)) / 200.0, 0.0, 1.0) * np.clip((880.0 - s) / 200.0, 0.0, 1.0)
+    mi_bank = valid & (t >= 95.0) & (t <= 950.0) & (mi_blend > 0.05)
+    out[mi_bank] = np.maximum(out[mi_bank], 5.0 * mi_blend[mi_bank] + (1.0 - mi_blend[mi_bank]) * out[mi_bank])
+
+    # North Lock Island (USACE headland flush behind Poe North Wall & flared wing walls;
+    # coarse grid land edge at -42m is bridged cleanly to t=-22m by 3D island embankment)
+    wing_t_limit = -42.0 - 0.25 * np.maximum(np.abs(s) - 195.0, 0.0)
+    north_island = valid & (s >= -320.0) & (s <= 320.0) & (t >= -155.0) & (t <= wing_t_limit)
+    out[north_island] = np.maximum(out[north_island], 2.8)
+
+    # Whitefish Island across St. Marys Rapids
+    whitefish = valid & (s >= -350.0) & (s <= 330.0) & (t >= -395.0) & (t <= -235.0)
+    out[whitefish] = np.maximum(out[whitefish], 4.2)
+
+    # Ontario North Bank (Sault Ste. Marie, ON)
+    ontario_bank = valid & (s >= -1100.0) & (s <= 1500.0) & (t <= -465.0)
+    out[ontario_bank] = np.maximum(out[ontario_bank], 5.0)
+
+    # Keep St. Marys Rapids channel open water between North Lock Island and Whitefish Island
+    rapids = valid & (s >= -450.0) & (s <= 450.0) & (t >= -232.0) & (t <= -148.0)
+    out[rapids] = np.minimum(out[rapids], -2.5)
+
+    # Re-stamp lock slot cleanly so no adjacent bank reinforcement leaks into chambers
     out[lock_slot] = -9.75
     return out
 

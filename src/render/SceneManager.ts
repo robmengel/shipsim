@@ -110,7 +110,7 @@ export class SceneManager {
     this.terrainMesh = buildTerrainMesh(
       this.depthField,
       this.geo,
-      2,
+      this.lake === 'soo' ? 1 : 2,
       this.waterLevelM,
       this.bathyBounds,
       poolSplit,

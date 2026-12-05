@@ -151,11 +151,11 @@ export function buildStaticSooWalls(): WallSegment[] {
     makeSegment(-360, -65, -poeHs, -poeHt, -260, 0, 'fender'),
     makeSegment(poeHs, -poeHt, 360, -65, 260, 0, 'fender'),
 
-    // South Guide Pier (MacArthur South)
+    // South Guide Pier (MacArthur South) + outer Michigan seawall banks
     makeSegment(-460, macS, -macHs, macS, -300, mac.tCenterM, 'fender'),
     makeSegment(macHs, macS, 460, macS, 300, mac.tCenterM, 'fender'),
-    makeSegment(-480, macS + 18, -460, macS, -490, mac.tCenterM, 'fender'),
-    makeSegment(460, macS, 480, macS + 18, 490, mac.tCenterM, 'fender'),
+    makeSegment(-580, macS + 5, -460, macS, -520, mac.tCenterM, 'fender'),
+    makeSegment(460, macS, 560, macS + 5, 510, mac.tCenterM, 'fender'),
 
     // Compensating Works / St. Marys Rapids dam north of Poe Lock (blocks sailing over the 21-ft waterfall)
     makeSegment(-1, -450, -1, -poeHt - 7, -100, -120, 'concrete'),

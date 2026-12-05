@@ -194,14 +194,137 @@ export class SooLocksVisual {
     addBollardAndStripes('poe');
     addBollardAndStripes('macarthur');
 
-    // 3. St. Marys Falls Compensating Works & Whitewater Spillway north of Poe Lock (-280 <= t <= -24)
-    boxMesh(14, wallH + 1.2, 260, 0, wallMidY + 0.4, -155, concreteDark, this.structure);
+    // 3. Michigan South Shore (Soo Locks Park), North Lock Island, St. Marys Rapids, Whitefish Island & Ontario Shore
+    const grassMat = new THREE.MeshStandardMaterial({ color: '#4f6d42', roughness: 0.92 });
+    const parkGrassMat = new THREE.MeshStandardMaterial({ color: '#5c7c49', roughness: 0.9 });
+    const earthBankMat = new THREE.MeshStandardMaterial({ color: '#6b6456', roughness: 0.94 });
+    const brickMat = new THREE.MeshStandardMaterial({ color: '#8a4c3e', roughness: 0.85 });
+    const bldgMat = new THREE.MeshStandardMaterial({ color: '#b7bcc0', roughness: 0.85 });
+    const roofDarkMat = new THREE.MeshStandardMaterial({ color: '#2b3238', roughness: 0.8 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3a2c', roughness: 0.95 });
+    const foliageMat = new THREE.MeshStandardMaterial({ color: '#33522b', roughness: 0.9 });
+
+    const treeTrunkGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.2, 6);
+    const treeConeGeo = new THREE.ConeGeometry(2.1, 6.2, 7);
+    const addTree = (sx: number, baseY: number, tz: number, scale = 1) => {
+      const t = new THREE.Mesh(treeTrunkGeo, trunkMat);
+      t.position.set(sx, baseY + 1.1 * scale, tz);
+      t.scale.setScalar(scale);
+      t.castShadow = true;
+      this.structure.add(t);
+      const c = new THREE.Mesh(treeConeGeo, foliageMat);
+      c.position.set(sx, baseY + 4.4 * scale, tz);
+      c.scale.setScalar(scale);
+      c.castShadow = true;
+      c.receiveShadow = true;
+      this.structure.add(c);
+    };
+
+    const addSlopedBank = (
+      s0: number,
+      s1: number,
+      y0: number,
+      y1: number,
+      t0: number,
+      t1: number,
+      mat: THREE.Material,
+    ) => {
+      const len = Math.hypot(s1 - s0, y1 - y0);
+      const w = t1 - t0;
+      const thick = 14;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(len, thick, w), mat);
+      m.position.set(0.5 * (s0 + s1), 0.5 * (y0 + y1) - thick * 0.5, 0.5 * (t0 + t1));
+      m.rotation.z = Math.atan2(y1 - y0, s1 - s0);
+      m.receiveShadow = true;
+      this.structure.add(m);
+    };
+
+    const parkTopY = wallTopY - 0.15; // 8.45 m
+    const parkLowY = eastTopY + 0.65; // 3.05 m
+    const addLandBlock = (s0: number, s1: number, t0: number, t1: number, topY: number, topMat: THREE.Material) => {
+      const len = s1 - s0;
+      const wid = t1 - t0;
+      const midS = 0.5 * (s0 + s1);
+      const midT = 0.5 * (t0 + t1);
+      const h = topY - wallBotY;
+      boxMesh(len, h - 0.4, wid, midS, wallBotY + 0.5 * (h - 0.4), midT, earthBankMat, this.structure);
+      boxMesh(len, 0.4, wid, midS, topY - 0.2, midT, topMat, this.structure);
+    };
+
+    // 3a. Michigan South Shore — Soo Locks Park & downtown Sault Ste. Marie seawall (t = +74 .. +310 m)
+    addLandBlock(-580, 170, 74, 310, parkTopY, parkGrassMat);
+    addSlopedBank(165, 235, parkTopY, parkLowY, 74, 310, parkGrassMat);
+    addLandBlock(235, 560, 74, 290, parkLowY, parkGrassMat);
+    // Seawall promenade along Soo Locks Park edge
+    boxMesh(750, 0.45, 9, -205, parkTopY + 0.15, 78.5, copingMat, this.structure);
+    boxMesh(330, 0.45, 9, 395, parkLowY + 0.15, 78.5, copingMat, this.structure);
+    // Soo Locks Visitor Center & Observation Platforms overlooking MacArthur Lock
+    boxMesh(84, 5.2, 22, 22, parkTopY + 2.6, 104, bldgMat, this.structure);
+    boxMesh(86, 0.8, 24, 22, parkTopY + 5.6, 104, roofDarkMat, this.structure);
+    boxMesh(32, 7.5, 14, -40, parkTopY + 3.75, 92, concreteDark, this.structure);
+    // Waterfront downtown Sault Ste. Marie buildings (Water St)
+    for (const [bx, bw, bh, bd, bz, mat] of [
+      [-150, 42, 10, 26, 175, brickMat],
+      [-80, 52, 12, 28, 182, bldgMat],
+      [10, 46, 9, 24, 178, brickMat],
+      [95, 58, 13, 30, 186, bldgMat],
+      [185, 44, 10, 24, 200, brickMat],
+    ] as const) {
+      boxMesh(bw, bh, bd, bx, parkTopY + bh / 2, bz, mat, this.structure);
+    }
+    for (let sx = -520; sx <= 140; sx += 38) {
+      if (sx > -55 && sx < 95) continue;
+      addTree(sx, parkTopY, 96 + ((Math.abs(sx) * 13) % 28), 0.9 + ((Math.abs(sx) % 5) * 0.08));
+    }
+    for (let sx = -480; sx <= 130; sx += 44) {
+      addTree(sx + 14, parkTopY, 140 + ((Math.abs(sx) * 7) % 34), 1.0);
+    }
+    for (let sx = 250; sx <= 530; sx += 42) {
+      addTree(sx, parkLowY, 94 + ((sx * 11) % 32), 0.95);
+    }
+
+    // 3b. USACE North Lock Island (flush behind Poe North Wall & flared North Wing Walls)
+    addLandBlock(-195, 150, -122, -22, parkTopY, grassMat);
+    addSlopedBank(145, 205, parkTopY, parkLowY, -122, -22, grassMat);
+    addLandBlock(205, 305, -122, -64, parkLowY, grassMat);
+    addLandBlock(-305, -195, -122, -64, parkTopY, grassMat);
+    // Iconic USACE Hydroelectric Powerhouse on North Lock Island
+    boxMesh(128, 10.5, 22, 15, parkTopY + 5.25, -102, brickMat, this.structure);
+    boxMesh(130, 1.4, 24, 15, parkTopY + 11.2, -102, roofDarkMat, this.structure);
+    for (let sx = -180; sx <= 125; sx += 34) {
+      if (sx > -55 && sx < 85) continue;
+      addTree(sx, parkTopY, -54 - ((Math.abs(sx) * 5) % 24), 0.9);
+    }
+
+    // 3c. St. Marys Falls Compensating Works & Whitewater Rapids (between Lock Island & Whitefish Island)
+    boxMesh(14, wallH + 1.2, 120, 0, wallMidY + 0.4, -180, concreteDark, this.structure);
     const rapidsMat = new THREE.MeshStandardMaterial({ color: '#cde2eb', roughness: 0.35 });
-    const apron = new THREE.Mesh(new THREE.PlaneGeometry(75, 250), rapidsMat);
+    const apron = new THREE.Mesh(new THREE.PlaneGeometry(82, 118), rapidsMat);
     apron.rotation.x = -Math.PI / 2;
-    apron.rotation.y = Math.atan2(SOO_UPPER_POOL_M - SOO_LOWER_POOL_M, 75);
-    apron.position.set(34, 0.5 * (SOO_UPPER_POOL_M + SOO_LOWER_POOL_M) - 0.2, -152);
+    apron.rotation.y = Math.atan2(SOO_UPPER_POOL_M - SOO_LOWER_POOL_M, 82);
+    apron.position.set(36, 0.5 * (SOO_UPPER_POOL_M + SOO_LOWER_POOL_M) - 0.15, -180);
     this.structure.add(apron);
+
+    // 3d. Wooded Whitefish Island (t = -238 .. -375 m)
+    addLandBlock(-330, 300, -375, -238, parkLowY + 0.8, grassMat);
+    for (let sx = -300; sx <= 270; sx += 42) {
+      addTree(sx, parkLowY + 0.8, -268 - ((Math.abs(sx) * 9) % 85), 1.05);
+    }
+
+    // 3e. Sault Ste. Marie, Ontario North Shore (t = -470 .. -640 m)
+    addLandBlock(-620, 40, -640, -470, parkTopY, grassMat);
+    addSlopedBank(35, 110, parkTopY, parkLowY + 0.5, -640, -470, grassMat);
+    addLandBlock(110, 520, -640, -470, parkLowY + 0.5, grassMat);
+    for (const [bx, bw, bh, bd, bz] of [
+      [-450, 72, 14, 34, -525],
+      [-280, 64, 12, 32, -520],
+      [-120, 54, 11, 28, -518],
+    ] as const) {
+      boxMesh(bw, bh, bd, bx, parkTopY + bh / 2, bz, bldgMat, this.structure);
+    }
+    for (let sx = -580; sx <= 10; sx += 45) {
+      addTree(sx, parkTopY, -490 - ((Math.abs(sx) * 7) % 30), 1.0);
+    }
 
     // 4. Lockmaster Administration & Control Tower on Center Island
     boxMesh(24, 11, 14, 30, wallTopY + 5.5, islandZ, concrete, this.structure);
@@ -210,34 +333,41 @@ export class SooLocksVisual {
     boxMesh(13.5, 3.6, 11, 26, wallTopY + 19.8, islandZ, towerCabMat, this.structure);
     boxMesh(14.5, 0.6, 12, 26, wallTopY + 21.9, islandZ, copingMat, this.structure);
 
-    // 5. International Highway Bridge spanning overhead at West Approach (s = -380)
+    // 5. Full-Span International Highway Bridge at s = -380 (anchored on Michigan & Ontario shores)
     const bridgeS = -380;
-    const bridgeDeckY = SOO_UPPER_POOL_M + 38.5; // 126 ft clearance above Upper Pool
+    const bridgeDeckY = SOO_UPPER_POOL_M + 38.5; // 126 ft air-draft clearance above Upper Pool
     const bridgeSteel = new THREE.MeshStandardMaterial({ color: '#586773', roughness: 0.5, metalness: 0.55 });
-    const bridgeSpanT = 220;
-    boxMesh(12, 2.2, bridgeSpanT, bridgeS, bridgeDeckY, 15, concreteDark, this.structure);
-    for (const tz of [-72, 102]) {
+    const bridgeTMin = -520; // Ontario anchor
+    const bridgeTMax = 210; // Michigan anchor
+    const bridgeSpanT = bridgeTMax - bridgeTMin;
+    boxMesh(12, 2.2, bridgeSpanT, bridgeS, bridgeDeckY, 0.5 * (bridgeTMin + bridgeTMax), concreteDark, this.structure);
+    for (const tz of [-510, -320, -140, -72, 102, 200]) {
       boxMesh(8, bridgeDeckY + 10, 8, bridgeS, 0.5 * (bridgeDeckY - 10), tz, concrete, this.structure);
     }
-    // Overhead steel arch ribs
-    const archPts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 24; i++) {
-      const f = i / 24;
-      const z = -72 + f * 174;
-      const y = bridgeDeckY + Math.sin(f * Math.PI) * 22;
-      archPts.push(new THREE.Vector3(bridgeS, y, z));
-    }
-    for (const sOff of [-5.5, 5.5]) {
-      for (let i = 0; i < archPts.length - 1; i++) {
-        const a = archPts[i]!;
-        const b = archPts[i + 1]!;
-        const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, d.length()), bridgeSteel);
-        beam.position.set(bridgeS + sOff, 0.5 * (a.y + b.y), 0.5 * (a.z + b.z));
-        beam.lookAt(bridgeS + sOff, b.y, b.z);
-        this.structure.add(beam);
+    // Dual steel arch spans (Ship Canal & Rapids/North Channel)
+    const addBridgeArch = (tA: number, tB: number, rise: number) => {
+      const archPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 24; i++) {
+        const f = i / 24;
+        const z = tA + f * (tB - tA);
+        const y = bridgeDeckY + Math.sin(f * Math.PI) * rise;
+        archPts.push(new THREE.Vector3(bridgeS, y, z));
       }
-    }
+      for (const sOff of [-5.5, 5.5]) {
+        for (let i = 0; i < archPts.length - 1; i++) {
+          const a = archPts[i]!;
+          const b = archPts[i + 1]!;
+          const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, d.length()), bridgeSteel);
+          beam.position.set(bridgeS + sOff, 0.5 * (a.y + b.y), 0.5 * (a.z + b.z));
+          beam.lookAt(bridgeS + sOff, b.y, b.z);
+          this.structure.add(beam);
+        }
+      }
+    };
+    addBridgeArch(-72, 102, 22);
+    addBridgeArch(-320, -140, 22);
+    addBridgeArch(-510, -320, 16);
 
     // 6. Build Animated Gates, Dedicated Chamber Water & Signals for Poe & MacArthur
     const buildUnit = (id: LockId): LockVisualUnit => {

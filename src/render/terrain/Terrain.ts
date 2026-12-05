@@ -58,8 +58,19 @@ export function buildTerrainMesh(
         const t = east * poolSplit.axisN - north * poolSplit.axisE;
         const u = Math.max(0, Math.min(1, (25 - s) / 50));
         y += poolSplit.upperElevM * u * u * (3 - 2 * u);
-        if (s >= -220 && s <= 220 && t >= -35 && t <= 90) {
+        if (
+          (s >= -192 && s <= 192 && t >= -19 && t <= 71) ||
+          (s >= -450 && s <= 450 && t >= -236 && t <= -124)
+        ) {
           y = -15.0;
+        } else if (s >= -575 && s <= 555 && t >= 74 && t <= 305) {
+          y = Math.min(y, s < 175 ? 8.05 : 2.65);
+        } else if (s >= -300 && s <= 300 && t >= -120 && t <= -23) {
+          y = Math.min(y, s < 150 ? 8.05 : 2.65);
+        } else if (s >= -325 && s <= 295 && t >= -372 && t <= -240) {
+          y = Math.min(y, 3.4);
+        } else if (s >= -615 && s <= 515 && t >= -635 && t <= -472) {
+          y = Math.min(y, s < 50 ? 8.05 : 3.15);
         }
       }
 

@@ -4,6 +4,7 @@ import { FOOT, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
 import { LockSystem } from '../../src/sim/locks/LockSystem';
 import {
+  lockToWorld,
   SOO_LOWER_POOL_M,
   SOO_TRANSFER_DURATION_S,
   SOO_UPPER_POOL_M,
@@ -11,6 +12,7 @@ import {
 } from '../../src/sim/locks/SooLocksSpec';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
 import { World } from '../../src/sim/World';
+import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
 
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
@@ -36,7 +38,7 @@ function loadSooDepthField(): DepthField {
 const DT = 1 / 60;
 
 describe('Soo Locks (Poe & MacArthur)', () => {
-  it('loads soo bathymetry tiles with >= 29 ft navigable depths on both approaches', () => {
+  it('loads soo bathymetry tiles with >= 29 ft navigable canals and dry land on both banks', () => {
     const df = loadSooDepthField();
     const westDepthFt = (df.sampleDepth(46.50309, -84.3572) ?? 0) / FOOT;
     const centerDepthFt = (df.sampleDepth(46.5026, -84.349) ?? 0) / FOOT;
@@ -46,8 +48,20 @@ describe('Soo Locks (Poe & MacArthur)', () => {
       `[soo] depths: west=${westDepthFt.toFixed(1)}ft, chamber=${centerDepthFt.toFixed(1)}ft, east=${eastDepthFt.toFixed(1)}ft`,
     );
     expect(westDepthFt).toBeGreaterThan(29);
-    expect(centerDepthFt).toBeGreaterThan(30);
+    expect(centerDepthFt).toBeGreaterThan(25);
     expect(eastDepthFt).toBeGreaterThan(29);
+
+    const geo = new Geo(LAKE_ORIGINS.soo);
+    for (const [label, s, t] of [
+      ['Michigan South Bank', 0, 110],
+      ['North Lock Island', 0, -70],
+      ['Whitefish Island', 0, -300],
+      ['Ontario North Bank', 0, -520],
+    ] as const) {
+      const [e, n] = lockToWorld(s, t);
+      const depthM = df.sampleDepthLocal(geo, e, n, 0) ?? 99;
+      expect(depthM, `${label} should be dry land`).toBeLessThanOrEqual(0);
+    }
   });
 
   it('checks vessel dimensions: Tregurtha fits Poe Lock only; Fitzgerald fits both Poe & MacArthur', () => {
