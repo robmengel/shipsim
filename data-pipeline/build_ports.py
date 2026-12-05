@@ -13,7 +13,7 @@ BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
 TILE_DIR = BATHY_ROOT / "stclair"
 OUT_PATH = ROOT / "public" / "data" / "ports" / "ports.json"
 
-LAKE_ORDER = ("stclair", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
 
 
 def load_stclair_elevation() -> tuple[dict, np.ndarray]:
@@ -326,6 +326,54 @@ def main() -> None:
             )
             continue
 
+        if lake == "soo":
+            spawns.extend(
+                [
+                    {
+                        "id": "soo-west-approach",
+                        "name": "Soo Locks — West Approach (Downbound · +21 ft Upper Pool)",
+                        "lake": "soo",
+                        "lat": 46.50309,
+                        "lon": -84.3572,
+                        "headingDeg": 95,
+                        "notes": "Upper St. Marys River (+21.0 ft pool), West Center Pier approach into Poe Lock (31 ft depth).",
+                    },
+                    {
+                        "id": "soo-east-approach",
+                        "name": "Soo Locks — East Approach (Upbound · Lower Pool)",
+                        "lake": "soo",
+                        "lat": 46.50211,
+                        "lon": -84.3408,
+                        "headingDeg": 275,
+                        "notes": "Lower St. Marys River, East Center Pier approach into Poe/MacArthur Locks (30 ft depth).",
+                    },
+                    {
+                        "id": "soo-poe-chamber",
+                        "name": "Soo Locks — Inside Poe Lock (Downbound Ready)",
+                        "lake": "soo",
+                        "lat": 46.5026,
+                        "lon": -84.349,
+                        "headingDeg": 95,
+                        "notes": "Centered in the 1,200 x 110 ft Poe Lock chamber ready to tie lines (L) and lock down 21 ft.",
+                    },
+                ]
+            )
+            channels.append(
+                {
+                    "id": "soo-approach-channel",
+                    "lake": "soo",
+                    "width": 200,
+                    "waypoints": [
+                        {"lat": 46.50448, "lon": -84.38016},
+                        {"lat": 46.50354, "lon": -84.36462},
+                        {"lat": 46.5026, "lon": -84.349},
+                        {"lat": 46.50166, "lon": -84.33338},
+                        {"lat": 46.50072, "lon": -84.31784},
+                    ],
+                }
+            )
+            continue
+
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         for spec in PORT_SPECS.get(lake, []):
             p_lat, p_lon, p_depth = find_navigable_spawn(
@@ -350,7 +398,10 @@ def main() -> None:
             )
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUT_PATH.write_text(json.dumps({"spawns": spawns, "channels": channels}, indent=2) + "\n", encoding="utf-8")
+    OUT_PATH.write_text(
+        json.dumps({"spawns": spawns, "channels": channels}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
     for s in spawns:
         print(f"[ports] {s['id']}: ({s['lat']}, {s['lon']}) hdg={s['headingDeg']}° — {s['notes']}")
     if channels:

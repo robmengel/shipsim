@@ -119,7 +119,7 @@
     },
     {
       "id": "huron-straits-east",
-      "name": "Straits of Mackinac \u2014 East (137 ft)",
+      "name": "Straits of Mackinac — East (137 ft)",
       "lake": "huron",
       "lat": 45.82,
       "lon": -84.48,
@@ -155,7 +155,7 @@
     },
     {
       "id": "michigan-straits-west",
-      "name": "Straits of Mackinac \u2014 West (82 ft)",
+      "name": "Straits of Mackinac — West (82 ft)",
       "lake": "michigan",
       "lat": 45.8,
       "lon": -84.85,
@@ -332,11 +332,26 @@
       "lake": "soo",
       "width": 200,
       "waypoints": [
-        { "lat": 46.50448, "lon": -84.38016 },
-        { "lat": 46.50354, "lon": -84.36462 },
-        { "lat": 46.5026, "lon": -84.349 },
-        { "lat": 46.50166, "lon": -84.33338 },
-        { "lat": 46.50072, "lon": -84.31784 }
+        {
+          "lat": 46.50448,
+          "lon": -84.38016
+        },
+        {
+          "lat": 46.50354,
+          "lon": -84.36462
+        },
+        {
+          "lat": 46.5026,
+          "lon": -84.349
+        },
+        {
+          "lat": 46.50166,
+          "lon": -84.33338
+        },
+        {
+          "lat": 46.50072,
+          "lon": -84.31784
+        }
       ]
     }
   ]
