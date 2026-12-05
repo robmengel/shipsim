@@ -23,7 +23,8 @@ import { ChartOverlay } from '../ui/ChartOverlay';
 import { Hud } from '../ui/Hud';
 import { LockHud } from '../ui/LockHud';
 import { Menu } from '../ui/Menu';
-import { bathymetryUrlForLake, CONFIG, type VesselChoice } from './config';
+import { assetUrl, bathymetryUrlForLake, CONFIG, type VesselChoice } from './config';
+import type { ShorelineData } from '../render/terrain/ShorelineMesh';
 import {
   clearPersistedSession,
   extractSavedWorldState,
@@ -255,6 +256,14 @@ export class Game {
     this.chart.clearTrail();
     if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
+    this.scene.setShoreline(null, this.currentGeo);
+    if (spawn.lake === 'stclair') {
+      void loadJson<ShorelineData>(assetUrl('data/shorelines/detroit.json'))
+        .then((data) => {
+          if (gen === this.loadGen) this.scene.setShoreline(data, this.currentGeo);
+        })
+        .catch(() => {});
+    }
     this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
 
     const channel = this.ports.channels?.find((c) => c.lake === spawn.lake);

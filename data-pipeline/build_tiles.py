@@ -18,10 +18,11 @@ LAKE_SPECS: dict[str, dict] = {
     "stclair": {
         "dataset": "erie",
         "north": 42.70,
-        "south": 42.28,
-        "west": -83.06,
+        "south": 42.26,
+        "west": -83.10,
         "east": -82.38,
         "keep_all_tiles": True,
+        "shoreline_mask": "detroit.json",
     },
     "soo": {
         "dataset": "superior",
@@ -277,6 +278,69 @@ def postprocess_soo_grid(
     return out
 
 
+def points_in_ring(lats: np.ndarray, lons: np.ndarray, ring: list[list[float]]) -> np.ndarray:
+    """Vectorized ray-casting point-in-polygon test for 2D (lats, lons) arrays."""
+    inside = np.zeros(lats.shape, dtype=bool)
+    n = len(ring)
+    if n < 3:
+        return inside
+    y0 = ring[0][0]
+    x0 = ring[0][1]
+    for i in range(1, n):
+        y1 = ring[i][0]
+        x1 = ring[i][1]
+        cond = (y0 > lats) != (y1 > lats)
+        if cond.any():
+            x_int = x0 + (lats[cond] - y0) * (x1 - x0) / (y1 - y0)
+            inside[cond] ^= lons[cond] < x_int
+        y0, x0 = y1, x1
+    return inside
+
+
+def apply_osm_shoreline_mask(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+    shoreline_file: str,
+) -> np.ndarray:
+    """Stamp OSM river water/island polygons onto the bathymetry grid inside the river corridor."""
+    path = ROOT / "public" / "data" / "shorelines" / shoreline_file
+    if not path.exists():
+        return sub
+    data = json.loads(path.read_text(encoding="utf-8"))
+    b = data["bounds"]
+    rows, cols = sub.shape
+    r0 = max(0, int(math.floor((ul_lat - b["north"]) / ydim)))
+    r1 = min(rows - 1, int(math.ceil((ul_lat - b["south"]) / ydim)))
+    c0 = max(0, int(math.floor((b["west"] - ul_lon) / xdim)))
+    c1 = min(cols - 1, int(math.ceil((min(b["east"], -82.941) - ul_lon) / xdim)))
+    if r1 < r0 or c1 < c0:
+        return sub
+
+    out = sub.copy()
+    sub_patch = out[r0 : r1 + 1, c0 : c1 + 1]
+    valid = sub_patch != nodata
+    lats = ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * ydim
+    lons = ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * xdim
+    lats_2d, lons_2d = np.broadcast_arrays(lats, lons)
+
+    in_water = np.zeros(sub_patch.shape, dtype=bool)
+    for ring in data.get("waterOuter", []):
+        in_water |= points_in_ring(lats_2d, lons_2d, ring)
+    for ring in data.get("islands", []):
+        in_water &= ~points_in_ring(lats_2d, lons_2d, ring)
+
+    water_cells = valid & in_water
+    land_cells = valid & (~in_water)
+    sub_patch[water_cells] = np.minimum(sub_patch[water_cells], -1.5)
+    sub_patch[land_cells] = np.maximum(sub_patch[land_cells], 1.8)
+    out[r0 : r1 + 1, c0 : c1 + 1] = sub_patch
+    return out
+
+
 def build_lake(lake: str) -> None:
     if lake not in LAKE_SPECS:
         raise ValueError(f"Unsupported lake '{lake}'. Configured: {', '.join(LAKE_SPECS)}")
@@ -315,6 +379,8 @@ def build_lake(lake: str) -> None:
 
     if spec.get("soo_postprocess"):
         sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
+    if spec.get("shoreline_mask"):
+        sub = apply_osm_shoreline_mask(sub, ul_lat, ul_lon, ydim, xdim, nodata, str(spec["shoreline_mask"]))
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]

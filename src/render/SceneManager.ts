@@ -11,6 +11,7 @@ import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import type { Geo, LakeId } from '../sim/world/Geo';
 import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
+import { buildShorelineGroup, type ShorelineData } from './terrain/ShorelineMesh';
 import { buildTerrainMesh } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import { Ocean } from './water/Ocean';
@@ -25,6 +26,7 @@ export class SceneManager {
   private readonly defs = new Map<string, VesselDefinition>();
   private readonly buoyGroup = new THREE.Group();
   private terrainMesh: THREE.Mesh | null = null;
+  private shorelineGroup: THREE.Group | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
   private waterLevelM = 0;
@@ -62,6 +64,29 @@ export class SceneManager {
     this.waterLevelM = waterLevelM;
     this.bathyBounds = bounds;
     this.rebuildBathymetryVisuals();
+  }
+
+  setShoreline(data: ShorelineData | null, geo: Geo): void {
+    if (this.shorelineGroup) {
+      this.scene.remove(this.shorelineGroup);
+      const geos = new Set<THREE.BufferGeometry>();
+      const mats = new Set<THREE.Material>();
+      this.shorelineGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) geos.add(m.geometry);
+        if (m.material) {
+          if (Array.isArray(m.material)) m.material.forEach((mt) => mats.add(mt));
+          else mats.add(m.material);
+        }
+      });
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+      this.shorelineGroup = null;
+    }
+    if (data) {
+      this.shorelineGroup = buildShorelineGroup(data, geo);
+      this.scene.add(this.shorelineGroup);
+    }
   }
 
   setWaterLevel(waterLevelM: number): void {
