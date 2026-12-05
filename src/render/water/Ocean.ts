@@ -150,10 +150,12 @@ void main() {
       if (bathy.g > 0.95) discard;
       float depthM = bathy.r * 10.0;
       shoreAtten = smoothstep(0.3, 2.2, depthM);
-      float shoal = 1.0 - smoothstep(1.2, 6.5, depthM);
-      vec3 midShoal = vec3(0.122, 0.278, 0.267);
-      vec3 nearShore = vec3(0.220, 0.345, 0.271);
-      vec3 shoalCol = mix(midShoal, nearShore, clamp((3.0 - depthM) / 1.8, 0.0, 1.0));
+      float shallowMask = 1.0 - smoothstep(1.5, 8.5, depthM);
+      float channelEdge = 1.0 - smoothstep(6.2, 8.5, depthM);
+      float shoal = max(shallowMask, channelEdge * 0.45);
+      vec3 midShoal = vec3(0.13, 0.32, 0.33);
+      vec3 nearShore = vec3(0.24, 0.38, 0.30);
+      vec3 shoalCol = mix(midShoal, nearShore, clamp((3.5 - depthM) / 2.2, 0.0, 1.0));
       waterDeep = mix(uDeep, shoalCol, shoal);
     }
   }

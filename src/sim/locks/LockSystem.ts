@@ -162,7 +162,7 @@ export class LockSystem {
     const poolSurface = upperSide ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
 
     // Dredged West & East approach canals
-    if (Math.abs(s) <= 4200 && t >= -95 && t <= 135) {
+    if (Math.abs(s) <= 1250 && t >= -72 && t <= 88) {
       const baseChannelDepth = upperSide ? 9.5 : 9.2;
       const effDepth =
         Math.abs(s) <= 650 || fallbackDepthM === null

@@ -217,7 +217,7 @@ export class Game {
 
     const channel = this.ports.channels?.find((c) => c.lake === spawn.lake);
     const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
-    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, 600);
+    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, spawn.lake === 'soo' ? 450 : 600);
     this.chart.setChannel(channelLocal);
 
     const bathyUrl = new URL(bathymetryUrlForLake(spawn.lake), window.location.href).href;

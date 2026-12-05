@@ -26,9 +26,9 @@ LAKE_SPECS: dict[str, dict] = {
     "soo": {
         "dataset": "superior",
         "north": 46.56,
-        "south": 46.42,
-        "west": -84.50,
-        "east": -84.24,
+        "south": 46.40,
+        "west": -84.64,
+        "east": -84.22,
         "keep_all_tiles": True,
         "soo_postprocess": True,
     },
@@ -43,6 +43,91 @@ TILE_SIZE = 256
 NODATA_INT16 = -32768
 COAST_MARGIN_CELLS = 48  # ~4 km coastal land buffer around water
 OMITTED_ELEVATION = 15.0
+
+# Upbound (East -> West) St. Marys River / Soo Locks shipping channel waypoints
+SOO_EAST_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
+    (46.4080, -84.2430),
+    (46.4250, -84.2500),
+    (46.4380, -84.2600),
+    (46.4500, -84.2715),
+    (46.4600, -84.2800),
+    (46.4680, -84.2890),
+    (46.4750, -84.2935),
+    (46.4820, -84.2980),
+    (46.4890, -84.3035),
+    (46.4945, -84.3110),
+    (46.4995, -84.3220),
+    (46.5017, -84.3350),
+]
+SOO_WEST_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
+    (46.5035, -84.3625),
+    (46.5031, -84.3695),
+    (46.5012, -84.3800),
+    (46.4985, -84.3930),
+    (46.4958, -84.4060),
+    (46.4938, -84.4200),
+    (46.4875, -84.4350),
+    (46.4792, -84.4500),
+    (46.4700, -84.4640),
+    (46.4620, -84.4740),
+    (46.4578, -84.4880),
+    (46.4545, -84.5060),
+    (46.4520, -84.5280),
+    (46.4555, -84.5550),
+    (46.4680, -84.5820),
+    (46.4920, -84.6060),
+]
+SOO_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
+    *SOO_EAST_CHANNEL_WAYPOINTS,
+    (46.5026, -84.3490),
+    *SOO_WEST_CHANNEL_WAYPOINTS,
+]
+
+
+def carve_channel_polyline(
+    out: np.ndarray,
+    valid: np.ndarray,
+    east: np.ndarray,
+    north: np.ndarray,
+    waypoints_latlon: list[tuple[float, float]],
+    half_width_m: float,
+    shoulder_m: float,
+    target_depth_m: float,
+    lat0: float,
+    lon0: float,
+    cos_lat0: float,
+) -> None:
+    """Deepen a continuous shipping channel along (lat, lon) waypoints without eroding dry land."""
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    pts = [
+        ((lon - lon0) * d2r * r_earth * cos_lat0, (lat - lat0) * d2r * r_earth)
+        for lat, lon in waypoints_latlon
+    ]
+    dist2 = np.full(east.shape, np.inf, dtype=np.float64)
+    for i in range(len(pts) - 1):
+        ax, ay = pts[i]
+        bx, by = pts[i + 1]
+        dx, dy = bx - ax, by - ay
+        len2 = dx * dx + dy * dy
+        if len2 <= 1e-6:
+            continue
+        t_proj = np.clip(((east - ax) * dx + (north - ay) * dy) / len2, 0.0, 1.0)
+        cx = ax + t_proj * dx
+        cy = ay + t_proj * dy
+        d2 = (east - cx) ** 2 + (north - cy) ** 2
+        dist2 = np.minimum(dist2, d2)
+
+    dist_m = np.sqrt(dist2)
+    core = valid & (dist_m <= half_width_m)
+    out[core] = np.minimum(out[core], -target_depth_m)
+
+    if shoulder_m > 0.0:
+        shoulder = valid & (dist_m > half_width_m) & (dist_m <= half_width_m + shoulder_m) & (out < -0.2)
+        if shoulder.any():
+            blend = 1.0 - (dist_m[shoulder] - half_width_m) / shoulder_m
+            blended_elev = (1.0 - blend) * out[shoulder] + blend * (-target_depth_m)
+            out[shoulder] = np.minimum(out[shoulder], blended_elev)
 
 
 def parse_hdr(path: Path) -> dict[str, str]:
@@ -119,17 +204,45 @@ def postprocess_soo_grid(
     out[east_valid] = out[east_valid] + 6.40
 
     # 2. Carve navigable West & East Ship Approach Canals sized strictly for the lock approaches,
-    # widening smoothly into the open upper/lower rivers outside the pier zone (|s| > 650).
+    # meeting the curved Upper & Lower St. Marys River channels beyond the guide piers.
     outer_w = np.clip((np.abs(s) - 650.0) / 500.0, 0.0, 1.0)
-    west_t_min = -68.0 - 77.0 * outer_w
+    west_t_min = -68.0 - 52.0 * outer_w
     west_t_max = 82.0 + 18.0 * outer_w
-    w_west = valid & (s >= -4200.0) & (s <= 0.0) & (t >= west_t_min) & (t <= west_t_max)
+    w_west = valid & (s >= -1250.0) & (s <= 0.0) & (t >= west_t_min) & (t <= west_t_max)
     out[w_west] = np.minimum(out[w_west], -9.5)
 
     east_t_min = -68.0 - 42.0 * outer_w
-    east_t_max = 82.0 + 48.0 * outer_w
-    w_east = valid & (s > 0.0) & (s <= 3500.0) & (t >= east_t_min) & (t <= east_t_max)
+    east_t_max = 82.0 + 38.0 * outer_w
+    w_east = valid & (s > 0.0) & (s <= 1150.0) & (t >= east_t_min) & (t <= east_t_max)
     out[w_east] = np.minimum(out[w_east], -9.2)
+
+    # Carve full Seaway-depth Upper & Lower St. Marys River shipping channels
+    carve_channel_polyline(
+        out,
+        valid,
+        east,
+        north,
+        SOO_WEST_CHANNEL_WAYPOINTS,
+        half_width_m=145.0,
+        shoulder_m=95.0,
+        target_depth_m=9.6,
+        lat0=lat0,
+        lon0=lon0,
+        cos_lat0=cos_lat0,
+    )
+    carve_channel_polyline(
+        out,
+        valid,
+        east,
+        north,
+        SOO_EAST_CHANNEL_WAYPOINTS,
+        half_width_m=115.0,
+        shoulder_m=85.0,
+        target_depth_m=9.4,
+        lat0=lat0,
+        lon0=lon0,
+        cos_lat0=cos_lat0,
+    )
 
     # 3. Engineered lock chambers & sill slot (-210 <= s <= 210, -24 <= t <= +74).
     lock_slot = valid & (s >= -210.0) & (s <= 210.0) & (t >= -24.0) & (t <= 74.0)

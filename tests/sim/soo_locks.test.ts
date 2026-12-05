@@ -13,6 +13,7 @@ import {
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
 import { World } from '../../src/sim/World';
 import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
+import type { PortsFile } from '../../src/sim/world/Ports';
 
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
@@ -223,5 +224,57 @@ describe('Soo Locks (Poe & MacArthur)', () => {
     expect(sWest).toBeLessThan(-180);
     expect(v.surfaceY).toBeCloseTo(SOO_UPPER_POOL_M, 2);
     expect(v.damage.isGrounded).toBe(false);
+  });
+
+  it('provides continuous navigable depth (>= 8.5 m outside piers) along the entire St. Marys River channel to Whitefish Bay', () => {
+    const df = loadSooDepthField();
+    const geo = new Geo(LAKE_ORIGINS.soo);
+    const ports: PortsFile = JSON.parse(
+      readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
+    );
+    const channel = ports.channels?.find((c) => c.id === 'soo-approach-channel');
+    expect(channel).toBeDefined();
+    const waypoints = channel!.waypoints;
+    expect(waypoints.length).toBeGreaterThanOrEqual(20);
+
+    const westEnd = waypoints[waypoints.length - 1]!;
+    expect(westEnd.lon).toBeLessThanOrEqual(-84.58);
+    expect(df.sampleDepth(westEnd.lat, westEnd.lon) ?? 0).toBeGreaterThanOrEqual(9.0);
+
+    const locks = new LockSystem();
+    let minRiverDepthM = Infinity;
+    let totalSamples = 0;
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const [e0, n0] = geo.toLocal(waypoints[i]!);
+      const [e1, n1] = geo.toLocal(waypoints[i + 1]!);
+      const segLen = Math.hypot(e1 - e0, n1 - n0);
+      const fe = (e1 - e0) / Math.max(segLen, 1e-6);
+      const fn = (n1 - n0) / Math.max(segLen, 1e-6);
+      const se = fn;
+      const sn = -fe;
+      const steps = Math.max(1, Math.ceil(segLen / 250));
+      for (let k = 0; k <= steps; k++) {
+        const frac = k / steps;
+        const ce = e0 + (e1 - e0) * frac;
+        const cn = n0 + (n1 - n0) * frac;
+        const [ls] = worldToLock(ce, cn);
+        const cDepth = df.sampleDepthLocal(geo, ce, cn, 0);
+        expect(cDepth).not.toBeNull();
+        const effDepth = locks.queryWater(ce, cn, cDepth, 0).waterDepthM ?? 0;
+        expect(effDepth).toBeGreaterThanOrEqual(8.5);
+        totalSamples++;
+        if (Math.abs(ls) > 1300) {
+          expect(cDepth!).toBeGreaterThanOrEqual(8.5);
+          minRiverDepthM = Math.min(minRiverDepthM, cDepth!);
+          for (const offsetM of [-60, 60]) {
+            const sideDepth = df.sampleDepthLocal(geo, ce + se * offsetM, cn + sn * offsetM, 0);
+            expect(sideDepth).not.toBeNull();
+            expect(sideDepth!).toBeGreaterThanOrEqual(8.5);
+            minRiverDepthM = Math.min(minRiverDepthM, sideDepth!);
+          }
+        }
+      }
+    }
+    console.log(`[soo] river channel verified: ${totalSamples} center steps, min river/shoulder depth=${minRiverDepthM.toFixed(2)}m`);
   });
 });

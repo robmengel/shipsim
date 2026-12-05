@@ -128,18 +128,18 @@ export class ChartOverlay {
             B = 168; // #d8cfa8 land
           } else {
             const h = -relElev;
-            if (h < 2.2) {
-              R = 126;
-              G = 196;
-              B = 230; // #7ec4e6 shoal danger
-            } else if (h < 4.0) {
-              R = 185;
-              G = 223;
-              B = 242; // #b9dff2
-            } else if (h < 6.5) {
-              R = 228;
-              G = 242;
-              B = 248; // #e4f2f8
+            if (h < 2.5) {
+              R = 107;
+              G = 184;
+              B = 223; // #6bb8df shoal danger (<8 ft)
+            } else if (h < 5.0) {
+              R = 163;
+              G = 212;
+              B = 237; // #a3d4ed shoal (<16 ft)
+            } else if (h < 7.8) {
+              R = 213;
+              G = 234;
+              B = 246; // #d5eaf6 marginal shoal (<25.6 ft)
             }
           }
         }
@@ -220,8 +220,8 @@ export class ChartOverlay {
     // Channel centerline
     if (this.channelLocal.length >= 2) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(192, 48, 128, 0.55)';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = 'rgba(210, 48, 138, 0.72)';
+      ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
       this.channelLocal.forEach(([e, n], i) => {

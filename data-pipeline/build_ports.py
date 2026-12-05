@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from build_tiles import SOO_CHANNEL_WAYPOINTS
+
 ROOT = Path(__file__).resolve().parent.parent
 BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
 TILE_DIR = BATHY_ROOT / "stclair"
@@ -362,14 +364,8 @@ def main() -> None:
                 {
                     "id": "soo-approach-channel",
                     "lake": "soo",
-                    "width": 200,
-                    "waypoints": [
-                        {"lat": 46.50448, "lon": -84.38016},
-                        {"lat": 46.50354, "lon": -84.36462},
-                        {"lat": 46.5026, "lon": -84.349},
-                        {"lat": 46.50166, "lon": -84.33338},
-                        {"lat": 46.50072, "lon": -84.31784},
-                    ],
+                    "width": 220,
+                    "waypoints": [{"lat": lat, "lon": lon} for lat, lon in SOO_CHANNEL_WAYPOINTS],
                 }
             )
             continue

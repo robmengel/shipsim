@@ -123,15 +123,25 @@ export class SceneManager {
     this.ocean.setWaveComponents(components, hsM);
   }
 
-  /** Places gated red nun / green can buoys along a channel polyline in local ENU coords. */
+  /** Places instanced lighted red nun / green can buoys along a channel polyline in local ENU coords. */
   setChannelBuoys(waypointsLocal: [number, number][], width = 240, spacing = 600): void {
+    const oldGeos = new Set<THREE.BufferGeometry>();
+    const oldMats = new Set<THREE.Material>();
+    this.buoyGroup.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.geometry) oldGeos.add(mesh.geometry);
+      if (mesh.material) {
+        if (Array.isArray(mesh.material)) mesh.material.forEach((m) => oldMats.add(m));
+        else oldMats.add(mesh.material);
+      }
+    });
+    oldGeos.forEach((g) => g.dispose());
+    oldMats.forEach((m) => m.dispose());
     this.buoyGroup.clear();
     if (waypointsLocal.length < 2) return;
 
-    const red = new THREE.MeshStandardMaterial({ color: '#c0281e', roughness: 0.6 });
-    const green = new THREE.MeshStandardMaterial({ color: '#1f8a3b', roughness: 0.6 });
-    const can = new THREE.CylinderGeometry(0.9, 0.9, 3.2, 16);
-    const nun = new THREE.ConeGeometry(1.0, 3.6, 16);
+    const redCoords: [number, number, number][] = [];
+    const greenCoords: [number, number, number][] = [];
 
     let carry = 0;
     for (let i = 0; i < waypointsLocal.length - 1; i++) {
@@ -155,17 +165,49 @@ export class SceneManager {
           let yLift = 0;
           if (this.lake === 'soo') {
             const [ls] = worldToLock(e, n);
-            if (Math.abs(ls) < 650) continue;
+            if (Math.abs(ls) < 700) continue;
             if (ls < 0) yLift = SOO_UPPER_POOL_M;
           }
-          const m = new THREE.Mesh(side > 0 ? nun : can, side > 0 ? red : green);
-          m.position.set(e, yLift + (side > 0 ? 1.4 : 1.2), -n);
-          this.buoyGroup.add(m);
+          if (side > 0) redCoords.push([e, yLift, -n]);
+          else greenCoords.push([e, yLift, -n]);
         }
         d += spacing;
       }
       carry = d - segLen;
     }
+
+    const addInstanced = (
+      coords: readonly [number, number, number][],
+      geom: THREE.BufferGeometry,
+      mat: THREE.Material,
+      yOffset: number,
+    ) => {
+      if (coords.length === 0) return;
+      const im = new THREE.InstancedMesh(geom, mat, coords.length);
+      im.frustumCulled = false;
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < coords.length; i++) {
+        const [x, y, z] = coords[i]!;
+        dummy.position.set(x, y + yOffset, z);
+        dummy.updateMatrix();
+        im.setMatrixAt(i, dummy.matrix);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      this.buoyGroup.add(im);
+    };
+
+    const greenMat = new THREE.MeshStandardMaterial({ color: '#1e9e44', roughness: 0.45 });
+    const greenLightMat = new THREE.MeshBasicMaterial({ color: '#55ff88' });
+    const redMat = new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 });
+    const redLightMat = new THREE.MeshBasicMaterial({ color: '#ff5247' });
+    const canGeo = new THREE.CylinderGeometry(1.4, 1.7, 4.4, 12);
+    const nunGeo = new THREE.ConeGeometry(1.65, 5.0, 12);
+    const lightGeo = new THREE.SphereGeometry(0.55, 10, 8);
+
+    addInstanced(greenCoords, canGeo, greenMat, 1.8);
+    addInstanced(greenCoords, lightGeo, greenLightMat, 4.4);
+    addInstanced(redCoords, nunGeo, redMat, 2.1);
+    addInstanced(redCoords, lightGeo, redLightMat, 4.9);
   }
 
   update(
