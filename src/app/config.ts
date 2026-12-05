@@ -66,7 +66,7 @@ export const CONFIG = {
       },
     },
   ] satisfies VesselChoice[],
-  defaultVesselId: 'huron-carrier',
+  defaultVesselId: 'edmund-fitzgerald',
   portsFile: assetUrl('data/ports/ports.json'),
   bathymetryUrl: assetUrl('data/bathymetry/stclair'),
   spawnId: 'stclair-windmill-pt',
