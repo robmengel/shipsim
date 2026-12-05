@@ -10,6 +10,45 @@ export interface TerrainPoolSplit {
   upperElevM: number;
 }
 
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+function sampleElevationSmooth(df: DepthField, fr: number, fc: number, smoothShore: boolean): number {
+  const m = df.manifest;
+  const rMax = m.rows - 1;
+  const cMax = m.cols - 1;
+  const at = (r: number, c: number): number =>
+    df.sampleGrid(Math.max(0, Math.min(rMax, r)), Math.max(0, Math.min(cMax, c))) ?? -10.0;
+
+  const r0 = Math.floor(fr);
+  const c0 = Math.floor(fc);
+  const tr = fr - r0;
+  const tc = fc - c0;
+
+  if (tr === 0 && tc === 0) {
+    const center = at(r0, c0);
+    if (!smoothShore || Math.abs(center) > 4.5) return center;
+    // Light 5-point smoothing near the waterline rounds off 93m grid staircase corners
+    return 0.5 * center + 0.125 * (at(r0 - 1, c0) + at(r0 + 1, c0) + at(r0, c0 - 1) + at(r0, c0 + 1));
+  }
+
+  const rowVals = [0, 0, 0, 0];
+  for (let dr = -1; dr <= 2; dr++) {
+    const rr = r0 + dr;
+    rowVals[dr + 1] = catmullRom(at(rr, c0 - 1), at(rr, c0), at(rr, c0 + 1), at(rr, c0 + 2), tc);
+  }
+  return catmullRom(rowVals[0]!, rowVals[1]!, rowVals[2]!, rowVals[3]!, tr);
+}
+
 export function buildTerrainMesh(
   df: DepthField,
   geo: Geo,
@@ -20,13 +59,14 @@ export function buildTerrainMesh(
 ): THREE.Mesh {
   const m = df.manifest;
   const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
+  const step = Math.max(0.5, stride);
   const rowsList: number[] = [];
-  for (let r = b.r0; r <= b.r1; r += stride) rowsList.push(r);
-  if (rowsList[rowsList.length - 1] !== b.r1) rowsList.push(b.r1);
+  for (let r = b.r0; r <= b.r1 + 1e-6; r += step) rowsList.push(Math.min(r, b.r1));
+  if (rowsList[rowsList.length - 1]! < b.r1 - 1e-4) rowsList.push(b.r1);
 
   const colsList: number[] = [];
-  for (let c = b.c0; c <= b.c1; c += stride) colsList.push(c);
-  if (colsList[colsList.length - 1] !== b.c1) colsList.push(b.c1);
+  for (let c = b.c0; c <= b.c1 + 1e-6; c += step) colsList.push(Math.min(c, b.c1));
+  if (colsList[colsList.length - 1]! < b.c1 - 1e-4) colsList.push(b.c1);
 
   const nr = rowsList.length;
   const nc = colsList.length;
@@ -39,6 +79,7 @@ export function buildTerrainMesh(
   const colGrass = new THREE.Color('#557248');
   const colUpland = new THREE.Color('#3f5939');
   const tmpCol = new THREE.Color();
+  const smoothShore = !poolSplit;
 
   for (let ir = 0; ir < nr; ir++) {
     const r = rowsList[ir]!;
@@ -47,11 +88,17 @@ export function buildTerrainMesh(
       const c = colsList[ic]!;
       const lon = m.ulLon + c * m.dLon;
       const [east, north] = geo.toLocal({ lat, lon });
-      const elev = df.sampleGrid(r, c) ?? -10.0;
+      const elev = sampleElevationSmooth(df, r, c, smoothShore);
       const relElev = elev - waterLevelM;
 
-      // Keep dry land/marshes (relElev >= 0) cleanly above y=0 water, and lakebed cleanly below.
-      let y = relElev >= 0 ? relElev + 0.35 : Math.min(relElev - 0.35, -0.6);
+      // Smooth continuous shoreline slope across y=0 (no artificial vertical staircase cliff)
+      let y: number;
+      if (relElev >= 0) {
+        const t = Math.min(relElev / 0.5, 1);
+        y = relElev + 0.15 * t * t * (3 - 2 * t);
+      } else {
+        y = relElev - 0.15 * Math.min(-relElev / 0.5, 1);
+      }
 
       if (poolSplit) {
         const s = east * poolSplit.axisE + north * poolSplit.axisN;

@@ -107,10 +107,19 @@ export class SceneManager {
       this.lake === 'soo'
         ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
         : undefined;
+    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    const stride =
+      this.lake === 'soo'
+        ? 1
+        : this.lake === 'stclair' || this.lake === 'erie'
+          ? isCoarse
+            ? 1.25
+            : 1
+          : 2;
     this.terrainMesh = buildTerrainMesh(
       this.depthField,
       this.geo,
-      this.lake === 'soo' ? 1 : 2,
+      stride,
       this.waterLevelM,
       this.bathyBounds,
       poolSplit,
