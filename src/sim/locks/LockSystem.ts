@@ -668,9 +668,7 @@ export class LockSystem {
 
   snapshot(vessels: readonly LockVesselPose[]): LockComplexSnapshot {
     const pose = this.combinedUnitPose(vessels);
-    if (!this.lastClearance && pose) {
-      this.lastClearance = this.computeClearance(this.chambers[this.activeLockId], pose, vessels);
-    }
+    this.lastClearance = pose ? this.computeClearance(this.chambers[this.activeLockId], pose, vessels) : null;
 
     const locks: LockChamberSnapshot[] = LOCK_IDS.map((id) => {
       const ch = this.chambers[id];

@@ -277,4 +277,70 @@ describe('Soo Locks (Poe & MacArthur)', () => {
     }
     console.log(`[soo] river channel verified: ${totalSamples} center steps, min river/shoulder depth=${minRiverDepthM.toFixed(2)}m`);
   });
+
+  it('recovers cleanly after a fast upbound Poe Lock gate strike, reverses into stop box, and completes mooring', () => {
+    const df = loadSooDepthField();
+    const world = new World('soo', df, 'calm', 88, 0, 'loaded');
+    // Spawn east of s = 25 so autoPrepareForSpawn opens Poe Lock UPBOUND (east gate open, west gate closed)
+    const [eStart, nStart] = lockToWorld(42, 0);
+    const llStart = world.geo.toLatLon(eStart, nStart);
+    const v = world.spawnVessel('player', tregurthaDef, {
+      lat: llStart.lat,
+      lon: llStart.lon,
+      headingDeg: 275.8,
+      speedKn: 5.5,
+    });
+
+    // Drive ahead into the closed West Gate while grazing the chamber side wall
+    world.setControls('player', { throttle: 0.6, rudder: 0, thruster: 0 });
+    let hitGate = false;
+    let minS = Infinity;
+    for (let i = 0; i < Math.round(35 / DT); i++) {
+      world.step(DT);
+      const [sNow] = worldToLock(v.state.east, v.state.north);
+      minS = Math.min(minS, sNow);
+      const clr = world.snapshot(1, false).locks!.clearance!;
+      if (clr.gateStrike) hitGate = true;
+      if (hitGate && v.state.u <= 0.05) break;
+    }
+
+    const impactSnap = world.snapshot(1, false).locks!;
+    const poeImpact = impactSnap.locks.find((l) => l.id === 'poe')!;
+    const clrImpact = impactSnap.clearance!;
+    const sBowAtImpact = clrImpact.sCenterM - 0.5 * v.L;
+    console.log(
+      `[soo] fast gate impact: sCenter=${clrImpact.sCenterM.toFixed(1)}m, sBow=${sBowAtImpact.toFixed(1)}m, fwdStop=${clrImpact.fwdStopMarginM.toFixed(1)}m, u=${(v.state.u / KNOT).toFixed(2)}kn`,
+    );
+    expect(hitGate).toBe(true);
+    expect(sBowAtImpact).toBeGreaterThan(-186);
+    expect(poeImpact.phase).toBe('ready_enter');
+    expect(clrImpact.insideChamber).toBe(true);
+
+    // Reverse off the gate (starts at full astern -1) and smoothly settle near sCenter = 0 inside stop box
+    for (let i = 0; i < Math.round(90 / DT); i++) {
+      const clr = world.snapshot(1, false).locks!.clearance!;
+      const speed = Math.hypot(v.state.u, v.state.v);
+      if (clr.insideStopBox && speed < 0.35) break;
+      // Upbound (+u moves -s): negative sCenter needs negative u (astern)
+      const targetU = Math.max(-0.9, Math.min(0.9, clr.sCenterM * 0.04));
+      const nextThrottle = Math.max(-1, Math.min(1, (targetU - v.state.u) * 1.8));
+      world.setControls('player', { throttle: nextThrottle, rudder: 0, thruster: 0 });
+      world.step(DT);
+    }
+
+    const clrBox = world.snapshot(1, false).locks!.clearance!;
+    console.log(
+      `[soo] reversed to box: sCenter=${clrBox.sCenterM.toFixed(1)}m, fwdStop=${clrBox.fwdStopMarginM.toFixed(1)}m, aftStop=${clrBox.aftStopMarginM.toFixed(1)}m, speed=${clrBox.approachSpeedMs.toFixed(2)}m/s, canMoor=${clrBox.canMoor}`,
+    );
+    expect(clrBox.sCenterM).toBeGreaterThan(minS + 5);
+    expect(clrBox.fwdStopMarginM).toBeGreaterThanOrEqual(0);
+    expect(clrBox.aftStopMarginM).toBeGreaterThanOrEqual(0);
+    expect(clrBox.insideStopBox).toBe(true);
+    expect(clrBox.canMoor).toBe(true);
+
+    world.handleLockAction('toggleMoor');
+    const mooredSnap = world.snapshot(1, false).locks!.locks.find((l) => l.id === 'poe')!;
+    expect(mooredSnap.moored).toBe(true);
+    expect(mooredSnap.phase).toBe('closing_entry');
+  });
 });

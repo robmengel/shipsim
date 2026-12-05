@@ -220,6 +220,8 @@ export class LockHud {
         return `<span class="warn">${dir} · GATES OPENING${rem}</span>`;
       case 'ready_enter':
         if (clr?.insideStopBox) return `<span class="ok">${dir} · IN STOP BOX</span>`;
+        if (clr?.insideChamber && clr.fwdStopMarginM < 0) return `<span class="warn">${dir} · PAST FWD STOP — BACK UP</span>`;
+        if (clr?.insideChamber && clr.aftStopMarginM < 0) return `<span class="warn">${dir} · PULL FORWARD INTO BOX</span>`;
         return `<span class="ok">${dir} · ENTER ON GREEN</span>`;
       case 'closing_entry':
         return `<span class="warn">${dir} · CLOSING GATES${rem}</span>`;
@@ -262,6 +264,10 @@ export class LockHud {
     if (ch.phase === 'ready_enter' || ch.phase === 'opening_entry') {
       if (clr?.insideStopBox) {
         this.actionBtn.textContent = `SLOW BELOW 0.8 kn TO TIE (${msToKn(clr.approachSpeedMs).toFixed(1)} kn)`;
+      } else if (clr?.insideChamber && clr.fwdStopMarginM < 0) {
+        this.actionBtn.textContent = 'REVERSE BEHIND FWD STOP LINE';
+      } else if (clr?.insideChamber && clr.aftStopMarginM < 0) {
+        this.actionBtn.textContent = 'PULL FORWARD PAST AFT STOP LINE';
       } else {
         this.actionBtn.textContent = `PROCEED INTO ${ch.name.toUpperCase()}`;
       }
