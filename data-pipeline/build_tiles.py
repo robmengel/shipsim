@@ -316,7 +316,8 @@ def apply_osm_shoreline_mask(
     r0 = max(0, int(math.floor((ul_lat - b["north"]) / ydim)))
     r1 = min(rows - 1, int(math.ceil((ul_lat - b["south"]) / ydim)))
     c0 = max(0, int(math.floor((b["west"] - ul_lon) / xdim)))
-    c1 = min(cols - 1, int(math.ceil((min(b["east"], -82.941) - ul_lon) / xdim)))
+    # Stop west of the OSM multipolygon's diagonal closing line across the river mouth (-82.942..-82.940)
+    c1 = min(cols - 1, int(math.ceil((min(b["east"], -82.944) - ul_lon) / xdim)))
     if r1 < r0 or c1 < c0:
         return sub
 
