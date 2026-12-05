@@ -1,7 +1,7 @@
 // Rigid-body vessel: 3DOF manoeuvring (RK4), shallow-water corrections, Barrass squat,
 // strip seakeeping (heave/pitch/roll), windage, hull-girder stress/breakup, grounding, and flooding.
 
-import { NEUTRAL_INPUT, type ControlInput, type VesselSnapshot } from '../../shared/types';
+import { NEUTRAL_INPUT, type ControlInput, type LockId, type VesselSnapshot } from '../../shared/types';
 import { DEG, RHO_FRESH } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
 import { approach, clamp, wrap2Pi } from '../core/math';
@@ -24,6 +24,8 @@ import {
 } from '../hydro/Seakeeping';
 import { DEEP_WATER_MULTIPLIERS, shallowWaterMultipliers, type ShallowMultipliers } from '../hydro/ShallowWater';
 import { computeSquat, ZERO_SQUAT } from '../hydro/Squat';
+import { computePistonDragMultiplier } from '../locks/LockPhysics';
+import type { LockSystem } from '../locks/LockSystem';
 import type { Geo } from '../world/Geo';
 import { propellerThrust } from './Propulsion';
 import { rudderForces } from './Rudder';
@@ -62,10 +64,18 @@ export interface EnvStepContext {
   addedResistanceX: number;
 }
 
+export interface LockStepContext {
+  system: LockSystem;
+  inLockId: LockId | null;
+  waterDepth: number | null;
+  pistonSurgeScale: number;
+}
+
 export interface StepContext {
   shallow: ShallowMultipliers;
   groundingCtx: GroundingStepContext | null;
   envCtx: EnvStepContext | null;
+  lockCtx: LockStepContext | null;
   sea: SeakeepingStepResult | null;
   girderStress: number;
   girderHogging: boolean;
@@ -94,6 +104,7 @@ export class Vessel {
   ukc: number | null = null;
   squat = 0;
   heave = 0;
+  surfaceY = 0;
   pitch = 0;
   roll = 0;
 
@@ -130,12 +141,23 @@ export class Vessel {
     env?: Environment | null,
     simTime = 0,
     inputOverride?: ControlInput,
+    lockSystem: LockSystem | null = null,
   ): StepContext | null {
     const { draft: designDraft, depth: depthMoulded, blockCoefficient: Cb } = this.def.dimensions;
     const st = this.state;
 
     if (depthField && geo) {
       this.depth = depthField.sampleDepthLocal(geo, st.east, st.north);
+    }
+
+    const lockWater = lockSystem
+      ? lockSystem.queryWater(st.east, st.north, this.depth, depthField?.waterLevel ?? 0)
+      : null;
+    if (lockWater) {
+      this.surfaceY = lockWater.surfaceY;
+      this.depth = lockWater.waterDepthM;
+    } else {
+      this.surfaceY = 0;
     }
 
     if (this.damage.isSunk) {
@@ -151,7 +173,8 @@ export class Vessel {
       return null;
     }
 
-    this.updateActuators(dt, inputOverride);
+    const effInput = lockSystem?.isVesselMoored(this.id) ? NEUTRAL_INPUT : inputOverride;
+    this.updateActuators(dt, effInput);
 
     const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
     const effectiveDraft = designDraft + floodSinkage;
@@ -164,7 +187,8 @@ export class Vessel {
     let girderStress = 0;
     let girderHogging = true;
 
-    if (env && dt > 0) {
+    const waveAtten = lockWater ? lockWater.waveAtten : 1;
+    if (env && dt > 0 && waveAtten > 0.01) {
       sea = stepSeakeeping(
         this.seakeeping,
         this.def,
@@ -179,12 +203,12 @@ export class Vessel {
         simTime,
         dt,
       );
-      waveHeave = sea.heave;
-      wavePitch = sea.pitch;
-      waveRoll = sea.roll;
+      waveHeave = sea.heave * waveAtten;
+      wavePitch = sea.pitch * waveAtten;
+      waveRoll = sea.roll * waveAtten;
       envCtx = {
         wind: env.sampleWind(simTime),
-        addedResistanceX: sea.addedResistanceX,
+        addedResistanceX: sea.addedResistanceX * waveAtten,
       };
       const girder = evaluateHullGirder(
         this.def,
@@ -192,11 +216,16 @@ export class Vessel {
         waveHeave,
         wavePitch,
         sea.stationEta,
-        sea.bowSlamSpeed,
+        sea.bowSlamSpeed * waveAtten,
         st.u,
       );
-      girderStress = girder.stressRatio;
+      girderStress = girder.stressRatio * waveAtten;
       girderHogging = girder.isHogging;
+    } else if (env && dt > 0) {
+      envCtx = {
+        wind: env.sampleWind(simTime),
+        addedResistanceX: 0,
+      };
     }
 
     let shallow = DEEP_WATER_MULTIPLIERS;
@@ -207,7 +236,22 @@ export class Vessel {
 
     if (depthField && geo) {
       const sample = sampleGrounding(depthField, geo, st.east, st.north, st.psi, this.L, this.B);
-      this.depth = sample.depthAtCenter;
+      if (lockSystem) {
+        const sinP = Math.sin(st.psi);
+        const cosP = Math.cos(st.psi);
+        const wl = depthField.waterLevel;
+        for (const s of sample.stations) {
+          const se = st.east + s.x * sinP + s.y * cosP;
+          const sn = st.north + s.x * cosP - s.y * sinP;
+          const sw = lockSystem.queryWater(se, sn, s.waterDepth, wl);
+          if (sw.waterDepthM !== null) {
+            s.waterDepth = Math.max(s.waterDepth, sw.waterDepthM);
+          }
+        }
+        sample.depthAtCenter = this.depth;
+      } else {
+        this.depth = sample.depthAtCenter;
+      }
 
       const sq = this.depth !== null ? computeSquat(st.u, this.depth, effectiveDraft, Cb, this.L) : ZERO_SQUAT;
       this.squat = sq.maxBowSquat;
@@ -242,11 +286,30 @@ export class Vessel {
       };
     }
 
+    const pistonSurgeScale =
+      lockWater?.inLockId !== null && lockWater?.inLockId !== undefined
+        ? computePistonDragMultiplier(
+            this.B,
+            effectiveDraft,
+            lockWater.lockWidthM,
+            lockWater.waterDepthM ?? effectiveDraft + 1,
+          )
+        : 1;
+    const lockCtx: LockStepContext | null = lockSystem
+      ? {
+          system: lockSystem,
+          inLockId: lockWater?.inLockId ?? null,
+          waterDepth: lockWater?.waterDepthM ?? this.depth,
+          pistonSurgeScale,
+        }
+      : null;
+
     this.heave = -floodSinkage + heaveMotion;
     return {
       shallow,
       groundingCtx,
       envCtx,
+      lockCtx,
       sea,
       girderStress,
       girderHogging,
@@ -274,10 +337,29 @@ export class Vessel {
         )
       : { scrapePowerW: 0, maxLocalSpeed: 0 };
 
+    const lockRes = ctx.lockCtx
+      ? ctx.lockCtx.system.computeVesselLockForces(
+          {
+            id: this.id,
+            east: this.state.east,
+            north: this.state.north,
+            psi: this.state.psi,
+            u: this.state.u,
+            v: this.state.v,
+            r: this.state.r,
+            L: this.L,
+            B: this.B,
+            massKg: this.mass,
+          },
+          ctx.lockCtx.waterDepth,
+          ctx.lockCtx.inLockId,
+        )
+      : null;
+
     stepDamageModel(
       this.damage,
-      gf.scrapePowerW,
-      gf.maxLocalSpeed,
+      gf.scrapePowerW + (lockRes?.impactPowerW ?? 0),
+      Math.max(gf.maxLocalSpeed, lockRes && lockRes.impactPowerW > 0 ? Math.hypot(this.state.u, this.state.v) : 0),
       this.ukc,
       ctx.girderStress,
       ctx.girderHogging,
@@ -297,8 +379,9 @@ export class Vessel {
     depthField?: DepthField | null,
     env?: Environment | null,
     simTime = 0,
+    lockSystem: LockSystem | null = null,
   ): void {
-    const ctx = this.prepareStep(dt, geo, depthField, env, simTime);
+    const ctx = this.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
     if (!ctx || dt <= 0) return;
     this.integrate(dt, ctx);
     this.finishDamageStep(dt, ctx);
@@ -358,6 +441,8 @@ export class Vessel {
   }
 
   totalForcesAt(
+    east: number,
+    north: number,
     psi: number,
     u: number,
     v: number,
@@ -366,8 +451,10 @@ export class Vessel {
     groundingCtx: GroundingStepContext | null,
     envCtx: EnvStepContext | null,
     hullDragScale = 1,
+    lockCtx: LockStepContext | null = null,
   ): Forces3 {
-    const f = this.forces(u, v, r, shallow, hullDragScale);
+    const pistonScale = lockCtx ? lockCtx.pistonSurgeScale : 1;
+    const f = this.forces(u, v, r, shallow, hullDragScale * pistonScale);
     if (envCtx) {
       const wf = windForces(this.def, psi, u, v, envCtx.wind.eastMs, envCtx.wind.northMs);
       f.X += wf.X + envCtx.addedResistanceX * hullDragScale;
@@ -393,12 +480,34 @@ export class Vessel {
       f.Y += gf.Y;
       f.N += gf.N;
     }
+    if (lockCtx) {
+      const lf = lockCtx.system.computeVesselLockForces(
+        { id: this.id, east, north, psi, u, v, r, L: this.L, B: this.B, massKg: this.mass },
+        lockCtx.waterDepth,
+        lockCtx.inLockId,
+      );
+      f.X += lf.forces.X;
+      f.Y += lf.forces.Y;
+      f.N += lf.forces.N;
+    }
     return f;
   }
 
   bodyDerivs(s: Vec6, ctx: StepContext, extForce?: Forces3, hullDragScale = 1): Vec6 {
-    const [, , psi, u, v, r] = s;
-    const f = this.totalForcesAt(psi, u, v, r, ctx.shallow, ctx.groundingCtx, ctx.envCtx, hullDragScale);
+    const [east, north, psi, u, v, r] = s;
+    const f = this.totalForcesAt(
+      east,
+      north,
+      psi,
+      u,
+      v,
+      r,
+      ctx.shallow,
+      ctx.groundingCtx,
+      ctx.envCtx,
+      hullDragScale,
+      ctx.lockCtx,
+    );
     if (extForce) {
       f.X += extForce.X;
       f.Y += extForce.Y;
@@ -448,6 +557,7 @@ export class Vessel {
       sog: Math.hypot(ve, vn),
       cog: wrap2Pi(Math.atan2(ve, vn)),
       heave: this.heave,
+      surfaceY: this.surfaceY,
       pitch: this.pitch,
       roll: this.roll,
       draft: this.def.dimensions.draft,

@@ -1,0 +1,213 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { FOOT, KNOT } from '../../src/shared/units';
+import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
+import { LockSystem } from '../../src/sim/locks/LockSystem';
+import {
+  SOO_LOWER_POOL_M,
+  SOO_TRANSFER_DURATION_S,
+  SOO_UPPER_POOL_M,
+  worldToLock,
+} from '../../src/sim/locks/SooLocksSpec';
+import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
+import { World } from '../../src/sim/World';
+
+const tregurthaDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
+);
+const fitzDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
+);
+
+function loadSooDepthField(): DepthField {
+  const dir = new URL('../../public/data/bathymetry/soo/', import.meta.url);
+  const manifest: BathymetryManifest = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+  const df = new DepthField(manifest);
+  for (let tr = 0; tr < manifest.tileRows; tr++) {
+    for (let tc = 0; tc < manifest.tileCols; tc++) {
+      const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
+      const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      df.setTile(tr, tc, new Int16Array(aligned));
+    }
+  }
+  return df;
+}
+
+const DT = 1 / 60;
+
+describe('Soo Locks (Poe & MacArthur)', () => {
+  it('loads soo bathymetry tiles with >= 29 ft navigable depths on both approaches', () => {
+    const df = loadSooDepthField();
+    const westDepthFt = (df.sampleDepth(46.50309, -84.3572) ?? 0) / FOOT;
+    const centerDepthFt = (df.sampleDepth(46.5026, -84.349) ?? 0) / FOOT;
+    const eastDepthFt = (df.sampleDepth(46.50211, -84.3408) ?? 0) / FOOT;
+
+    console.log(
+      `[soo] depths: west=${westDepthFt.toFixed(1)}ft, chamber=${centerDepthFt.toFixed(1)}ft, east=${eastDepthFt.toFixed(1)}ft`,
+    );
+    expect(westDepthFt).toBeGreaterThan(29);
+    expect(centerDepthFt).toBeGreaterThan(30);
+    expect(eastDepthFt).toBeGreaterThan(29);
+  });
+
+  it('checks vessel dimensions: Tregurtha fits Poe Lock only; Fitzgerald fits both Poe & MacArthur', () => {
+    const ls = new LockSystem();
+    expect(ls.vesselFits('poe', tregurthaDef.dimensions.length, tregurthaDef.dimensions.beam).fits).toBe(true);
+    expect(ls.vesselFits('macarthur', tregurthaDef.dimensions.length, tregurthaDef.dimensions.beam).fits).toBe(false);
+    expect(ls.vesselFits('poe', fitzDef.dimensions.length, fitzDef.dimensions.beam).fits).toBe(true);
+    expect(ls.vesselFits('macarthur', fitzDef.dimensions.length, fitzDef.dimensions.beam).fits).toBe(true);
+  });
+
+  it('slides cleanly along approach pier fenders and halts on closed miter gate impact', () => {
+    const df = loadSooDepthField();
+    // Test 1: graze the West Center Pier (t=+16.77) at a shallow 5 deg angle at 1.5 kn
+    const worldSlide = new World('soo', df, 'calm', 101, 0, 'loaded');
+    const slideVessel = worldSlide.spawnVessel('player', tregurthaDef, {
+      lat: 46.50304,
+      lon: -84.3548,
+      headingDeg: 100, // Gentle 5 deg convergence toward West Center Pier
+      speedKn: 1.5,
+    });
+    worldSlide.setControls('player', { throttle: 0.25, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(30 / DT); i++) {
+      worldSlide.step(DT);
+    }
+
+    const [, tSlide] = worldToLock(slideVessel.state.east, slideVessel.state.north);
+    expect(slideVessel.damage.hullIntegrity).toBeCloseTo(100, 1);
+    expect(tSlide).toBeLessThan(1.2); // Deflected cleanly north of the pier without snagging or breaking
+    expect(tSlide).toBeGreaterThan(-16); // Cushioned along pier rather than punting across basin
+
+    // Test 2: switch to MacArthur so Poe's west gate closes at s = -182.88, then drive straight into it at 4 kn
+    const worldGate = new World('soo', df, 'calm', 102, 0, 'loaded');
+    const gateVessel = worldGate.spawnVessel('player', fitzDef, {
+      lat: 46.50288,
+      lon: -84.3538,
+      headingDeg: 95,
+      speedKn: 4.0,
+    });
+    worldGate.handleLockAction('select', 'macarthur');
+    worldGate.setControls('player', { throttle: 0.4, rudder: 0, thruster: 0 });
+    let sawGateStrike = false;
+    for (let i = 0; i < Math.round(60 / DT); i++) {
+      worldGate.step(DT);
+      if (gateVessel.damage.hullIntegrity < 99.9) sawGateStrike = true;
+    }
+
+    const [sFinal] = worldToLock(gateVessel.state.east, gateVessel.state.north);
+    const maxBowPos = sFinal + fitzDef.dimensions.length / 2;
+    console.log(
+      `[soo] gate barrier: bowMaxS=${maxBowPos.toFixed(1)}m (gate=-182.9m), hull=${gateVessel.damage.hullIntegrity.toFixed(1)}%`,
+    );
+    expect(maxBowPos).toBeLessThan(-177); // Did not clip through closed west gate
+    expect(sawGateStrike).toBe(true);
+  });
+
+  it('completes a full Downbound Poe Lock transit with MV Paul R. Tregurtha (21 ft drop in 30s sim)', () => {
+    const df = loadSooDepthField();
+    const world = new World('soo', df, 'calm', 42, 0, 'loaded');
+    const v = world.spawnVessel('player', tregurthaDef, {
+      lat: 46.5026,
+      lon: -84.349,
+      headingDeg: 95,
+      speedKn: 0.2,
+    });
+
+    // Centered inside Poe Lock (105 ft beam in 110 ft chamber -> 2.5 ft clearance each side)
+    const initSnap = world.snapshot(1, false);
+    const clr = initSnap.locks?.clearance;
+    expect(clr).toBeTruthy();
+    expect(clr!.fits).toBe(true);
+    expect(clr!.insideStopBox).toBe(true);
+    expect(clr!.portClearanceM / FOOT).toBeCloseTo(2.5, 0);
+    expect(clr!.stbdClearanceM / FOOT).toBeCloseTo(2.5, 0);
+    expect(v.surfaceY).toBeCloseTo(SOO_UPPER_POOL_M, 2);
+
+    // One-button tie lines -> closes west gate (6s), drains 21 ft (30s), opens east gate (6s)
+    world.handleLockAction('toggleMoor');
+    expect(world.lockSystem!.isVesselMoored('player')).toBe(true);
+
+    // Step through gate closing + 21-ft dump + exit gate opening (44 s)
+    for (let i = 0; i < Math.round((SOO_TRANSFER_DURATION_S + 14) / DT); i++) {
+      world.step(DT);
+    }
+
+    const readySnap = world.snapshot(1, false);
+    const poe = readySnap.locks!.locks.find((l) => l.id === 'poe')!;
+    expect(poe.phase).toBe('ready_exit');
+    expect(poe.waterElevationM).toBeCloseTo(SOO_LOWER_POOL_M, 2);
+    expect(poe.westGateOpen).toBe(0);
+    expect(poe.eastGateOpen).toBeCloseTo(1, 3);
+    expect(v.surfaceY).toBeCloseTo(SOO_LOWER_POOL_M, 2);
+    expect(v.damage.isGrounded).toBe(false);
+    expect(readySnap.locks!.mooringLines.length).toBe(4);
+
+    // Cast off lines and steam out east into Lower St. Marys River
+    world.handleLockAction('toggleMoor');
+    expect(world.lockSystem!.isVesselMoored('player')).toBe(false);
+    world.setControls('player', { throttle: 0.9, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(240 / DT); i++) {
+      world.step(DT);
+    }
+
+    const [sOut] = worldToLock(v.state.east, v.state.north);
+    const finalSnap = world.snapshot(1, false);
+    const poeAfter = finalSnap.locks!.locks.find((l) => l.id === 'poe')!;
+    console.log(
+      `[soo] downbound Tregurtha exit: s=${sOut.toFixed(1)}m, surfaceY=${v.surfaceY.toFixed(2)}m, speed=${(v.state.u / KNOT).toFixed(1)}kn, phase=${poeAfter.phase}`,
+    );
+    expect(sOut).toBeGreaterThan(220);
+    expect(v.surfaceY).toBeCloseTo(SOO_LOWER_POOL_M, 2);
+    expect(v.damage.isGrounded).toBe(false);
+    expect(poeAfter.phase).toBe('idle');
+  });
+
+  it('completes an Upbound MacArthur Lock transit with SS Edmund Fitzgerald (0 -> +21 ft)', () => {
+    const df = loadSooDepthField();
+    // Spawn just east of MacArthur East approach (s = +340, t = +56.96)
+    const world = new World('soo', df, 'calm', 77, 0, 'loaded');
+    const v = world.spawnVessel('player', fitzDef, {
+      lat: 46.5019,
+      lon: -84.3446,
+      headingDeg: 275,
+      speedKn: 0.2,
+    });
+    // Place precisely on MacArthur centerline (s = 0, t = +56.96) as if entered cleanly
+    const [eCenter, nCenter] = world.geo.toLocal({ lat: 46.5026, lon: -84.349 });
+    const axRad = (95 * Math.PI) / 180;
+    const tMac = 56.96;
+    v.state.east = eCenter + tMac * Math.cos(axRad);
+    v.state.north = nCenter - tMac * Math.sin(axRad);
+    v.state.psi = (275 * Math.PI) / 180;
+    v.state.u = 0;
+
+    // Request MacArthur Lock upbound -> equalizes/opens east gate if needed
+    world.handleLockAction('select', 'macarthur');
+    for (let i = 0; i < Math.round(20 / DT); i++) world.step(DT);
+    expect(v.surfaceY).toBeCloseTo(SOO_LOWER_POOL_M, 2);
+
+    // Tie lines -> lifts 21 ft upbound -> West gate opens
+    world.handleLockAction('toggleMoor');
+    for (let i = 0; i < Math.round(45 / DT); i++) world.step(DT);
+
+    const upSnap = world.snapshot(1, false);
+    const mac = upSnap.locks!.locks.find((l) => l.id === 'macarthur')!;
+    expect(mac.phase).toBe('ready_exit');
+    expect(mac.waterElevationM).toBeCloseTo(SOO_UPPER_POOL_M, 2);
+    expect(mac.westGateOpen).toBeCloseTo(1, 3);
+    expect(v.surfaceY).toBeCloseTo(SOO_UPPER_POOL_M, 2);
+
+    // Cast off & sail west into Lake Superior upper approach
+    world.handleLockAction('toggleMoor');
+    world.setControls('player', { throttle: 0.9, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(220 / DT); i++) world.step(DT);
+
+    const [sWest] = worldToLock(v.state.east, v.state.north);
+    console.log(
+      `[soo] upbound Fitzgerald exit: s=${sWest.toFixed(1)}m, surfaceY=${v.surfaceY.toFixed(2)}m, grounded=${v.damage.isGrounded}`,
+    );
+    expect(sWest).toBeLessThan(-180);
+    expect(v.surfaceY).toBeCloseTo(SOO_UPPER_POOL_M, 2);
+    expect(v.damage.isGrounded).toBe(false);
+  });
+});

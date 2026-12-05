@@ -2,7 +2,7 @@
 // interpolates vessel pose & simTime between the last two snapshots.
 
 import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
-import type { ControlInput, LoadConditionId, VesselSnapshot, WorldSnapshot } from '../shared/types';
+import type { ControlInput, LoadConditionId, LockId, VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { clamp, lerp, lerpAngle } from '../sim/core/math';
 import type { WaveComponent } from '../sim/environment/Waves';
 import type { WeatherId } from '../sim/environment/Weather';
@@ -92,6 +92,9 @@ export class SimBridge {
   toggleCoupling(): void {
     this.send({ type: 'toggleCoupling' });
   }
+  sendLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId): void {
+    this.send({ type: 'lockAction', action, lockId });
+  }
   setTimeScale(timeScale: number): void {
     this.send({ type: 'setTimeScale', timeScale });
   }
@@ -132,6 +135,7 @@ export class SimBridge {
         north: lerp(p.north, c.north, t),
         heading: lerpAngle(p.heading, c.heading, t),
         heave: lerp(p.heave, c.heave, t),
+        surfaceY: lerp(p.surfaceY, c.surfaceY, t),
         pitch: lerp(p.pitch, c.pitch, t),
         roll: lerp(p.roll, c.roll, t),
         rudder: c.rudder.map((r, i) => lerp(p.rudder[i] ?? r, r, t)),

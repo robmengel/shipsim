@@ -50,6 +50,8 @@ export interface VesselSnapshot {
   cog: number;
   /** Vertical motions (m, rad). */
   heave: number;
+  /** Local pool / lock water surface elevation above lower datum (m). */
+  surfaceY: number;
   pitch: number;
   roll: number;
   /** Active draft (m). */
@@ -89,6 +91,80 @@ export interface CouplingSnapshot {
   hawserSpanM?: number;
 }
 
+export type LockId = 'poe' | 'macarthur';
+export type LockDirection = 'downbound' | 'upbound';
+export type LockSignal = 'red' | 'amber' | 'green';
+export type LockPhase =
+  | 'idle'
+  | 'equalizing_entry'
+  | 'opening_entry'
+  | 'ready_enter'
+  | 'closing_entry'
+  | 'transferring'
+  | 'opening_exit'
+  | 'ready_exit';
+
+export interface LockChamberSnapshot {
+  id: LockId;
+  name: string;
+  lengthM: number;
+  widthM: number;
+  sillDepthM: number;
+  tCenterM: number;
+  phase: LockPhase;
+  direction: LockDirection;
+  /** Chamber water surface elevation above lower pool (0..6.40 m). */
+  waterElevationM: number;
+  /** 0 = closed, 1 = fully open in wall recesses. */
+  westGateOpen: number;
+  eastGateOpen: number;
+  westSignal: LockSignal;
+  eastSignal: LockSignal;
+  /** 0..1 progress of current gate/fill/empty step. */
+  progress: number;
+  /** Remaining seconds at 1x sim speed for current timed phase. */
+  remainingS: number;
+  moored: boolean;
+}
+
+export interface LockClearanceSnapshot {
+  lockId: LockId;
+  fits: boolean;
+  fitReason?: string;
+  /** Signed longitudinal position of ship center in lock frame (m). */
+  sCenterM: number;
+  /** Lateral offset from lock centerline (m, + right/south when downbound). */
+  tOffsetM: number;
+  /** Clearances to port & starboard lock walls (m; negative = rubbing/wall contact). */
+  portClearanceM: number;
+  stbdClearanceM: number;
+  /** Distance from bow to forward stop stripe & stern to aft stop stripe (m; > 0 = inside box). */
+  fwdStopMarginM: number;
+  aftStopMarginM: number;
+  insideChamber: boolean;
+  insideStopBox: boolean;
+  canMoor: boolean;
+  canCastOff: boolean;
+  approachSpeedMs: number;
+  wallContact: boolean;
+  gateStrike: boolean;
+  /** Distance from lock center (m). */
+  distToLockM: number;
+}
+
+export interface LockComplexSnapshot {
+  originHeadingDeg: number;
+  upperPoolM: number;
+  lowerPoolM: number;
+  /** Simulated full 21-ft transfer duration at 1x (30 s; ~10–12 min IRL). */
+  transferDurationS: number;
+  activeLockId: LockId;
+  locks: LockChamberSnapshot[];
+  clearance: LockClearanceSnapshot | null;
+  /** World ENU endpoints [shipE, shipN, shipY, bollardE, bollardN, bollardY] for 3D mooring lines when moored. */
+  mooringLines: [number, number, number, number, number, number][];
+}
+
 export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
@@ -101,4 +177,5 @@ export interface WorldSnapshot {
   loadId: LoadConditionId;
   vessels: VesselSnapshot[];
   couplings: CouplingSnapshot[];
+  locks?: LockComplexSnapshot;
 }

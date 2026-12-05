@@ -114,7 +114,7 @@ export class CameraRig {
     const target =
       this.focusForwardM !== 0
         ? ship.localToWorld(this.tmp.set(0, focusY, -this.focusForwardM))
-        : this.tmp.copy(ship.position).setY(focusY);
+        : this.tmp.copy(ship.position).setY(ship.position.y + focusY);
 
     switch (this.mode) {
       case 'orbit': {
@@ -144,9 +144,9 @@ export class CameraRig {
         break;
       }
       case 'top': {
-        this.camera.position.set(target.x, this.topHeight, target.z + 0.01);
+        this.camera.position.set(target.x, ship.position.y + this.topHeight, target.z + 0.01);
         this.camera.up.set(0, 0, -1); // north up
-        this.camera.lookAt(target.x, 0, target.z);
+        this.camera.lookAt(target.x, ship.position.y, target.z);
         break;
       }
     }

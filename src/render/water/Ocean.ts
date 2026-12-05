@@ -18,6 +18,10 @@ uniform vec4 uWaveB[MAX_WAVES]; // (omega, phase, steepness, unused)
 uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds; // (xMin, zMin, invWidth, invDepth)
 uniform float uHasBathy;
+uniform float uPoolSplitActive;
+uniform vec4 uPoolAxis;   // (axisE, axisN, upperElevM, 0)
+uniform vec4 uPoeCutout;  // (sMin, sMax, tMin, tMax)
+uniform vec4 uMacCutout;  // (sMin, sMax, tMin, tMax)
 varying vec3 vWorld;
 varying float vEta;
 
@@ -33,11 +37,20 @@ void main() {
     }
   }
 
+  vec2 enu = vec2(baseWp.x, -baseWp.z);
+  if (uPoolSplitActive > 0.5) {
+    float s = dot(enu, uPoolAxis.xy);
+    float t = dot(enu, vec2(uPoolAxis.y, -uPoolAxis.x));
+    baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
+    if (abs(s) < 680.0 && t > -85.0 && t < 115.0) {
+      shoreAtten *= 0.12;
+    }
+  }
+
   float distCam = length(cameraPosition.xz - baseWp.xz);
   float distAtten = 1.0 - smoothstep(1600.0, 3800.0, distCam);
   float atten = shoreAtten * distAtten;
 
-  vec2 enu = vec2(baseWp.x, -baseWp.z);
   vec3 disp = vec3(0.0);
 
   if (atten > 0.001) {
@@ -83,6 +96,10 @@ uniform float uGrid;
 uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds;
 uniform float uHasBathy;
+uniform float uPoolSplitActive;
+uniform vec4 uPoolAxis;
+uniform vec4 uPoeCutout;
+uniform vec4 uMacCutout;
 varying vec3 vWorld;
 varying float vEta;
 
@@ -111,6 +128,15 @@ float gridLine(vec2 p, float spacing) {
 }
 
 void main() {
+  if (uPoolSplitActive > 0.5) {
+    vec2 wEnu = vec2(vWorld.x, -vWorld.z);
+    float fs = dot(wEnu, uPoolAxis.xy);
+    float ft = dot(wEnu, vec2(uPoolAxis.y, -uPoolAxis.x));
+    bool inPoe = fs > uPoeCutout.x && fs < uPoeCutout.y && ft > uPoeCutout.z && ft < uPoeCutout.w;
+    bool inMac = fs > uMacCutout.x && fs < uMacCutout.y && ft > uMacCutout.z && ft < uMacCutout.w;
+    if (inPoe || inMac) discard;
+  }
+
   vec3 toCam = cameraPosition - vWorld;
   float dist = length(toCam);
   vec3 V = toCam / dist;
@@ -259,6 +285,10 @@ export class Ocean {
       uBathyTex: { value: this.bathyTex },
       uBathyBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
       uHasBathy: { value: 0 },
+      uPoolSplitActive: { value: 0 },
+      uPoolAxis: { value: new THREE.Vector4(1, 0, 0, 0) },
+      uPoeCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uMacCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
     };
 
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
@@ -340,5 +370,24 @@ export class Ocean {
 
   setGrid(on: boolean): void {
     this.uniforms['uGrid']!.value = on ? 1 : 0;
+  }
+
+  setPoolSplit(
+    config: {
+      axisE: number;
+      axisN: number;
+      upperElevM: number;
+      poeCutout: [number, number, number, number];
+      macCutout: [number, number, number, number];
+    } | null,
+  ): void {
+    if (!config) {
+      this.uniforms['uPoolSplitActive']!.value = 0;
+      return;
+    }
+    this.uniforms['uPoolSplitActive']!.value = 1;
+    (this.uniforms['uPoolAxis']!.value as THREE.Vector4).set(config.axisE, config.axisN, config.upperElevM, 0);
+    (this.uniforms['uPoeCutout']!.value as THREE.Vector4).set(...config.poeCutout);
+    (this.uniforms['uMacCutout']!.value as THREE.Vector4).set(...config.macCutout);
   }
 }

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 OUT_ROOT = ROOT / "public" / "data" / "bathymetry"
 
-LAKE_ORDER = ("stclair", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
 LAKE_SPECS: dict[str, dict] = {
     "stclair": {
         "dataset": "erie",
@@ -22,6 +22,15 @@ LAKE_SPECS: dict[str, dict] = {
         "west": -83.06,
         "east": -82.38,
         "keep_all_tiles": True,
+    },
+    "soo": {
+        "dataset": "superior",
+        "north": 46.56,
+        "south": 46.42,
+        "west": -84.50,
+        "east": -84.24,
+        "keep_all_tiles": True,
+        "soo_postprocess": True,
     },
     "erie": {"dataset": "erie"},
     "huron": {"dataset": "huron"},
@@ -74,6 +83,54 @@ def find_water_bounds(
     )
 
 
+def postprocess_soo_grid(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+) -> np.ndarray:
+    """Datum-correct the Lower St. Marys River (+6.40 m relative to Superior datum)
+    and carve engineered approach canals / lock slot for Sault Ste. Marie."""
+    rows, cols = sub.shape
+    lat0, lon0 = 46.5026, -84.3490
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    cos_lat0 = math.cos(lat0 * d2r)
+    bearing = 95.0 * d2r
+    ax_e, ax_n = math.sin(bearing), math.cos(bearing)
+    st_e, st_n = math.cos(bearing), -math.sin(bearing)
+
+    lats = ul_lat - np.arange(rows, dtype=np.float64)[:, None] * ydim
+    lons = ul_lon + np.arange(cols, dtype=np.float64)[None, :] * xdim
+    east = (lons - lon0) * d2r * r_earth * cos_lat0
+    north = (lats - lat0) * d2r * r_earth
+    s = east * ax_e + north * ax_n
+    t = east * st_e + north * st_n
+
+    out = sub.copy()
+    valid = out != nodata
+
+    # Lower St. Marys (east of spillway/locks): offset NOAA Superior datum (+6.40 m) into lower pool.
+    lower_water = valid & (out < 0) & (s >= 0)
+    out[lower_water] = np.minimum(out[lower_water] + 6.40, -0.5)
+
+    # Carve/deepen West Approach Canal (-4200 <= s <= 0, centered on locks).
+    td = np.abs(t - 20.0)
+    w_west = np.clip((195.0 - td) / 90.0, 0.0, 1.0) * ((s >= -4200.0) & (s <= 0.0) & valid)
+    out = np.where(w_west > 0.05, np.minimum(out, -9.5 * w_west + (1.0 - w_west) * out), out)
+
+    # Carve/deepen East Approach Canal (0 <= s <= 3500).
+    w_east = np.clip((195.0 - td) / 90.0, 0.0, 1.0) * ((s > 0.0) & (s <= 3500.0) & valid)
+    out = np.where(w_east > 0.05, np.minimum(out, -9.2 * w_east + (1.0 - w_east) * out), out)
+
+    # Engineered concrete lock slot floor (-250 <= s <= 250, -45 <= t <= 95).
+    lock_slot = valid & (s >= -250.0) & (s <= 250.0) & (t >= -45.0) & (t <= 95.0)
+    out[lock_slot] = -9.75
+    return out
+
+
 def build_lake(lake: str) -> None:
     if lake not in LAKE_SPECS:
         raise ValueError(f"Unsupported lake '{lake}'. Configured: {', '.join(LAKE_SPECS)}")
@@ -109,6 +166,9 @@ def build_lake(lake: str) -> None:
     rows, cols = sub.shape
     ul_lat = uly - r0 * ydim
     ul_lon = ulx + c0 * xdim
+
+    if spec.get("soo_postprocess"):
+        sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]

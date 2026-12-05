@@ -2,12 +2,14 @@
 // Coordinate mapping: sim ENU (east, north, up) -> three (x = east, y = up, z = -north).
 
 import * as THREE from 'three';
-import type { CouplingSnapshot, VesselSnapshot } from '../shared/types';
+import type { CouplingSnapshot, LockComplexSnapshot, VesselSnapshot } from '../shared/types';
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import type { WaveComponent } from '../sim/environment/Waves';
+import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
-import type { Geo } from '../sim/world/Geo';
+import type { Geo, LakeId } from '../sim/world/Geo';
+import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildTerrainMesh } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
@@ -27,6 +29,8 @@ export class SceneManager {
   private geo: Geo | null = null;
   private waterLevelM = 0;
   private bathyBounds: GridBounds | undefined;
+  private lake: LakeId = 'stclair';
+  private sooLocks: SooLocksVisual | null = null;
   private readonly hawserLine: THREE.Line;
   private readonly hawserMat: THREE.LineBasicMaterial;
   private readonly hawserPos = new Float32Array((HAWSER_SEGS + 1) * 3);
@@ -65,6 +69,33 @@ export class SceneManager {
     this.rebuildBathymetryVisuals();
   }
 
+  setLake(lake: LakeId): void {
+    const wantsSoo = lake === 'soo';
+    if (this.lake === lake && wantsSoo === Boolean(this.sooLocks)) return;
+    this.lake = lake;
+    if (wantsSoo) {
+      if (!this.sooLocks) {
+        this.sooLocks = new SooLocksVisual();
+        this.scene.add(this.sooLocks.group);
+      }
+      this.ocean.setPoolSplit({
+        axisE: SOO_AXIS_E,
+        axisN: SOO_AXIS_N,
+        upperElevM: SOO_UPPER_POOL_M,
+        poeCutout: [-183.2, 183.2, -16.8, 16.8],
+        macCutout: [-122.2, 122.2, 44.7, 69.2],
+      });
+    } else {
+      if (this.sooLocks) {
+        this.scene.remove(this.sooLocks.group);
+        this.sooLocks.dispose();
+        this.sooLocks = null;
+      }
+      this.ocean.setPoolSplit(null);
+    }
+    this.rebuildBathymetryVisuals();
+  }
+
   private rebuildBathymetryVisuals(): void {
     if (!this.depthField || !this.geo) return;
     if (this.terrainMesh) {
@@ -72,7 +103,18 @@ export class SceneManager {
       this.terrainMesh.geometry.dispose();
       (this.terrainMesh.material as THREE.Material).dispose();
     }
-    this.terrainMesh = buildTerrainMesh(this.depthField, this.geo, 2, this.waterLevelM, this.bathyBounds);
+    const poolSplit =
+      this.lake === 'soo'
+        ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
+        : undefined;
+    this.terrainMesh = buildTerrainMesh(
+      this.depthField,
+      this.geo,
+      2,
+      this.waterLevelM,
+      this.bathyBounds,
+      poolSplit,
+    );
     this.scene.add(this.terrainMesh);
     this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds);
   }
@@ -110,8 +152,14 @@ export class SceneManager {
         for (const side of [1, -1]) {
           const e = ce + se * side * (width / 2);
           const n = cn + sn * side * (width / 2);
+          let yLift = 0;
+          if (this.lake === 'soo') {
+            const [ls] = worldToLock(e, n);
+            if (Math.abs(ls) < 650) continue;
+            if (ls < 0) yLift = SOO_UPPER_POOL_M;
+          }
           const m = new THREE.Mesh(side > 0 ? nun : can, side > 0 ? red : green);
-          m.position.set(e, side > 0 ? 1.4 : 1.2, -n);
+          m.position.set(e, yLift + (side > 0 ? 1.4 : 1.2), -n);
           this.buoyGroup.add(m);
         }
         d += spacing;
@@ -125,6 +173,7 @@ export class SceneManager {
     couplings: readonly CouplingSnapshot[],
     simTime: number,
     camera: THREE.Camera,
+    locks?: LockComplexSnapshot,
   ): void {
     const activeIds = new Set(vessels.map((v) => v.id));
     for (const [id, info] of this.vessels) {
@@ -163,7 +212,7 @@ export class SceneManager {
       }
 
       const g = info.group;
-      g.position.set(v.east, v.heave, -v.north);
+      g.position.set(v.east, v.surfaceY + v.heave, -v.north);
       g.rotation.set(v.pitch, -v.heading, -v.roll, 'YXZ');
       info.rudders.forEach((r, i) => (r.rotation.y = v.rudder[i] ?? 0));
 
@@ -183,6 +232,7 @@ export class SceneManager {
       g.updateMatrixWorld(true);
     }
 
+    this.sooLocks?.update(locks, simTime);
     this.updateHawserVisual(couplings);
     this.sky.follow(camera);
     this.ocean.update(simTime, camera);
@@ -215,11 +265,12 @@ export class SceneManager {
     const slack = Math.max(wireLen - dist, 0);
     const sag = Math.sqrt(Math.max(0.375 * wireLen * slack, 0));
 
+    const waterFloor = Math.min(tugInfo.group.position.y, bargeInfo.group.position.y) + 0.12;
     for (let i = 0; i <= HAWSER_SEGS; i++) {
       const s = i / HAWSER_SEGS;
       const px = THREE.MathUtils.lerp(a.x, b.x, s);
       const pz = THREE.MathUtils.lerp(a.z, b.z, s);
-      const py = Math.max(THREE.MathUtils.lerp(a.y, b.y, s) - 4 * sag * s * (1 - s), 0.12);
+      const py = Math.max(THREE.MathUtils.lerp(a.y, b.y, s) - 4 * sag * s * (1 - s), waterFloor);
       this.hawserPos[i * 3] = px;
       this.hawserPos[i * 3 + 1] = py;
       this.hawserPos[i * 3 + 2] = pz;

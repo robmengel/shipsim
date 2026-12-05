@@ -21,6 +21,7 @@ export const assetUrl = (path: string): string => `${BASE_URL}${path.replace(/^\
 
 export const LAKE_LABELS: Record<LakeId, string> = {
   stclair: 'Lake St. Clair',
+  soo: 'Soo Locks (St. Marys River)',
   erie: 'Lake Erie',
   huron: 'Lake Huron',
   michigan: 'Lake Michigan',

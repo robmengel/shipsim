@@ -1,11 +1,12 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
 import type { SpawnSpec } from '../shared/messages';
-import type { ControlInput, CouplingType, LoadConditionId, WorldSnapshot } from '../shared/types';
+import type { ControlInput, CouplingType, LoadConditionId, LockId, WorldSnapshot } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
+import { LockSystem, type LockVesselPose } from './locks/LockSystem';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { applyLoadCondition } from './vessel/Loading';
 import { Vessel } from './vessel/Vessel';
@@ -40,6 +41,7 @@ export class World {
   private readonly baseUnitDefs = new Map<string, UnitSpawnBase>();
   depthField: DepthField | null = null;
   readonly env: Environment;
+  readonly lockSystem: LockSystem | null;
   waterLevelM: number;
   loadId: LoadConditionId;
 
@@ -57,6 +59,7 @@ export class World {
     this.depthField = depthField;
     if (this.depthField) this.depthField.waterLevel = waterLevelM;
     this.env = new Environment(weather, seed);
+    this.lockSystem = lake === 'soo' ? new LockSystem() : null;
   }
 
   setDepthField(df: DepthField | null): void {
@@ -119,12 +122,47 @@ export class World {
     for (const unit of this.units.values()) {
       unitVesselIds.add(unit.tug.id);
       unitVesselIds.add(unit.bargeId);
-      unit.step(0, this.geo, this.depthField, this.env, this.time);
+      unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     }
     for (const [id, v] of this.vessels) {
       if (!unitVesselIds.has(id)) {
-        v.step(0, this.geo, this.depthField, this.env, this.time);
+        v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
       }
+    }
+  }
+
+  private lockPoses(): LockVesselPose[] {
+    const poses: LockVesselPose[] = [];
+    for (const v of this.vessels.values()) {
+      poses.push({
+        id: v.id,
+        east: v.state.east,
+        north: v.state.north,
+        psi: v.state.psi,
+        u: v.state.u,
+        v: v.state.v,
+        r: v.state.r,
+        L: v.L,
+        B: v.B,
+        massKg: v.mass,
+        setThrottle: (t: number) => {
+          v.input.throttle = t;
+        },
+      });
+    }
+    return poses;
+  }
+
+  handleLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId): void {
+    if (!this.lockSystem) return;
+    const poses = this.lockPoses();
+    const primary = poses[0];
+    if (action === 'select' && lockId) {
+      this.lockSystem.selectLock(lockId, poses);
+    } else if (action === 'request' && primary) {
+      this.lockSystem.requestLock(lockId ?? 'poe', primary.east, primary.north, primary.L, primary.B, primary.psi);
+    } else if (action === 'toggleMoor') {
+      this.lockSystem.toggleMoor(poses);
     }
   }
 
@@ -140,9 +178,10 @@ export class World {
       v: 0,
       r: 0,
     });
-    if (this.depthField) {
-      // Populate initial depth/UKC immediately for the first snapshot.
-      v.step(0, this.geo, this.depthField, this.env, this.time);
+    this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B);
+    if (this.depthField || this.lockSystem) {
+      // Populate initial depth/UKC/surfaceY immediately for the first snapshot.
+      v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     }
     this.vessels.set(id, v);
     return v;
@@ -167,7 +206,9 @@ export class World {
       { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
       hawserLengthM,
     );
-    unit.step(0, this.geo, this.depthField, this.env, this.time);
+    const spanLen = unit.tug.L + unit.barge.L;
+    this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B));
+    unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     this.units.set(id, unit);
     this.vessels.set(unit.tug.id, unit.tug);
     this.vessels.set(unit.bargeId, unit.barge);
@@ -188,21 +229,23 @@ export class World {
   }
 
   step(dt: number): void {
+    this.lockSystem?.step(dt, this.lockPoses());
     const unitVesselIds = new Set<string>();
     for (const unit of this.units.values()) {
       unitVesselIds.add(unit.tug.id);
       unitVesselIds.add(unit.bargeId);
-      unit.step(dt, this.geo, this.depthField, this.env, this.time);
+      unit.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     }
     for (const [id, v] of this.vessels) {
       if (!unitVesselIds.has(id)) {
-        v.step(dt, this.geo, this.depthField, this.env, this.time);
+        v.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
       }
     }
     this.time += dt;
   }
 
   snapshot(timeScale: number, paused: boolean): WorldSnapshot {
+    const lockSnap = this.lockSystem ? this.lockSystem.snapshot(this.lockPoses()) : undefined;
     return {
       simTime: this.time,
       timeScale,
@@ -215,6 +258,7 @@ export class World {
       loadId: this.loadId,
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
       couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
+      ...(lockSnap ? { locks: lockSnap } : {}),
     };
   }
 }

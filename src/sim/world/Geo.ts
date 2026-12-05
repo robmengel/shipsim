@@ -11,6 +11,7 @@ export interface LatLon {
 
 export const LAKE_ORIGINS = {
   stclair: { lat: 42.45, lon: -82.7 },
+  soo: { lat: 46.5026, lon: -84.349 },
   superior: { lat: 47.7, lon: -87.5 },
   michigan: { lat: 43.9, lon: -87.1 },
   huron: { lat: 44.8, lon: -82.4 },

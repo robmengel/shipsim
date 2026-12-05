@@ -4,12 +4,19 @@ import * as THREE from 'three';
 import type { DepthField, GridBounds } from '../../sim/bathymetry/DepthField';
 import type { Geo } from '../../sim/world/Geo';
 
+export interface TerrainPoolSplit {
+  axisE: number;
+  axisN: number;
+  upperElevM: number;
+}
+
 export function buildTerrainMesh(
   df: DepthField,
   geo: Geo,
   stride = 2,
   waterLevelM = 0,
   bounds?: GridBounds,
+  poolSplit?: TerrainPoolSplit,
 ): THREE.Mesh {
   const m = df.manifest;
   const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
@@ -44,7 +51,17 @@ export function buildTerrainMesh(
       const relElev = elev - waterLevelM;
 
       // Keep dry land/marshes (relElev >= 0) cleanly above y=0 water, and lakebed cleanly below.
-      const y = relElev >= 0 ? relElev + 0.35 : Math.min(relElev - 0.35, -0.6);
+      let y = relElev >= 0 ? relElev + 0.35 : Math.min(relElev - 0.35, -0.6);
+
+      if (poolSplit) {
+        const s = east * poolSplit.axisE + north * poolSplit.axisN;
+        const t = east * poolSplit.axisN - north * poolSplit.axisE;
+        const u = Math.max(0, Math.min(1, (25 - s) / 50));
+        y += poolSplit.upperElevM * u * u * (3 - 2 * u);
+        if (s >= -220 && s <= 220 && t >= -35 && t <= 90) {
+          y = -15.0;
+        }
+      }
 
       const idx = ir * nc + ic;
       positions[idx * 3] = east;

@@ -17,6 +17,7 @@ import { CONFIG } from '../app/config';
 export type UiAction =
   | 'camera'
   | 'toggleCoupling'
+  | 'lockAction'
   | 'timeUp'
   | 'timeDown'
   | 'timeCycle'
@@ -30,6 +31,7 @@ export type UiAction =
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
   KeyU: 'toggleCoupling',
+  KeyL: 'lockAction',
   BracketRight: 'timeUp',
   BracketLeft: 'timeDown',
   KeyP: 'pause',

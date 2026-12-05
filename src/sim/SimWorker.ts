@@ -142,6 +142,9 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
       case 'toggleCoupling':
         world?.toggleCoupling(PLAYER_ID);
         break;
+      case 'lockAction':
+        world?.handleLockAction(msg.action, msg.lockId);
+        break;
       case 'setTimeScale':
         timeScale = msg.timeScale;
         break;

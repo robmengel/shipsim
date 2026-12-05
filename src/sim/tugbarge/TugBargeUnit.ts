@@ -7,6 +7,7 @@ import type { DepthField } from '../bathymetry/DepthField';
 import { wrap2Pi, wrapPi } from '../core/math';
 import type { Environment } from '../environment/Environment';
 import type { Forces3 } from '../hydro/Maneuvering';
+import type { LockSystem } from '../locks/LockSystem';
 import { Vessel, type StepContext, type Vec6 } from '../vessel/Vessel';
 import type { VesselDefinition } from '../vessel/VesselDefinition';
 import type { Geo } from '../world/Geo';
@@ -165,12 +166,13 @@ export class TugBargeUnit {
     depthField?: DepthField | null,
     env?: Environment | null,
     simTime = 0,
+    lockSystem: LockSystem | null = null,
   ): void {
     if (!this.isNotchCoupled) {
       this.barge.setInput(NEUTRAL_INPUT);
     }
-    const tugCtx = this.tug.prepareStep(dt, geo, depthField, env, simTime);
-    const bargeCtx = this.barge.prepareStep(dt, geo, depthField, env, simTime);
+    const tugCtx = this.tug.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
+    const bargeCtx = this.barge.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
 
     // Mirror remote barge bow thruster actuator onto tug for clean HUD/snapshot readout.
     this.tug.act.thruster = this.isNotchCoupled ? this.barge.act.thruster : 0;
@@ -298,11 +300,27 @@ export class TugBargeUnit {
     const det = Math.max(My * Izz - Sy * Sy, 1);
 
     const compDerivs = (s: Vec6): Vec6 => {
-      const [, , psi, uc, vc, r] = s;
+      const [ce, cn, psi, uc, vc, r] = s;
+      const sinP = Math.sin(psi);
+      const cosP = Math.cos(psi);
       const vB = vc + r * xB;
       const vT = vc + r * xT;
-      const fB = b.totalForcesAt(psi, uc, vB, r, bargeCtx.shallow, bargeCtx.groundingCtx, bargeCtx.envCtx, 1);
+      const fB = b.totalForcesAt(
+        ce + xB * sinP,
+        cn + xB * cosP,
+        psi,
+        uc,
+        vB,
+        r,
+        bargeCtx.shallow,
+        bargeCtx.groundingCtx,
+        bargeCtx.envCtx,
+        1,
+        bargeCtx.lockCtx,
+      );
       const fT = t.totalForcesAt(
+        ce + xT * sinP,
+        cn + xT * cosP,
         psi,
         uc,
         vT,
@@ -311,6 +329,7 @@ export class TugBargeUnit {
         tugCtx.groundingCtx,
         tugCtx.envCtx,
         SHELTERED_TUG_DRAG_SCALE,
+        tugCtx.lockCtx,
       );
       const xTot = fB.X + fT.X;
       const yTot = fB.Y + fT.Y;
@@ -356,6 +375,8 @@ export class TugBargeUnit {
 
     // Exact Newton-Euler horizontal pin reaction on tug at end of step.
     const fT = t.totalForcesAt(
+      ts.east,
+      ts.north,
       psiNew,
       ucNew,
       ts.v,
@@ -364,6 +385,7 @@ export class TugBargeUnit {
       tugCtx.groundingCtx,
       tugCtx.envCtx,
       SHELTERED_TUG_DRAG_SCALE,
+      tugCtx.lockCtx,
     );
     const [, , , du, dv, dr] = k4;
     const xReqT = mtx * du - mty * ts.v * rNew;

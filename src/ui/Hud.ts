@@ -100,6 +100,7 @@ X        engine stop
 A/D ←/→  wheel (hold)
 Space    rudder midships
 Q/E      bow thruster port/stbd
+L        lock / tie lines
 U        uncouple / couple
 C camera   [ ] time   P pause
 M chart    -/= zoom   R reset

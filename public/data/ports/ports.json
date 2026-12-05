@@ -37,6 +37,33 @@
       "notes": "Shallow bay ~2.5 m (8 ft); good for squat and grounding."
     },
     {
+      "id": "soo-west-approach",
+      "name": "Soo Locks — West Approach (Downbound · +21 ft Upper Pool)",
+      "lake": "soo",
+      "lat": 46.50309,
+      "lon": -84.3572,
+      "headingDeg": 95,
+      "notes": "Upper St. Marys River (+21.0 ft pool), West Center Pier approach into Poe Lock (31 ft depth)."
+    },
+    {
+      "id": "soo-east-approach",
+      "name": "Soo Locks — East Approach (Upbound · Lower Pool)",
+      "lake": "soo",
+      "lat": 46.50211,
+      "lon": -84.3408,
+      "headingDeg": 275,
+      "notes": "Lower St. Marys River, East Center Pier approach into Poe/MacArthur Locks (30 ft depth)."
+    },
+    {
+      "id": "soo-poe-chamber",
+      "name": "Soo Locks — Inside Poe Lock (Downbound Ready)",
+      "lake": "soo",
+      "lat": 46.5026,
+      "lon": -84.349,
+      "headingDeg": 95,
+      "notes": "Centered in the 1,200 x 110 ft Poe Lock chamber ready to tie lines (L) and lock down 21 ft."
+    },
+    {
       "id": "erie-detroit-river",
       "name": "Detroit River Light (Downbound) (27 ft)",
       "lake": "erie",
@@ -298,6 +325,18 @@
           "lat": 42.5425,
           "lon": -82.66
         }
+      ]
+    },
+    {
+      "id": "soo-approach-channel",
+      "lake": "soo",
+      "width": 200,
+      "waypoints": [
+        { "lat": 46.50448, "lon": -84.38016 },
+        { "lat": 46.50354, "lon": -84.36462 },
+        { "lat": 46.5026, "lon": -84.349 },
+        { "lat": 46.50166, "lon": -84.33338 },
+        { "lat": 46.50072, "lon": -84.31784 }
       ]
     }
   ]

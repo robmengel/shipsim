@@ -20,6 +20,7 @@ import { Geo, LAKE_ORIGINS } from '../sim/world/Geo';
 import type { PortsFile, PortSpawn } from '../sim/world/Ports';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { Hud } from '../ui/Hud';
+import { LockHud } from '../ui/LockHud';
 import { Menu } from '../ui/Menu';
 import { bathymetryUrlForLake, CONFIG, type VesselChoice } from './config';
 import { SimBridge, type VesselTarget } from './SimBridge';
@@ -51,6 +52,7 @@ export class Game {
   private readonly resolvedChoices = new Map<string, ResolvedVessel>();
   private controls!: Controls;
   private hud!: Hud;
+  private lockHud!: LockHud;
   private chart!: ChartOverlay;
   private ports!: PortsFile;
   private currentChoice!: VesselChoice;
@@ -153,6 +155,7 @@ export class Game {
       onThruster: (val) => this.controls.setTouchThruster(val),
       onAction: (a) => this.controls.triggerAction(a),
     });
+    this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
     this.chart = new ChartOverlay(this.hud.root);
     if (window.innerWidth <= 600) this.chart.setVisible(false);
 
@@ -209,6 +212,8 @@ export class Game {
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
+    this.scene.setLake(spawn.lake);
+    this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
 
     const channel = this.ports.channels?.find((c) => c.lake === spawn.lake);
     const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
@@ -295,6 +300,8 @@ export class Game {
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
+    this.scene.setLake(spawn.lake);
+    this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
     this.bridge.respawn(
       { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
       this.currentResolved.target,
@@ -321,6 +328,17 @@ export class Game {
       case 'toggleCoupling':
         this.bridge.toggleCoupling();
         break;
+      case 'lockAction': {
+        const locks = this.bridge.latest?.locks;
+        if (!locks) break;
+        const activeCh = locks.locks.find((l) => l.id === locks.activeLockId);
+        if (locks.clearance?.canCastOff || locks.clearance?.canMoor || activeCh?.moored) {
+          this.bridge.sendLockAction('toggleMoor');
+        } else {
+          this.bridge.sendLockAction('request', locks.activeLockId);
+        }
+        break;
+      }
       case 'timeUp':
       case 'timeDown': {
         const n = CONFIG.timeScales.length;
@@ -369,7 +387,7 @@ export class Game {
     const simTime = this.bridge.interpolatedSimTime(interpNow);
     const world = this.bridge.latest;
     const couplings = world?.couplings ?? [];
-    this.scene.update(vessels, couplings, simTime, this.renderer.camera);
+    this.scene.update(vessels, couplings, simTime, this.renderer.camera, world?.locks);
 
     const activeNotch = couplings.find(
       (c) => (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
@@ -391,6 +409,7 @@ export class Game {
       }
     }
     this.hud.update(world, playerSnap, this.cameraRig.mode);
+    this.lockHud.update(world?.locks, playerSnap);
     this.chart.update(playerSnap, world ?? undefined);
     this.renderer.render(this.scene.scene);
     requestAnimationFrame((t) => this.frame(t));
