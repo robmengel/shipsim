@@ -331,7 +331,7 @@ export class Ocean {
         const enc = Math.round(Math.min(Math.max(depth / 10, 0), 1) * 255);
         const idx = (ir * cols + ic) * 4;
         pixels[idx] = enc;
-        pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.8 ? 255 : 0;
+        pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.55 ? 255 : 0;
         pixels[idx + 2] = enc;
         pixels[idx + 3] = 255;
       }

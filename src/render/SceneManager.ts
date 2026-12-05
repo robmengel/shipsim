@@ -111,11 +111,15 @@ export class SceneManager {
     const stride =
       this.lake === 'soo'
         ? 1
-        : this.lake === 'stclair' || this.lake === 'erie'
+        : this.lake === 'stclair'
           ? isCoarse
-            ? 1.25
-            : 1
-          : 2;
+            ? 1
+            : 0.75
+          : this.lake === 'erie'
+            ? isCoarse
+              ? 1.25
+              : 1
+            : 2;
     this.terrainMesh = buildTerrainMesh(
       this.depthField,
       this.geo,

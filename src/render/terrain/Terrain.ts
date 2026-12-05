@@ -10,19 +10,28 @@ export interface TerrainPoolSplit {
   upperElevM: number;
 }
 
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+function clampedCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
-  return (
+  const v =
     0.5 *
     (2 * p1 +
       (-p0 + p2) * t +
       (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-  );
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+  // Clamp to [min(p1, p2), max(p1, p2)] to eliminate Gibbs overshoot / fake islands near seawalls.
+  const lo = p1 < p2 ? p1 : p2;
+  const hi = p1 > p2 ? p1 : p2;
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-function sampleElevationSmooth(df: DepthField, fr: number, fc: number, smoothShore: boolean): number {
+function sampleElevationSmooth(
+  df: DepthField,
+  fr: number,
+  fc: number,
+  waterLevelM: number,
+  smoothShore: boolean,
+): number {
   const m = df.manifest;
   const rMax = m.rows - 1;
   const cMax = m.cols - 1;
@@ -36,17 +45,19 @@ function sampleElevationSmooth(df: DepthField, fr: number, fc: number, smoothSho
 
   if (tr === 0 && tc === 0) {
     const center = at(r0, c0);
-    if (!smoothShore || Math.abs(center) > 4.5) return center;
-    // Light 5-point smoothing near the waterline rounds off 93m grid staircase corners
-    return 0.5 * center + 0.125 * (at(r0 - 1, c0) + at(r0 + 1, c0) + at(r0, c0 - 1) + at(r0, c0 + 1));
+    if (!smoothShore || Math.abs(center - waterLevelM) > 4.5) return center;
+    const blended = 0.6 * center + 0.1 * (at(r0 - 1, c0) + at(r0 + 1, c0) + at(r0, c0 - 1) + at(r0, c0 + 1));
+    // Never let shoreline smoothing pull a water cell above waterLevelM (prevents fake islands).
+    if (center < waterLevelM) return Math.min(blended, waterLevelM - 0.15);
+    return Math.max(blended, waterLevelM + 0.05);
   }
 
   const rowVals = [0, 0, 0, 0];
   for (let dr = -1; dr <= 2; dr++) {
     const rr = r0 + dr;
-    rowVals[dr + 1] = catmullRom(at(rr, c0 - 1), at(rr, c0), at(rr, c0 + 1), at(rr, c0 + 2), tc);
+    rowVals[dr + 1] = clampedCatmullRom(at(rr, c0 - 1), at(rr, c0), at(rr, c0 + 1), at(rr, c0 + 2), tc);
   }
-  return catmullRom(rowVals[0]!, rowVals[1]!, rowVals[2]!, rowVals[3]!, tr);
+  return clampedCatmullRom(rowVals[0]!, rowVals[1]!, rowVals[2]!, rowVals[3]!, tr);
 }
 
 export function buildTerrainMesh(
@@ -88,17 +99,11 @@ export function buildTerrainMesh(
       const c = colsList[ic]!;
       const lon = m.ulLon + c * m.dLon;
       const [east, north] = geo.toLocal({ lat, lon });
-      const elev = sampleElevationSmooth(df, r, c, smoothShore);
+      const elev = sampleElevationSmooth(df, r, c, waterLevelM, smoothShore);
       const relElev = elev - waterLevelM;
 
-      // Smooth continuous shoreline slope across y=0 (no artificial vertical staircase cliff)
-      let y: number;
-      if (relElev >= 0) {
-        const t = Math.min(relElev / 0.5, 1);
-        y = relElev + 0.15 * t * t * (3 - 2 * t);
-      } else {
-        y = relElev - 0.15 * Math.min(-relElev / 0.5, 1);
-      }
+      // Keep dry banks cleanly above capillary waves and underwater bed cleanly below to prevent Z-fighting.
+      let y = relElev >= 0 ? relElev + 0.28 : Math.min(relElev - 0.2, -0.45);
 
       if (poolSplit) {
         const s = east * poolSplit.axisE + north * poolSplit.axisN;
