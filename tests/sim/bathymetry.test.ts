@@ -102,13 +102,15 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
   const df = loadStClairDepthField();
 
   it('loads all tiles and resolves expected depths at all 4 spawns', () => {
+    expect(df.manifest.dLat).toBeCloseTo(1 / 3600, 10);
+    expect(df.manifest.dLon).toBeCloseTo(1 / 3600, 10);
     expect(df.loadedTileCount).toBe(df.manifest.tileRows * df.manifest.tileCols);
     for (const s of ports.spawns.filter((sp) => sp.lake === 'stclair')) {
       const h = df.sampleDepth(s.lat, s.lon);
       expect(h).not.toBeNull();
       if (s.id === 'stclair-anchor-bay') {
-        expect(h!).toBeGreaterThanOrEqual(2.0);
-        expect(h!).toBeLessThanOrEqual(3.2);
+        expect(h!).toBeGreaterThanOrEqual(1.7);
+        expect(h!).toBeLessThanOrEqual(1.9);
       } else {
         expect(h!).toBeGreaterThan(7.0);
       }
@@ -122,6 +124,64 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
     expect(windsor).not.toBeNull();
     expect(grossePointe!).toBeLessThanOrEqual(0);
     expect(windsor!).toBeLessThanOrEqual(0);
+  });
+
+  it('uses Coast Survey ENC project depths for charted channels and preserves Peche Island land', () => {
+    for (const [lat, lon, chartDepthM] of [
+      [42.354266, -82.931856, 8.6],
+      [42.705935, -82.494831, 8.3],
+      [42.818295, -82.482866, 8.3],
+      [42.862520, -82.471040, 8.3],
+      [42.933101, -82.452570, 8.3],
+      [42.964784, -82.418935, 8.3],
+    ]) {
+      const depth = df.sampleDepth(lat, lon);
+      expect(depth).not.toBeNull();
+      expect(depth!).toBeGreaterThanOrEqual(chartDepthM - 0.15);
+      expect(depth!).toBeLessThanOrEqual(chartDepthM + 0.15);
+    }
+
+    const pecheIsland = df.sampleDepth(42.3585, -82.946);
+    expect(pecheIsland).not.toBeNull();
+    expect(pecheIsland!).toBeLessThanOrEqual(0);
+  });
+
+  it('places St. Clair channel markers on the ENC fairway center at Mid-Lake and the cutoff', () => {
+    const channel = ports.channels?.find((c) => c.id === 'stclair-main-channel');
+    expect(channel).toBeDefined();
+    const midLake = channel!.waypoints.reduce((best, point) =>
+      Math.abs(point.lat - 42.44333) < Math.abs(best.lat - 42.44333) ? point : best,
+    );
+    expect(midLake.lat).toBeCloseTo(42.442037, 5);
+    expect(midLake.lon).toBeCloseTo(-82.785425, 5);
+
+    const riverCutoff = channel!.waypoints[channel!.waypoints.length - 1]!;
+    expect(riverCutoff.lat).toBeGreaterThan(42.538);
+    expect(riverCutoff.lon).toBeCloseTo(-82.6229, 3);
+  });
+
+  it('preserves the shallow-to-land-to-channel chart geometry at the South Channel mouth', () => {
+    const shoal = df.sampleDepth(42.519404, -82.596871);
+    expect(shoal).not.toBeNull();
+    expect(shoal!).toBeGreaterThan(0);
+    expect(shoal!).toBeLessThanOrEqual(1.8);
+
+    for (const lat of [42.526618, 42.533833, 42.541047]) {
+      const bassettIsland = df.sampleDepth(lat, -82.596871);
+      expect(bassettIsland).not.toBeNull();
+      expect(bassettIsland!).toBeLessThanOrEqual(0);
+    }
+
+    const cutoffChannel = df.sampleDepth(42.548261, -82.596871);
+    expect(cutoffChannel).not.toBeNull();
+    expect(cutoffChannel!).toBeGreaterThanOrEqual(8.0);
+  });
+
+  it('covers the St. Clair River mouth with the larger-scale Lake Huron ENC', () => {
+    expect(df.manifest.ulLat).toBeGreaterThanOrEqual(43.2 - 1 / 3600);
+    const mouthDepth = df.sampleDepth(43.00323, -82.4202);
+    expect(mouthDepth).not.toBeNull();
+    expect(mouthDepth!).toBeGreaterThanOrEqual(9.0);
   });
 });
 
@@ -242,7 +302,8 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
       const h = df.sampleDepth(s.lat, s.lon);
       expect(h).not.toBeNull();
       if (s.id === 'stclair-anchor-bay') {
-        expect(h!).toBeGreaterThanOrEqual(2.0);
+        expect(h!).toBeGreaterThanOrEqual(1.7);
+        expect(h!).toBeLessThanOrEqual(1.9);
         continue;
       }
       expect(h!).toBeGreaterThanOrEqual(8.0);
@@ -256,6 +317,29 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
         expect(aheadDepth!).toBeGreaterThanOrEqual(7.0);
       }
     }
+  });
+
+  it('keeps Huron connected to the St. Clair River through the charted ENC channel', () => {
+    const checkpoints: [number, number, number][] = [
+      [43.00323, -82.42020, 9.0],
+      [42.964784, -82.418935, 8.2],
+      [42.933101, -82.452570, 8.2],
+      [42.862520, -82.471040, 8.2],
+      [42.818295, -82.482866, 8.2],
+      [42.705935, -82.494831, 8.2],
+    ];
+    for (const [lat, lon, expectedDepth] of checkpoints) {
+      const df = loadLakeWindow('huron', lat, lon, 0.025);
+      const depth = df.sampleDepth(lat, lon);
+      expect(depth).not.toBeNull();
+      expect(depth!).toBeGreaterThanOrEqual(expectedDepth);
+    }
+
+    const manifest: BathymetryManifest = JSON.parse(
+      readFileSync(new URL('../../public/data/bathymetry/huron/manifest.json', import.meta.url), 'utf8'),
+    );
+    const southernEdge = manifest.ulLat - (manifest.rows - 1) * manifest.dLat;
+    expect(southernEdge).toBeLessThanOrEqual(42.26 + manifest.dLat);
   });
 
   it('returns dry land for omitted inland tiles and bounds large lake windows', () => {
@@ -278,12 +362,12 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
     expect((supBounds.r1 - supBounds.r0 + 1) * (supBounds.c1 - supBounds.c0 + 1)).toBeLessThanOrEqual(1_200_000);
 
     const stcDf = loadStClairDepthField();
-    expect(stcDf.getWindowBounds(42.45, -82.7)).toEqual({
-      r0: 0,
-      r1: stcDf.manifest.rows - 1,
-      c0: 0,
-      c1: stcDf.manifest.cols - 1,
-    });
+    const stcBounds = stcDf.getWindowBounds(42.45, -82.7);
+    expect(stcBounds.r0).toBeGreaterThan(0);
+    expect(stcBounds.r1).toBe(stcDf.manifest.rows - 1);
+    expect((stcBounds.r1 - stcBounds.r0 + 1) * (stcBounds.c1 - stcBounds.c0 + 1)).toBeLessThan(
+      stcDf.manifest.rows * stcDf.manifest.cols,
+    );
   });
 
   it('MV Paul R. Tregurtha sails cleanly for 30 s from superior-duluth and erie-cleveland', () => {

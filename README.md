@@ -5,9 +5,12 @@ over real bathymetry, with physics for heavy weather, grounding, and hull failur
 
 ## Run locally
 ```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r data-pipeline/requirements.txt
 npm install
-npm run data:all         # download all NOAA Great Lakes grids & build bathymetry tiles
-# or: npm run data:stclair  # Lake St. Clair only (faster)
+npm run data:all         # download NOAA bathymetry + ENC charts and build tiles
+# or: npm run data:stclair  # St. Clair + Port Huron river connector charts (faster)
 npm run dev              # http://localhost:5173
 npm test -- --run        # headless sea trials + bathymetry/squat/grounding tests
 ```

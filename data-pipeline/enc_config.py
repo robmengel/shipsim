@@ -1,0 +1,60 @@
+"""NOAA Coast Survey ENC cells used for the St. Clair / Detroit navigation area."""
+
+from pathlib import Path
+
+ENC_CELLS = (
+    # General and approach cells first; harbor-scale US5 cells below take precedence.
+    "US4MI1BI",
+    "US4MI1BK",
+    "US4MI1CI",
+    "US4MI1CJ",
+    "US4MI1CK",
+    "US4MI1CL",
+    "US4MI1DJ",
+    "US4MI1DK",
+    "US4MI1DL",
+    "US4MI1EL",
+    "US5DETEC",
+    "US5DETED",
+    "US5DETFD",
+    "US5DETGD",
+    "US5DETGE",
+    "US5DETHE",
+    "US5DETHF",
+    "US5DETHG",
+    "US5DETHH",
+    "US5DETIG",
+    "US5DETIH",
+    "US5DETII",
+    "US5DETJG",
+    "US5DETJH",
+    "US5DETJI",
+    "US5DETJJ",
+    "US5DETKH",
+    "US5DETKI",
+    "US5DETKJ",
+    "US5DETKK",
+    "US5DETKL",
+    "US5DETLH",
+    "US5DETLI",
+    "US5DETLJ",
+    "US5DETLK",
+    "US5DETMI",
+    "US5DETMJ",
+    "US5DETMK",
+    "US5DETLL",
+    "US5DETML",
+    "US5DETMM",
+    "US5DETNM",
+    "US5DETOM",
+    "US5DETPM",
+    "US5DETPN",
+    "US5DETQM",
+    "US5DETQN",
+    "US5DETRM",
+    "US5DETRN",
+)
+
+ENC_BASE_URL = "https://www.charts.noaa.gov/ENCs"
+ENC_RAW_DIR = Path(__file__).resolve().parent / "raw" / "enc"
+ENC_ROOT = ENC_RAW_DIR / "ENC_ROOT"

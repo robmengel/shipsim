@@ -19,6 +19,7 @@ export class ChartOverlay {
   private geo: Geo | null = null;
   private bathyBounds: GridBounds | undefined;
   private waterLevelM = 0;
+  private islandLocal: [number, number][][] = [];
   private westE = 0;
   private eastE = 1;
   private northN = 1;
@@ -88,6 +89,10 @@ export class ChartOverlay {
   setWaterLevel(waterLevelM: number): void {
     this.waterLevelM = waterLevelM;
     if (this.df && this.geo) this.rebuildChartBitmap();
+  }
+
+  setIslands(islands: readonly [number, number][][], geo: Geo): void {
+    this.islandLocal = islands.map((ring) => ring.map(([lat, lon]) => geo.toLocal({ lat, lon })));
   }
 
   private rebuildChartBitmap(): void {
@@ -227,6 +232,26 @@ export class ChartOverlay {
       const sh = ((2 * halfM) / heightM) * h;
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(this.chartBitmap, sx, sy, sw, sh, 0, 0, SIZE_PX, SIZE_PX);
+    }
+
+    if (this.islandLocal.length > 0) {
+      ctx.save();
+      ctx.fillStyle = '#d8cfa8';
+      ctx.strokeStyle = '#746b4c';
+      ctx.lineWidth = 1;
+      for (const ring of this.islandLocal) {
+        if (ring.length < 4) continue;
+        ctx.beginPath();
+        ring.forEach(([east, north], i) => {
+          const [px, py] = toPx(east, north);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Channel centerline

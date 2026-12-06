@@ -29,8 +29,6 @@ function sampleElevationSmooth(
   df: DepthField,
   fr: number,
   fc: number,
-  waterLevelM: number,
-  smoothShore: boolean,
 ): number {
   const m = df.manifest;
   const rMax = m.rows - 1;
@@ -44,12 +42,7 @@ function sampleElevationSmooth(
   const tc = fc - c0;
 
   if (tr === 0 && tc === 0) {
-    const center = at(r0, c0);
-    if (!smoothShore || Math.abs(center - waterLevelM) > 4.5) return center;
-    const blended = 0.6 * center + 0.1 * (at(r0 - 1, c0) + at(r0 + 1, c0) + at(r0, c0 - 1) + at(r0, c0 + 1));
-    // Never let shoreline smoothing pull a water cell above waterLevelM (prevents fake islands).
-    if (center < waterLevelM) return Math.min(blended, waterLevelM - 0.15);
-    return Math.max(blended, waterLevelM + 0.05);
+    return at(r0, c0);
   }
 
   const rowVals = [0, 0, 0, 0];
@@ -90,8 +83,6 @@ export function buildTerrainMesh(
   const colGrass = new THREE.Color('#557248');
   const colUpland = new THREE.Color('#3f5939');
   const tmpCol = new THREE.Color();
-  const smoothShore = !poolSplit;
-
   for (let ir = 0; ir < nr; ir++) {
     const r = rowsList[ir]!;
     const lat = m.ulLat - r * m.dLat;
@@ -99,7 +90,7 @@ export function buildTerrainMesh(
       const c = colsList[ic]!;
       const lon = m.ulLon + c * m.dLon;
       const [east, north] = geo.toLocal({ lat, lon });
-      const elev = sampleElevationSmooth(df, r, c, waterLevelM, smoothShore);
+      const elev = sampleElevationSmooth(df, r, c);
       const relElev = elev - waterLevelM;
 
       // Keep dry banks cleanly above capillary waves and underwater bed cleanly below to prevent Z-fighting.

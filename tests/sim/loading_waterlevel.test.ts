@@ -6,6 +6,7 @@ import { applyLoadCondition, LOAD_IDS, WATER_LEVEL_BY_ID } from '../../src/sim/v
 import { Vessel } from '../../src/sim/vessel/Vessel';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
 import { World } from '../../src/sim/World';
+import type { PortsFile } from '../../src/sim/world/Ports';
 
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
@@ -19,6 +20,7 @@ const bargeDef: VesselDefinition = JSON.parse(
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
 );
+const ports: PortsFile = JSON.parse(readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'));
 
 function loadStClairDepthField(): DepthField {
   const dir = new URL('../../public/data/bathymetry/stclair/', import.meta.url);
@@ -84,9 +86,10 @@ describe('load conditions & water level offsets', () => {
     expect(world.vessels.get('player-barge')!.def.dimensions.draft).toBeGreaterThan(baseBargeDraft * 1.05);
   });
 
-  it('Summer +2.0 ft LWD water and Ballast loading keep Edmund Fitzgerald clear in Windmill Pt channel where Datum + Heavy grounds', () => {
-    // Follow the 067.5 deg Fleming Channel leg from Windmill Pt toward Lake St. Clair.
-    const spawn = { lat: 42.35833, lon: -82.92, headingDeg: 67.5, speedKn: 7.5 };
+  it('ENC-charted Fleming Channel keeps Edmund Fitzgerald afloat in heavy, summer, and ballast conditions', () => {
+    const windmillSpawn = ports.spawns.find((s) => s.id === 'stclair-windmill-pt');
+    expect(windmillSpawn).toBeDefined();
+    const spawn = { lat: windmillSpawn!.lat, lon: windmillSpawn!.lon, headingDeg: 67.5, speedKn: 7.5 };
     const runPass = (loadId: (typeof LOAD_IDS)[number], waterLevelM: number) => {
       const df = loadStClairDepthField();
       const world = new World('stclair', df, 'calm', 42, waterLevelM, loadId);
@@ -121,7 +124,8 @@ describe('load conditions & water level offsets', () => {
         `datum+ballast(draft=${datumBallast.draftFt.toFixed(1)}ft, minUkc=${datumBallast.minUkcFt.toFixed(1)}ft, grounded=${datumBallast.grounded})`,
     );
 
-    expect(datumHeavy.grounded).toBe(true);
+    expect(datumHeavy.grounded).toBe(false);
+    expect(datumHeavy.minUkcFt).toBeGreaterThan(0);
     expect(summerLoaded.grounded).toBe(false);
     expect(summerLoaded.minUkcFt).toBeGreaterThan(1.0);
     expect(datumBallast.grounded).toBe(false);

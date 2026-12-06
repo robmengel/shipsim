@@ -35,7 +35,7 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group 
     }
     shape.closePath();
 
-    const extrude = new THREE.ExtrudeGeometry(shape, { depth: 2.6, bevelEnabled: false });
+    const extrude = new THREE.ExtrudeGeometry(shape, { depth: 5.2, bevelEnabled: false });
     const mesh = new THREE.Mesh(extrude, [grassMat, wallMat]);
     // Rotate Shape (x=east, y=north, z=extrude) -> Three.js (x=east, y=up, z=-north)
     mesh.rotation.x = -Math.PI / 2;

@@ -7,8 +7,12 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pyogrio
+from shapely import from_wkb
+from shapely.geometry import LineString
 
 from build_tiles import SOO_CHANNEL_WAYPOINTS
+from enc_config import ENC_CELLS, ENC_ROOT
 
 ROOT = Path(__file__).resolve().parent.parent
 BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
@@ -61,10 +65,8 @@ def sample_depth(manifest: dict, elev: np.ndarray, lat: float, lon: float) -> fl
     return float(-elev[r, c])
 
 
-def trace_channel(manifest: dict, elev: np.ndarray) -> list[dict[str, float]]:
-    # Trace from Peche Island / Windmill Pt NE to St. Clair Cutoff along the dredged corridor.
-    # Anchor points guide a narrow longitudinal search (~0.012 deg) so the trace stays on the
-    # shipping channel instead of jumping to distant depressions.
+def trace_enc_fairway() -> tuple[list[dict[str, float]], int]:
+    # Anchors select the intended through-route when adjacent ENC fairways cross a transect.
     anchors = [
         (42.352, -82.936),
         (42.360, -82.916),
@@ -74,17 +76,51 @@ def trace_channel(manifest: dict, elev: np.ndarray) -> list[dict[str, float]]:
         (42.525, -82.675),
         (42.536, -82.658),
     ]
-    lats = np.linspace(42.352, 42.536, 28)
+    lats = np.linspace(42.352, 42.539, 28)
     anchor_lats = [a[0] for a in anchors]
     anchor_lons = [a[1] for a in anchors]
+    fairways: list[tuple[str, object]] = []
+    for cell in ENC_CELLS:
+        path = ENC_ROOT / cell / f"{cell}.000"
+        available = {str(row[0]) for row in pyogrio.list_layers(path)}
+        if "FAIRWY" not in available:
+            continue
+        meta, _, geometries, _ = pyogrio.raw.read(path, layer="FAIRWY")
+        for geometry_wkb in geometries:
+            if geometry_wkb is None:
+                continue
+            geometry = from_wkb(geometry_wkb)
+            min_lon, min_lat, max_lon, max_lat = geometry.bounds
+            if max_lon < -83.05 or min_lon > -82.50 or max_lat < 42.34 or min_lat > 42.55:
+                continue
+            fairways.append((cell, geometry))
 
     waypoints: list[dict[str, float]] = []
+    widths_m: list[float] = []
     for lat in lats:
         guess_lon = float(np.interp(lat, anchor_lats, anchor_lons))
-        best_lat, best_lon, _ = snap_deepest(manifest, elev, float(lat), guess_lon, 0.008)
-        if not waypoints or waypoints[-1]["lat"] != best_lat or waypoints[-1]["lon"] != best_lon:
-            waypoints.append({"lat": best_lat, "lon": best_lon})
-    return waypoints
+        transect = LineString([(-83.2, float(lat)), (-82.3, float(lat))])
+        candidates: list[tuple[float, bool, float, float]] = []
+        for cell, fairway in fairways:
+            min_lon, min_lat, max_lon, max_lat = fairway.bounds
+            if not min_lat <= lat <= max_lat:
+                continue
+            intersection = fairway.intersection(transect)
+            segments = list(intersection.geoms) if hasattr(intersection, "geoms") else [intersection]
+            for segment in segments:
+                if segment.geom_type != "LineString" or segment.length < 0.0002:
+                    continue
+                left, _, right, _ = segment.bounds
+                center_lon = (left + right) / 2
+                width_m = (right - left) * 111_000 * math.cos(math.radians(float(lat)))
+                candidates.append((abs(center_lon - guess_lon), cell.startswith("US5"), center_lon, width_m))
+        if not candidates:
+            raise RuntimeError(f"No ENC fairway crosses St. Clair channel transect at {lat:.5f}°N")
+        _, _, center_lon, width_m = min(candidates, key=lambda c: (c[0], not c[1]))
+        waypoints.append({"lat": round(float(lat), 6), "lon": round(center_lon, 6)})
+        widths_m.append(width_m)
+
+    return waypoints, max(240, int(round(float(np.median(widths_m)))))
 
 
 def load_patch(
@@ -272,18 +308,20 @@ def main() -> None:
 
         if lake == "stclair":
             manifest, elev = load_stclair_elevation()
-            w_lat, w_lon, w_depth = snap_deepest(manifest, elev, 42.360, -82.9158, 0.004)
+            w_lat, w_lon = 42.354266, -82.931856  # US5DETHG Fleming Channel project-depth area
+            w_depth = sample_depth(manifest, elev, w_lat, w_lon)
             m_lat, m_lon, m_depth = snap_deepest(manifest, elev, 42.440, -82.7892, 0.004)
             c_lat, c_lon, c_depth = snap_deepest(manifest, elev, 42.525, -82.6745, 0.004)
             a_lat, a_lon = 42.615, -82.750
             a_depth = sample_depth(manifest, elev, a_lat, a_lon)
 
+            river_waypoints, river_width = trace_enc_fairway()
             channels.append(
                 {
                     "id": "stclair-main-channel",
                     "lake": "stclair",
-                    "width": 240,
-                    "waypoints": trace_channel(manifest, elev),
+                    "width": river_width,
+                    "waypoints": river_waypoints,
                 }
             )
             spawns.extend(
@@ -294,7 +332,7 @@ def main() -> None:
                         "lake": "stclair",
                         "lat": w_lat,
                         "lon": w_lon,
-                        "headingDeg": 42,
+                        "headingDeg": 67.5,
                         "notes": f"Channel depth ~{w_depth:.1f} m ({w_depth / 0.3048:.0f} ft).",
                     },
                     {

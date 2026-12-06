@@ -254,13 +254,17 @@ export class Game {
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
+    this.chart.setIslands([], this.currentGeo);
     if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
     this.scene.setShoreline(null, this.currentGeo);
     if (spawn.lake === 'stclair') {
       void loadJson<ShorelineData>(assetUrl('data/shorelines/detroit.json'))
         .then((data) => {
-          if (gen === this.loadGen) this.scene.setShoreline(data, this.currentGeo);
+          if (gen === this.loadGen) {
+            this.scene.setShoreline(data, this.currentGeo);
+            this.chart.setIslands(data.islands, this.currentGeo);
+          }
         })
         .catch(() => {});
     }

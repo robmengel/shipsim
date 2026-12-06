@@ -8,6 +8,10 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pyogrio
+from shapely import contains_xy, from_wkb
+
+from enc_config import ENC_CELLS, ENC_ROOT
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = Path(__file__).resolve().parent / "raw"
@@ -17,12 +21,11 @@ LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontari
 LAKE_SPECS: dict[str, dict] = {
     "stclair": {
         "dataset": "erie",
-        "north": 42.70,
+        "north": 43.20,
         "south": 42.26,
         "west": -83.10,
         "east": -82.38,
         "keep_all_tiles": True,
-        "shoreline_mask": "detroit.json",
     },
     "soo": {
         "dataset": "superior",
@@ -34,13 +37,14 @@ LAKE_SPECS: dict[str, dict] = {
         "soo_postprocess": True,
     },
     "erie": {"dataset": "erie"},
-    "huron": {"dataset": "huron"},
+    "huron": {"dataset": "huron", "river_extension_south": 42.26},
     "michigan": {"dataset": "michigan"},
     "superior": {"dataset": "superior"},
     "ontario": {"dataset": "ontario"},
 }
 
 TILE_SIZE = 256
+STCLAIR_GRID_FACTOR = 3  # Resample 3-arc-second NOAA data to 1-arc-second ENC raster spacing.
 NODATA_INT16 = -32768
 COAST_MARGIN_CELLS = 48  # ~4 km coastal land buffer around water
 OMITTED_ELEVATION = 15.0
@@ -84,7 +88,6 @@ SOO_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
     *SOO_WEST_CHANNEL_WAYPOINTS,
 ]
 
-
 def carve_channel_polyline(
     out: np.ndarray,
     valid: np.ndarray,
@@ -97,6 +100,7 @@ def carve_channel_polyline(
     lat0: float,
     lon0: float,
     cos_lat0: float,
+    fill_nodata_core: bool = False,
 ) -> None:
     """Deepen a continuous shipping channel along (lat, lon) waypoints without eroding dry land."""
     d2r = math.pi / 180.0
@@ -120,8 +124,12 @@ def carve_channel_polyline(
         dist2 = np.minimum(dist2, d2)
 
     dist_m = np.sqrt(dist2)
-    core = valid & (dist_m <= half_width_m)
-    out[core] = np.minimum(out[core], -target_depth_m)
+    core = dist_m <= half_width_m
+    if fill_nodata_core:
+        out[core] = np.where(valid[core], np.minimum(out[core], -target_depth_m), -target_depth_m)
+    else:
+        core &= valid
+        out[core] = np.minimum(out[core], -target_depth_m)
 
     if shoulder_m > 0.0:
         shoulder = valid & (dist_m > half_width_m) & (dist_m <= half_width_m + shoulder_m) & (out < -0.2)
@@ -138,6 +146,36 @@ def parse_hdr(path: Path) -> dict[str, str]:
         if len(parts) >= 2:
             hdr[parts[0].upper()] = parts[1]
     return hdr
+
+
+def resample_grid_linear(grid: np.ndarray, factor: int, nodata: float) -> np.ndarray:
+    """Bilinearly upsample the coarse base grid, preserving nodata neighborhoods."""
+    if factor <= 1:
+        return grid
+    rows, cols = grid.shape
+    out_rows = (rows - 1) * factor + 1
+    out_cols = (cols - 1) * factor + 1
+    out = np.full((out_rows, out_cols), nodata, dtype=np.float32)
+    source_cols = np.arange(out_cols, dtype=np.float32) / factor
+    c0 = np.floor(source_cols).astype(np.int32)
+    c1 = np.minimum(c0 + 1, cols - 1)
+    wc = source_cols - c0
+
+    for out_r in range(out_rows):
+        source_r = out_r / factor
+        r0 = int(math.floor(source_r))
+        r1 = min(r0 + 1, rows - 1)
+        wr = source_r - r0
+        z00 = grid[r0, c0]
+        z01 = grid[r0, c1]
+        z10 = grid[r1, c0]
+        z11 = grid[r1, c1]
+        valid = (z00 != nodata) & (z01 != nodata) & (z10 != nodata) & (z11 != nodata)
+        top = z00 + (z01 - z00) * wc
+        bottom = z10 + (z11 - z10) * wc
+        interpolated = top + (bottom - top) * wr
+        out[out_r, valid] = interpolated[valid]
+    return out
 
 
 def find_water_bounds(
@@ -230,6 +268,7 @@ def postprocess_soo_grid(
         lat0=lat0,
         lon0=lon0,
         cos_lat0=cos_lat0,
+        fill_nodata_core=True,
     )
     carve_channel_polyline(
         out,
@@ -278,67 +317,99 @@ def postprocess_soo_grid(
     return out
 
 
-def points_in_ring(lats: np.ndarray, lons: np.ndarray, ring: list[list[float]]) -> np.ndarray:
-    """Vectorized ray-casting point-in-polygon test for 2D (lats, lons) arrays."""
-    inside = np.zeros(lats.shape, dtype=bool)
-    n = len(ring)
-    if n < 3:
-        return inside
-    y0 = ring[0][0]
-    x0 = ring[0][1]
-    for i in range(1, n):
-        y1 = ring[i][0]
-        x1 = ring[i][1]
-        cond = (y0 > lats) != (y1 > lats)
-        if cond.any():
-            x_int = x0 + (lats[cond] - y0) * (x1 - x0) / (y1 - y0)
-            inside[cond] ^= lons[cond] < x_int
-        y0, x0 = y1, x1
-    return inside
-
-
-def apply_osm_shoreline_mask(
+def apply_enc_chart_data(
     sub: np.ndarray,
     ul_lat: float,
     ul_lon: float,
     ydim: float,
     xdim: float,
     nodata: float,
-    shoreline_file: str,
 ) -> np.ndarray:
-    """Stamp OSM river water/island polygons onto the bathymetry grid inside the river corridor."""
-    path = ROOT / "public" / "data" / "shorelines" / shoreline_file
-    if not path.exists():
-        return sub
-    data = json.loads(path.read_text(encoding="utf-8"))
-    b = data["bounds"]
+    """Apply official ENC land, dredged-depth, and sounding features to St. Clair tiles."""
     rows, cols = sub.shape
-    r0 = max(0, int(math.floor((ul_lat - b["north"]) / ydim)))
-    r1 = min(rows - 1, int(math.ceil((ul_lat - b["south"]) / ydim)))
-    c0 = max(0, int(math.floor((b["west"] - ul_lon) / xdim)))
-    # Stop west of the OSM multipolygon's diagonal closing line across the river mouth (-82.942..-82.940)
-    c1 = min(cols - 1, int(math.ceil((min(b["east"], -82.944) - ul_lon) / xdim)))
-    if r1 < r0 or c1 < c0:
-        return sub
-
     out = sub.copy()
-    sub_patch = out[r0 : r1 + 1, c0 : c1 + 1]
-    valid = sub_patch != nodata
-    lats = ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * ydim
-    lons = ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * xdim
-    lats_2d, lons_2d = np.broadcast_arrays(lats, lons)
+    south = ul_lat - (rows - 1) * ydim
+    east = ul_lon + (cols - 1) * xdim
+    raster_bounds = (ul_lon, south, east, ul_lat)
+    layers: dict[str, list[tuple[str, object, dict[str, object]]]] = {
+        "DEPARE": [],
+        "LNDARE": [],
+        "DRGARE": [],
+        "SOUNDG": [],
+    }
 
-    in_water = np.zeros(sub_patch.shape, dtype=bool)
-    for ring in data.get("waterOuter", []):
-        in_water |= points_in_ring(lats_2d, lons_2d, ring)
-    for ring in data.get("islands", []):
-        in_water &= ~points_in_ring(lats_2d, lons_2d, ring)
+    for cell in ENC_CELLS:
+        path = ENC_ROOT / cell / f"{cell}.000"
+        if not path.exists():
+            raise FileNotFoundError(f"Missing NOAA ENC {path}. Run fetch_bathymetry.py --lake stclair first.")
+        available = {str(row[0]) for row in pyogrio.list_layers(path)}
+        for layer in layers:
+            if layer not in available:
+                continue
+            meta, _, geometries, columns = pyogrio.raw.read(path, layer=layer, bbox=raster_bounds)
+            fields = list(meta["fields"])
+            for feature_idx, geometry_wkb in enumerate(geometries):
+                if geometry_wkb is None:
+                    continue
+                geometry = from_wkb(geometry_wkb)
+                if geometry.is_empty:
+                    continue
+                properties = {name: values[feature_idx] for name, values in zip(fields, columns)}
+                layers[layer].append((cell, geometry, properties))
 
-    water_cells = valid & in_water
-    land_cells = valid & (~in_water)
-    sub_patch[water_cells] = np.minimum(sub_patch[water_cells], -1.5)
-    sub_patch[land_cells] = np.maximum(sub_patch[land_cells], 1.8)
-    out[r0 : r1 + 1, c0 : c1 + 1] = sub_patch
+    def cells_for(geometry: object) -> tuple[int, int, int, int, np.ndarray] | None:
+        min_lon, min_lat, max_lon, max_lat = geometry.bounds
+        c0 = max(0, int(math.floor((min_lon - ul_lon) / xdim)))
+        c1 = min(cols - 1, int(math.ceil((max_lon - ul_lon) / xdim)))
+        r0 = max(0, int(math.floor((ul_lat - max_lat) / ydim)))
+        r1 = min(rows - 1, int(math.ceil((ul_lat - min_lat) / ydim)))
+        if r1 < r0 or c1 < c0:
+            return None
+        lon_grid = ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * xdim
+        lat_grid = ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * ydim
+        return r0, r1, c0, c1, contains_xy(geometry, lon_grid, lat_grid)
+
+    # DRVAL1 is the charted minimum for the depth area; later US5 cells override general cells.
+    for _, geometry, properties in layers["DEPARE"]:
+        depth = properties.get("DRVAL1")
+        if depth is None or not math.isfinite(float(depth)):
+            continue
+        raster_cells = cells_for(geometry)
+        if raster_cells is None:
+            continue
+        r0, r1, c0, c1, mask = raster_cells
+        patch = out[r0 : r1 + 1, c0 : c1 + 1]
+        patch[mask] = -max(float(depth), 0.1)
+
+    for _, geometry, properties in layers["DRGARE"]:
+        depth = properties.get("DRVAL1")
+        if depth is None or not math.isfinite(float(depth)):
+            continue
+        raster_cells = cells_for(geometry)
+        if raster_cells is None:
+            continue
+        r0, r1, c0, c1, mask = raster_cells
+        patch = out[r0 : r1 + 1, c0 : c1 + 1]
+        patch[mask] = -float(depth)
+
+    for _, geometry, _ in layers["SOUNDG"]:
+        points = geometry.geoms if hasattr(geometry, "geoms") else (geometry,)
+        for point in points:
+            if not point.has_z or not math.isfinite(float(point.z)):
+                continue
+            row = int(round((ul_lat - point.y) / ydim))
+            col = int(round((point.x - ul_lon) / xdim))
+            if 0 <= row < rows and 0 <= col < cols:
+                out[row, col] = -float(point.z)
+
+    # Land is authoritative over generalized depths, dredged polygons, and soundings.
+    for _, geometry, _ in layers["LNDARE"]:
+        raster_cells = cells_for(geometry)
+        if raster_cells is None:
+            continue
+        r0, r1, c0, c1, mask = raster_cells
+        patch = out[r0 : r1 + 1, c0 : c1 + 1]
+        patch[mask] = np.maximum(patch[mask], 1.8)
     return out
 
 
@@ -374,14 +445,34 @@ def build_lake(lake: str) -> None:
         r0, r1, c0, c1 = find_water_bounds(grid, nrows, ncols, nodata, COAST_MARGIN_CELLS)
 
     sub = np.array(grid[r0 : r1 + 1, c0 : c1 + 1], dtype=np.float32)
-    rows, cols = sub.shape
     ul_lat = uly - r0 * ydim
     ul_lon = ulx + c0 * xdim
 
+    if lake == "huron":
+        current_south = ul_lat - (sub.shape[0] - 1) * ydim
+        extra_rows = max(0, int(math.ceil((current_south - float(spec["river_extension_south"])) / ydim)))
+        if extra_rows:
+            extended = np.full((sub.shape[0] + extra_rows, sub.shape[1]), nodata, dtype=np.float32)
+            extended[: sub.shape[0], :] = sub
+            sub = extended
+
+    if lake == "stclair":
+        extra_rows = max(0, int(round((float(spec["north"]) - ul_lat) / ydim)))
+        if extra_rows:
+            extended = np.full((sub.shape[0] + extra_rows, sub.shape[1]), nodata, dtype=np.float32)
+            extended[extra_rows:, :] = sub
+            sub = extended
+            ul_lat += extra_rows * ydim
+        sub = resample_grid_linear(sub, STCLAIR_GRID_FACTOR, nodata)
+        ydim /= STCLAIR_GRID_FACTOR
+        xdim /= STCLAIR_GRID_FACTOR
+
+    rows, cols = sub.shape
+
     if spec.get("soo_postprocess"):
         sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
-    if spec.get("shoreline_mask"):
-        sub = apply_osm_shoreline_mask(sub, ul_lat, ul_lon, ydim, xdim, nodata, str(spec["shoreline_mask"]))
+    if lake in ("stclair", "huron"):
+        sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata)
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]

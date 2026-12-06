@@ -150,8 +150,8 @@ void main() {
       if (bathy.g > 0.95) discard;
       float depthM = bathy.r * 10.0;
       shoreAtten = smoothstep(0.3, 2.2, depthM);
-      float shallowMask = 1.0 - smoothstep(1.5, 8.5, depthM);
-      float channelEdge = 1.0 - smoothstep(6.2, 8.5, depthM);
+      float shallowMask = 1.0 - smoothstep(1.0, 10.0, depthM);
+      float channelEdge = 1.0 - smoothstep(5.5, 10.5, depthM);
       float shoal = max(shallowMask, channelEdge * 0.45);
       vec3 midShoal = vec3(0.13, 0.32, 0.33);
       vec3 nearShore = vec3(0.24, 0.38, 0.30);
@@ -216,6 +216,31 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+
+function smoothWaterDepthPixels(pixels: Uint8Array, width: number, height: number): void {
+  const source = pixels.slice();
+  for (let row = 1; row < height - 1; row++) {
+    for (let col = 1; col < width - 1; col++) {
+      const idx = (row * width + col) * 4;
+      if (source[idx + 1] > 0) continue;
+
+      let sum = 0;
+      let weight = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const neighbor = idx + (dr * width + dc) * 4;
+          if (source[neighbor + 1] > 0) continue;
+          const tapWeight = dr === 0 && dc === 0 ? 0.4 : dr === 0 || dc === 0 ? 0.08 : 0.07;
+          sum += source[neighbor] * tapWeight;
+          weight += tapWeight;
+        }
+      }
+      const depth = Math.round(sum / weight);
+      pixels[idx] = depth;
+      pixels[idx + 2] = depth;
+    }
+  }
+}
 
 function buildWarpedOceanGeometry(segs = 220): THREE.BufferGeometry {
   const n = segs + 1;
@@ -336,6 +361,7 @@ export class Ocean {
         pixels[idx + 3] = 255;
       }
     }
+    smoothWaterDepthPixels(pixels, cols, rows);
     this.bathyTex.dispose();
     this.bathyTex = new THREE.DataTexture(pixels, cols, rows, THREE.RGBAFormat);
     this.bathyTex.magFilter = THREE.LinearFilter;

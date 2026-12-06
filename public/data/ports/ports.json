@@ -4,26 +4,26 @@
       "id": "stclair-windmill-pt",
       "name": "Windmill Pt / Peche Island (Upbound, 26 ft)",
       "lake": "stclair",
-      "lat": 42.35833,
-      "lon": -82.92,
-      "headingDeg": 42,
-      "notes": "Channel depth ~8.4 m (28 ft)."
+      "lat": 42.354266,
+      "lon": -82.931856,
+      "headingDeg": 67.5,
+      "notes": "Channel depth ~8.6 m (28 ft)."
     },
     {
       "id": "stclair-midlake",
       "name": "Mid-Lake Shipping Channel (Upbound, 26 ft)",
       "lake": "stclair",
-      "lat": 42.44167,
-      "lon": -82.78667,
+      "lat": 42.44333,
+      "lon": -82.78556,
       "headingDeg": 41,
-      "notes": "Channel depth ~8.1 m (27 ft)."
+      "notes": "Channel depth ~8.3 m (27 ft)."
     },
     {
       "id": "stclair-cutoff",
       "name": "St. Clair Cutoff / Flats (Downbound, 27 ft)",
       "lake": "stclair",
       "lat": 42.5275,
-      "lon": -82.6775,
+      "lon": -82.67667,
       "headingDeg": 221,
       "notes": "Channel depth ~8.8 m (29 ft)."
     },
@@ -34,7 +34,7 @@
       "lat": 42.615,
       "lon": -82.75,
       "headingDeg": 165,
-      "notes": "Shallow bay ~2.5 m (8 ft); good for squat and grounding."
+      "notes": "Shallow bay ~1.8 m (6 ft); good for squat and grounding."
     },
     {
       "id": "soo-west-approach",
@@ -101,12 +101,12 @@
     },
     {
       "id": "huron-port-huron",
-      "name": "Port Huron / Blue Water Approach (31 ft)",
+      "name": "Port Huron / Blue Water Approach (32 ft)",
       "lake": "huron",
-      "lat": 43.06417,
-      "lon": -82.3775,
+      "lat": 43.06917,
+      "lon": -82.37667,
       "headingDeg": 350,
-      "notes": "Approach depth ~9.5 m (31 ft)."
+      "notes": "Approach depth ~9.7 m (32 ft)."
     },
     {
       "id": "huron-detour",
@@ -239,91 +239,119 @@
     {
       "id": "stclair-main-channel",
       "lake": "stclair",
-      "width": 240,
+      "width": 356,
       "waypoints": [
         {
-          "lat": 42.355,
-          "lon": -82.93167
+          "lat": 42.352,
+          "lon": -82.938639
         },
         {
-          "lat": 42.35833,
-          "lon": -82.92083
+          "lat": 42.358926,
+          "lon": -82.917895
         },
         {
-          "lat": 42.36417,
-          "lon": -82.90167
+          "lat": 42.365852,
+          "lon": -82.900561
         },
         {
-          "lat": 42.38167,
-          "lon": -82.87417
+          "lat": 42.372778,
+          "lon": -82.888595
         },
         {
-          "lat": 42.39833,
-          "lon": -82.84917
+          "lat": 42.379704,
+          "lon": -82.878304
         },
         {
-          "lat": 42.40167,
-          "lon": -82.84417
+          "lat": 42.38663,
+          "lon": -82.867998
         },
         {
-          "lat": 42.40667,
-          "lon": -82.83667
+          "lat": 42.393556,
+          "lon": -82.857692
         },
         {
-          "lat": 42.42167,
-          "lon": -82.81583
+          "lat": 42.400481,
+          "lon": -82.84739
         },
         {
-          "lat": 42.4325,
-          "lon": -82.79917
+          "lat": 42.407407,
+          "lon": -82.837087
         },
         {
-          "lat": 42.44417,
-          "lon": -82.7825
+          "lat": 42.414333,
+          "lon": -82.826785
         },
         {
-          "lat": 42.44917,
-          "lon": -82.775
+          "lat": 42.421259,
+          "lon": -82.816503
         },
         {
-          "lat": 42.46167,
-          "lon": -82.75667
+          "lat": 42.428185,
+          "lon": -82.806215
         },
         {
-          "lat": 42.46833,
-          "lon": -82.7475
+          "lat": 42.435111,
+          "lon": -82.795867
         },
         {
-          "lat": 42.47333,
-          "lon": -82.74167
+          "lat": 42.442037,
+          "lon": -82.785425
         },
         {
-          "lat": 42.4875,
-          "lon": -82.72417
+          "lat": 42.448963,
+          "lon": -82.774982
         },
         {
-          "lat": 42.49667,
-          "lon": -82.71417
+          "lat": 42.455889,
+          "lon": -82.764587
         },
         {
-          "lat": 42.50417,
-          "lon": -82.70417
+          "lat": 42.462815,
+          "lon": -82.754259
         },
         {
-          "lat": 42.52417,
-          "lon": -82.68083
+          "lat": 42.469741,
+          "lon": -82.745833
         },
         {
-          "lat": 42.5275,
-          "lon": -82.6775
+          "lat": 42.476667,
+          "lon": -82.737802
         },
         {
-          "lat": 42.535,
-          "lon": -82.66917
+          "lat": 42.483593,
+          "lon": -82.729842
         },
         {
-          "lat": 42.5425,
-          "lon": -82.66
+          "lat": 42.490519,
+          "lon": -82.721685
+        },
+        {
+          "lat": 42.497444,
+          "lon": -82.713538
+        },
+        {
+          "lat": 42.50437,
+          "lon": -82.705386
+        },
+        {
+          "lat": 42.511296,
+          "lon": -82.694327
+        },
+        {
+          "lat": 42.518222,
+          "lon": -82.681005
+        },
+        {
+          "lat": 42.525148,
+          "lon": -82.661555
+        },
+        {
+          "lat": 42.532074,
+          "lon": -82.642235
+        },
+        {
+          "lat": 42.539,
+          "lon": -82.622875
         }
       ]
     },

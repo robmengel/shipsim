@@ -6,7 +6,10 @@ import argparse
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
+
+from enc_config import ENC_BASE_URL, ENC_CELLS, ENC_RAW_DIR, ENC_ROOT
 
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 
@@ -62,6 +65,35 @@ def fetch_lake(lake: str) -> Path:
     return flt_path
 
 
+def fetch_stclair_encs() -> None:
+    ENC_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    enc_root_resolved = ENC_RAW_DIR.resolve()
+    for cell in ENC_CELLS:
+        cell_path = ENC_ROOT / cell / f"{cell}.000"
+        if cell_path.exists():
+            print(f"[fetch] Using NOAA ENC {cell_path}")
+            continue
+
+        archive_path = ENC_RAW_DIR / f"{cell}.zip"
+        if not archive_path.exists():
+            url = f"{ENC_BASE_URL}/{cell}.zip"
+            print(f"[fetch] Downloading {url} ...")
+            subprocess.run(
+                ["curl", "-fSL", "--retry", "3", "--retry-delay", "2", url, "-o", str(archive_path)],
+                check=True,
+            )
+
+        with zipfile.ZipFile(archive_path) as archive:
+            for member in archive.infolist():
+                target = (ENC_RAW_DIR / member.filename).resolve()
+                if target != enc_root_resolved and enc_root_resolved not in target.parents:
+                    raise ValueError(f"Unsafe path in NOAA ENC archive: {member.filename}")
+            archive.extractall(ENC_RAW_DIR)
+        if not cell_path.exists():
+            raise FileNotFoundError(f"Expected {cell_path} after extracting {archive_path}")
+        print(f"[fetch] Ready: {cell_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch NOAA NCEI Great Lakes binary float bathymetry.")
     parser.add_argument("--lake", default="stclair", choices=["all", *sorted(SOURCES.keys())])
@@ -69,8 +101,11 @@ def main() -> None:
     if args.lake == "all":
         for ds in ALL_DATASETS:
             fetch_lake(ds)
+        fetch_stclair_encs()
     else:
         fetch_lake(args.lake)
+        if args.lake in {"stclair", "huron"}:
+            fetch_stclair_encs()
 
 
 if __name__ == "__main__":

@@ -138,8 +138,8 @@ export class SceneManager {
         ? 1
         : this.lake === 'stclair'
           ? isCoarse
-            ? 1
-            : 0.75
+            ? 2
+            : 1
           : this.lake === 'erie'
             ? isCoarse
               ? 1.25
