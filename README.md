@@ -1,4 +1,5 @@
-Required Notice: Copyright 2026 Robert Mengel
+Required Notice: Copyright (c) 2026 Robert Mengel.
+If this software is hosted or provided as a web service, this copyright notice and a link to the original repository (https://github.com/robmengel/shipsim) must be prominently displayed in the user interface.
 
 # ShipSim — Great Lakes
 
