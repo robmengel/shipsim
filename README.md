@@ -1,3 +1,5 @@
+Required Notice: Copyright 2026 Robert Mengel
+
 # ShipSim — Great Lakes
 
 Drive Great Lakes freighters and tug-barge units out of major ports in varying sea conditions,
