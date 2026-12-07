@@ -1,6 +1,6 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
-import type { SpawnSpec } from '../shared/messages';
+import type { NpcFleetEntry, SpawnSpec } from '../shared/messages';
 import type {
   ControlInput,
   CouplingType,
@@ -12,9 +12,11 @@ import type {
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
 import { clamp } from './core/math';
+import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { LockSystem, type LockVesselPose } from './locks/LockSystem';
+import { NpcManager, type NpcWorldHost } from './npc/NpcManager';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { applyLoadCondition } from './vessel/Loading';
 import { Vessel } from './vessel/Vessel';
@@ -40,11 +42,12 @@ function copyVesselRuntime(dst: Vessel, src: Vessel): void {
   dst.seakeeping = { ...src.seakeeping };
 }
 
-export class World {
+export class World implements NpcWorldHost {
   time = 0;
   readonly geo: Geo;
   readonly vessels = new Map<string, Vessel>();
   readonly units = new Map<string, TugBargeUnit>();
+  readonly npcManager = new NpcManager();
   private readonly baseVesselDefs = new Map<string, VesselDefinition>();
   private readonly baseUnitDefs = new Map<string, UnitSpawnBase>();
   depthField: DepthField | null = null;
@@ -88,6 +91,7 @@ export class World {
     const unitVesselIds = new Set<string>();
 
     for (const [id, oldUnit] of this.units) {
+      if (id.startsWith('npc:')) continue;
       unitVesselIds.add(oldUnit.tug.id);
       unitVesselIds.add(oldUnit.bargeId);
       const base = this.baseUnitDefs.get(id);
@@ -113,7 +117,7 @@ export class World {
     }
 
     for (const [id, oldVessel] of this.vessels) {
-      if (unitVesselIds.has(id)) continue;
+      if (id.startsWith('npc:') || unitVesselIds.has(id)) continue;
       const baseDef = this.baseVesselDefs.get(id);
       if (!baseDef) continue;
       const loadedDef = applyLoadCondition(baseDef, loadId);
@@ -142,6 +146,7 @@ export class World {
   private lockPoses(): LockVesselPose[] {
     const poses: LockVesselPose[] = [];
     for (const v of this.vessels.values()) {
+      if (v.id.startsWith('npc:')) continue;
       poses.push({
         id: v.id,
         east: v.state.east,
@@ -174,9 +179,9 @@ export class World {
     }
   }
 
-  spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
+  private spawnVesselInternal(id: string, def: VesselDefinition, spawn: SpawnSpec, isPlayer: boolean): Vessel {
     this.baseVesselDefs.set(id, def);
-    const loadedDef = applyLoadCondition(def, this.loadId);
+    const loadedDef = isPlayer ? applyLoadCondition(def, this.loadId) : def;
     const [east, north] = this.geo.toLocal(spawn);
     const v = new Vessel(id, loadedDef, {
       east,
@@ -186,13 +191,54 @@ export class World {
       v: 0,
       r: 0,
     });
-    this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B);
+    if (isPlayer) {
+      this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B);
+    }
     if (this.depthField || this.lockSystem) {
       // Populate initial depth/UKC/surfaceY immediately for the first snapshot.
       v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     }
     this.vessels.set(id, v);
     return v;
+  }
+
+  spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
+    return this.spawnVesselInternal(id, def, spawn, true);
+  }
+
+  spawnNpcVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
+    return this.spawnVesselInternal(id, def, spawn, false);
+  }
+
+  private spawnTugBargeInternal(
+    id: string,
+    tugDef: VesselDefinition,
+    bargeDef: VesselDefinition,
+    coupling: CouplingType,
+    spawn: SpawnSpec,
+    hawserLengthM: number,
+    isPlayer: boolean,
+  ): TugBargeUnit {
+    this.baseUnitDefs.set(id, { tugDef, bargeDef, coupling, hawserLengthM });
+    const loadedBargeDef = isPlayer ? applyLoadCondition(bargeDef, this.loadId) : bargeDef;
+    const [east, north] = this.geo.toLocal(spawn);
+    const unit = new TugBargeUnit(
+      id,
+      tugDef,
+      loadedBargeDef,
+      coupling,
+      { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
+      hawserLengthM,
+    );
+    if (isPlayer) {
+      const spanLen = unit.tug.L + unit.barge.L;
+      this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B));
+    }
+    unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+    this.units.set(id, unit);
+    this.vessels.set(unit.tug.id, unit.tug);
+    this.vessels.set(unit.bargeId, unit.barge);
+    return unit;
   }
 
   spawnTugBarge(
@@ -203,24 +249,89 @@ export class World {
     spawn: SpawnSpec,
     hawserLengthM = 90,
   ): TugBargeUnit {
-    this.baseUnitDefs.set(id, { tugDef, bargeDef, coupling, hawserLengthM });
-    const loadedBargeDef = applyLoadCondition(bargeDef, this.loadId);
-    const [east, north] = this.geo.toLocal(spawn);
-    const unit = new TugBargeUnit(
-      id,
-      tugDef,
-      loadedBargeDef,
-      coupling,
-      { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
-      hawserLengthM,
-    );
-    const spanLen = unit.tug.L + unit.barge.L;
-    this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B));
-    unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
-    this.units.set(id, unit);
-    this.vessels.set(unit.tug.id, unit.tug);
-    this.vessels.set(unit.bargeId, unit.barge);
-    return unit;
+    return this.spawnTugBargeInternal(id, tugDef, bargeDef, coupling, spawn, hawserLengthM, true);
+  }
+
+  spawnNpcTugBarge(
+    id: string,
+    tugDef: VesselDefinition,
+    bargeDef: VesselDefinition,
+    coupling: CouplingType,
+    spawn: SpawnSpec,
+    hawserLengthM = 90,
+  ): TugBargeUnit {
+    return this.spawnTugBargeInternal(id, tugDef, bargeDef, coupling, spawn, hawserLengthM, false);
+  }
+
+  despawnVesselOrUnit(id: string): void {
+    const unit = this.units.get(id);
+    if (unit) {
+      this.vessels.delete(unit.tug.id);
+      this.vessels.delete(unit.bargeId);
+      this.units.delete(id);
+      this.baseUnitDefs.delete(id);
+      this.baseVesselDefs.delete(unit.tug.id);
+      this.baseVesselDefs.delete(unit.bargeId);
+      return;
+    }
+    this.vessels.delete(id);
+    this.baseVesselDefs.delete(id);
+  }
+
+  spawnNpcFleet(
+    playerChoiceId: string,
+    fleet: readonly NpcFleetEntry[],
+    channelWaypoints?: readonly { lat: number; lon: number }[],
+  ): void {
+    this.npcManager.spawnAllExcept(playerChoiceId, fleet, this, channelWaypoints);
+  }
+
+  switchPlayerVessel(
+    oldChoiceId: string,
+    newChoiceId: string,
+    target: {
+      vessel?: VesselDefinition;
+      tugBarge?: {
+        tug: VesselDefinition;
+        barge: VesselDefinition;
+        coupling: CouplingType;
+        hawserLengthM?: number;
+      };
+    },
+    spawn: SpawnSpec,
+    fleet: readonly NpcFleetEntry[],
+    loadId?: LoadConditionId,
+    waterLevelM?: number,
+    channelWaypoints?: readonly { lat: number; lon: number }[],
+  ): void {
+    if (loadId !== undefined) this.loadId = loadId;
+    if (waterLevelM !== undefined) {
+      this.waterLevelM = waterLevelM;
+      if (this.depthField) this.depthField.waterLevel = waterLevelM;
+    }
+
+    this.npcManager.despawnByChoice(newChoiceId, this);
+    this.despawnVesselOrUnit('player');
+
+    if (target.tugBarge) {
+      this.spawnTugBarge(
+        'player',
+        target.tugBarge.tug,
+        target.tugBarge.barge,
+        target.tugBarge.coupling,
+        spawn,
+        target.tugBarge.hawserLengthM,
+      );
+    } else if (target.vessel) {
+      this.spawnVessel('player', target.vessel, spawn);
+    }
+
+    if (oldChoiceId !== newChoiceId) {
+      const discarded = fleet.find((f) => f.choiceId === oldChoiceId);
+      if (discarded) {
+        this.npcManager.spawnDiscarded(discarded, this, channelWaypoints);
+      }
+    }
   }
 
   /** Restores saved vessel poses, controls, damage/flooding, couplings, and lock states. */
@@ -265,9 +376,10 @@ export class World {
     }
 
     if (saved.coupling) {
-      for (const unit of this.units.values()) {
-        unit.coupling.status = saved.coupling.status;
-        unit.coupling.fatigue = clamp(saved.coupling.fatigue, 0, 100);
+      const playerUnit = this.units.get('player');
+      if (playerUnit) {
+        playerUnit.coupling.status = saved.coupling.status;
+        playerUnit.coupling.fatigue = clamp(saved.coupling.fatigue, 0, 100);
       }
     }
 
@@ -292,11 +404,14 @@ export class World {
   }
 
   step(dt: number): void {
+    this.npcManager.update(dt, this);
     this.lockSystem?.step(dt, this.lockPoses());
     const unitVesselIds = new Set<string>();
+    const coupledPairs = new Set<string>();
     for (const unit of this.units.values()) {
       unitVesselIds.add(unit.tug.id);
       unitVesselIds.add(unit.bargeId);
+      coupledPairs.add(collisionPairKey(unit.tug.id, unit.bargeId));
       unit.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     }
     for (const [id, v] of this.vessels) {
@@ -304,6 +419,7 @@ export class World {
         v.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
       }
     }
+    resolveVesselCollisions(this.vessels.values(), coupledPairs, dt);
     this.time += dt;
   }
 

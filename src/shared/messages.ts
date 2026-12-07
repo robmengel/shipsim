@@ -27,12 +27,21 @@ export interface TugBargeSpawnConfig {
   hawserLengthM?: number;
 }
 
+export interface NpcFleetEntry {
+  choiceId: string;
+  vessel?: VesselDefinition;
+  tugBarge?: TugBargeSpawnConfig;
+}
+
 export type MainToWorker =
   | {
       type: 'init';
       lake: LakeId;
+      playerChoiceId?: string;
       vessel?: VesselDefinition;
       tugBarge?: TugBargeSpawnConfig;
+      fleet?: NpcFleetEntry[];
+      channelWaypoints?: { lat: number; lon: number }[];
       spawn: SpawnSpec;
       bathymetryUrl?: string;
       weather?: WeatherId;
@@ -43,6 +52,16 @@ export type MainToWorker =
     }
   | {
       type: 'respawn';
+      playerChoiceId?: string;
+      spawn: SpawnSpec;
+      vessel?: VesselDefinition;
+      tugBarge?: TugBargeSpawnConfig;
+      loadId?: LoadConditionId;
+      waterLevelM?: number;
+    }
+  | {
+      type: 'switchVessel';
+      choiceId: string;
       spawn: SpawnSpec;
       vessel?: VesselDefinition;
       tugBarge?: TugBargeSpawnConfig;

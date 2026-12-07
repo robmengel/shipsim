@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
-import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
-import type { LoadConditionId } from '../shared/types';
+import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
+import type { LoadConditionId, SavedWorldState } from '../shared/types';
 import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
 import type { WeatherId } from './environment/Weather';
@@ -22,8 +22,11 @@ let tileLoader: TileLoader | null = null;
 let tilePrefetchTick = 0;
 let initArgs: {
   lake: LakeId;
+  playerChoiceId?: string;
   vessel?: VesselDefinition;
   tugBarge?: TugBargeSpawnConfig;
+  fleet?: NpcFleetEntry[];
+  channelWaypoints?: { lat: number; lon: number }[];
   spawn: SpawnSpec;
   bathymetryUrl?: string;
   weather: WeatherId;
@@ -38,7 +41,7 @@ let last = performance.now();
 
 const PLAYER_ID = 'player';
 
-function build(): void {
+function build(restoreState?: SavedWorldState): void {
   if (!initArgs) return;
   world = new World(
     initArgs.lake,
@@ -60,6 +63,12 @@ function build(): void {
   } else if (initArgs.vessel) {
     world.spawnVessel(PLAYER_ID, initArgs.vessel, initArgs.spawn);
   }
+  if (restoreState) {
+    world.restoreState(restoreState);
+  }
+  if (initArgs.fleet && initArgs.playerChoiceId) {
+    world.spawnNpcFleet(initArgs.playerChoiceId, initArgs.fleet, initArgs.channelWaypoints);
+  }
   stepper.reset();
 }
 
@@ -71,8 +80,11 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         world = null;
         initArgs = {
           lake: msg.lake,
+          playerChoiceId: msg.playerChoiceId,
           vessel: msg.vessel,
           tugBarge: msg.tugBarge,
+          fleet: msg.fleet,
+          channelWaypoints: msg.channelWaypoints,
           spawn: msg.spawn,
           bathymetryUrl: msg.bathymetryUrl,
           weather: msg.weather ?? 'moderate',
@@ -80,7 +92,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           waterLevelM: msg.waterLevelM ?? 0,
           seed: msg.seed ?? 20261204,
         };
-        const v0 = msg.restoreState?.vessels[0];
+        const v0 = msg.restoreState?.vessels.find((v) => v.id === PLAYER_ID) ?? msg.restoreState?.vessels[0];
         const initCenter = v0
           ? new Geo(LAKE_ORIGINS[msg.lake]).toLatLon(v0.east, v0.north)
           : { lat: msg.spawn.lat, lon: msg.spawn.lon };
@@ -90,10 +102,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         } else {
           tileLoader = null;
         }
-        build();
-        if (msg.restoreState) {
-          world!.restoreState(msg.restoreState);
-        }
+        build(msg.restoreState);
         post({
           type: 'ready',
           waveComponents: world!.env.waveComponents,
@@ -104,6 +113,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
       case 'respawn': {
         if (initArgs) {
           initArgs.spawn = msg.spawn;
+          if (msg.playerChoiceId !== undefined) initArgs.playerChoiceId = msg.playerChoiceId;
           if (msg.loadId !== undefined) initArgs.loadId = msg.loadId;
           if (msg.waterLevelM !== undefined) initArgs.waterLevelM = msg.waterLevelM;
           if (msg.tugBarge) {
@@ -115,6 +125,38 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           }
           await tileLoader?.loadAround(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
           build();
+        }
+        break;
+      }
+      case 'switchVessel': {
+        if (initArgs) {
+          const oldChoiceId = initArgs.playerChoiceId;
+          initArgs.playerChoiceId = msg.choiceId;
+          initArgs.spawn = msg.spawn;
+          if (msg.loadId !== undefined) initArgs.loadId = msg.loadId;
+          if (msg.waterLevelM !== undefined) initArgs.waterLevelM = msg.waterLevelM;
+          if (msg.tugBarge) {
+            initArgs.tugBarge = msg.tugBarge;
+            initArgs.vessel = undefined;
+          } else if (msg.vessel) {
+            initArgs.vessel = msg.vessel;
+            initArgs.tugBarge = undefined;
+          }
+          await tileLoader?.loadAround(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
+          if (world && initArgs.fleet && oldChoiceId) {
+            world.switchPlayerVessel(
+              oldChoiceId,
+              msg.choiceId,
+              { vessel: msg.vessel, tugBarge: msg.tugBarge },
+              msg.spawn,
+              initArgs.fleet,
+              msg.loadId,
+              msg.waterLevelM,
+              initArgs.channelWaypoints,
+            );
+          } else {
+            build();
+          }
         }
         break;
       }

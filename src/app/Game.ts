@@ -4,6 +4,7 @@ import { Controls, type UiAction } from '../input/Controls';
 import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
+import type { NpcFleetEntry } from '../shared/messages';
 import { DEG } from '../shared/units';
 import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
@@ -60,6 +61,7 @@ export class Game {
   private readonly bridge = new SimBridge();
   private readonly vesselDefsByFile = new Map<string, VesselDefinition>();
   private readonly resolvedChoices = new Map<string, ResolvedVessel>();
+  private fleet: NpcFleetEntry[] = [];
   private controls!: Controls;
   private hud!: Hud;
   private lockHud!: LockHud;
@@ -109,6 +111,7 @@ export class Game {
       this.scene.registerDefinition(def);
     }
 
+    this.fleet = [];
     for (const choice of CONFIG.vessels) {
       if (choice.tugBarge) {
         const tug = this.vesselDefsByFile.get(choice.tugBarge.tugFile);
@@ -117,13 +120,15 @@ export class Game {
         const prefix =
           choice.tugBarge.coupling === 'itb' ? 'ITB' : choice.tugBarge.coupling === 'atb' ? 'ATB' : 'Hawser';
         const isHawser = choice.tugBarge.coupling === 'hawser';
+        const tugBargeTarget = {
+          tug,
+          barge,
+          coupling: choice.tugBarge.coupling,
+          hawserLengthM: choice.tugBarge.hawserLengthM,
+        };
+        this.fleet.push({ choiceId: choice.id, tugBarge: tugBargeTarget });
         this.resolvedChoices.set(choice.id, {
-          target: {
-            tug,
-            barge,
-            coupling: choice.tugBarge.coupling,
-            hawserLengthM: choice.tugBarge.hawserLengthM,
-          },
+          target: tugBargeTarget,
           name: `${prefix} ${tug.name.replace(/^MV\s+/, '')} / ${barge.name.replace(/^Barge\s+/, '')}`,
           maxRudder: Math.max(...tug.driveUnits.map((d) => d.rudder.maxAngleDeg)) * DEG,
           maxRpm: Math.max(...tug.driveUnits.map((d) => d.propeller.maxRpm)),
@@ -133,6 +138,7 @@ export class Game {
       } else if (choice.file) {
         const def = this.vesselDefsByFile.get(choice.file);
         if (!def) throw new Error(`Missing vessel file ${choice.file}`);
+        this.fleet.push({ choiceId: choice.id, vessel: def });
         this.resolvedChoices.set(choice.id, {
           target: def,
           name: def.name,
@@ -294,6 +300,9 @@ export class Game {
         this.currentLoadId,
         this.currentWaterLevelM,
         restore?.world,
+        this.currentChoice.id,
+        this.fleet,
+        channel?.waypoints,
       ),
       loader.init(tileCenter.lat, tileCenter.lon, spawn.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
     ]);
@@ -353,7 +362,8 @@ export class Game {
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
-    this.bridge.respawn(
+    this.bridge.switchVessel(
+      choice.id,
       { lat: this.currentSpawn.lat, lon: this.currentSpawn.lon, headingDeg: this.currentSpawn.headingDeg },
       resolved.target,
       this.currentLoadId,
@@ -380,6 +390,7 @@ export class Game {
       this.currentResolved.target,
       this.currentLoadId,
       this.currentWaterLevelM,
+      this.currentChoice.id,
     );
     if (this.depthField?.isWindowed()) {
       const distM = this.windowCenter ? this.approxDistM(this.windowCenter, spawn) : Infinity;
@@ -460,7 +471,7 @@ export class Game {
     this.scene.update(vessels, couplings, simTime, this.renderer.camera, world?.locks);
 
     const activeNotch = couplings.find(
-      (c) => (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
+      (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
     );
     this.cameraRig.setFocusOffsetForward(activeNotch ? this.currentResolved.focusForwardM : 0);
 

@@ -56,38 +56,41 @@ function getDefaultStorage(): Storage | null {
 }
 
 export function extractSavedWorldState(snap: WorldSnapshot): SavedWorldState {
-  const vessels = snap.vessels.map((v) => ({
-    id: v.id,
-    east: round(v.east, 2),
-    north: round(v.north, 2),
-    psi: round(v.heading, 5),
-    u: round(v.u, 4),
-    v: round(v.v, 4),
-    r: round(v.r, 4),
-    rpm: v.rpm.map((x) => round(x, 1)),
-    rudder: v.rudder.map((x) => round(x, 4)),
-    thruster: round(v.thruster, 3),
-    input: {
-      throttle: round(v.input.throttle, 2),
-      rudder: round(v.input.rudder, 4),
-      thruster: round(v.input.thruster, 3),
-    },
-    damage: {
-      hullIntegrity: round(v.damage.hullIntegrity, 2),
-      floodFraction: round(v.damage.floodFraction, 4),
-      girderStress: round(v.damage.girderStress, 4),
-      girderHogging: v.damage.girderHogging,
-      structuralFatigue: round(v.damage.structuralFatigue, 2),
-      isGrounded: v.damage.isGrounded,
-      isBroken: v.damage.isBroken,
-      isSunk: v.damage.isSunk,
-    },
-  }));
+  const vessels = snap.vessels
+    .filter((v) => !v.isNpc && (v.id === 'player' || v.id === 'player-barge'))
+    .map((v) => ({
+      id: v.id,
+      east: round(v.east, 2),
+      north: round(v.north, 2),
+      psi: round(v.heading, 5),
+      u: round(v.u, 4),
+      v: round(v.v, 4),
+      r: round(v.r, 4),
+      rpm: v.rpm.map((x) => round(x, 1)),
+      rudder: v.rudder.map((x) => round(x, 4)),
+      thruster: round(v.thruster, 3),
+      input: {
+        throttle: round(v.input.throttle, 2),
+        rudder: round(v.input.rudder, 4),
+        thruster: round(v.input.thruster, 3),
+      },
+      damage: {
+        hullIntegrity: round(v.damage.hullIntegrity, 2),
+        floodFraction: round(v.damage.floodFraction, 4),
+        girderStress: round(v.damage.girderStress, 4),
+        girderHogging: v.damage.girderHogging,
+        structuralFatigue: round(v.damage.structuralFatigue, 2),
+        isGrounded: v.damage.isGrounded,
+        isBroken: v.damage.isBroken,
+        isSunk: v.damage.isSunk,
+      },
+    }));
 
-  const coupling = snap.couplings[0]
+  const playerCoupling = snap.couplings.find((c) => c.tugId === 'player');
+  const coupling = playerCoupling
     ? {
-        status: snap.couplings[0].status,
-        fatigue: round(snap.couplings[0].fatigue, 2),
+        status: playerCoupling.status,
+        fatigue: round(playerCoupling.fatigue, 2),
       }
     : undefined;
 

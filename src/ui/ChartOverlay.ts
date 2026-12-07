@@ -430,42 +430,45 @@ export class ChartOverlay {
       ctx.restore();
     }
 
-    // Active hawser towline + secondary vessels (e.g. barge under tow or in notch).
+    // Active hawser towlines (player & NPC) + non-player vessels (player's barge & AIS traffic).
     const pxPerM = SIZE_PX / (2 * halfM);
-    const hawser = world?.couplings?.find(
-      (c) => c.type === 'hawser' && (c.status === 'coupled' || c.status === 'warning'),
-    );
-    if (hawser) {
+    for (const hawser of world?.couplings ?? []) {
+      if (hawser.type !== 'hawser' || (hawser.status !== 'coupled' && hawser.status !== 'warning')) continue;
+      const tug = world!.vessels.find((x) => x.id === hawser.tugId);
       const barge = world!.vessels.find((x) => x.id === hawser.bargeId);
-      if (barge) {
-        const tBittE = v.east + TUG_BITT_FRAC * 38.1 * Math.sin(v.heading);
-        const tBittN = v.north + TUG_BITT_FRAC * 38.1 * Math.cos(v.heading);
-        const bBowE = barge.east + BARGE_BOW_FRAC * 140.2 * Math.sin(barge.heading);
-        const bBowN = barge.north + BARGE_BOW_FRAC * 140.2 * Math.cos(barge.heading);
-        const [p0x, p0y] = toPx(tBittE, tBittN);
-        const [p1x, p1y] = toPx(bBowE, bBowN);
-        ctx.save();
-        ctx.strokeStyle = hawser.loadRatio >= 0.75 ? '#ffd257' : '#d8e3eb';
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([3, 2]);
-        ctx.beginPath();
-        ctx.moveTo(p0x, p0y);
-        ctx.lineTo(p1x, p1y);
-        ctx.stroke();
-        ctx.restore();
-      }
+      if (!tug || !barge) continue;
+      const tBittE = tug.east + TUG_BITT_FRAC * tug.lengthM * Math.sin(tug.heading);
+      const tBittN = tug.north + TUG_BITT_FRAC * tug.lengthM * Math.cos(tug.heading);
+      const bBowE = barge.east + BARGE_BOW_FRAC * barge.lengthM * Math.sin(barge.heading);
+      const bBowN = barge.north + BARGE_BOW_FRAC * barge.lengthM * Math.cos(barge.heading);
+      const [p0x, p0y] = toPx(tBittE, tBittN);
+      const [p1x, p1y] = toPx(bBowE, bBowN);
+      ctx.save();
+      ctx.strokeStyle = hawser.loadRatio >= 0.75 ? '#ffd257' : '#d8e3eb';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y);
+      ctx.lineTo(p1x, p1y);
+      ctx.stroke();
+      ctx.restore();
     }
 
     if (world) {
       for (const other of world.vessels) {
         if (other.id === v.id) continue;
         const [ox, oy] = toPx(other.east, other.north);
-        const halfL = Math.max(70.1 * pxPerM, 6);
-        const halfB = Math.max(10.05 * pxPerM, 2.5);
+        const halfL = Math.max((other.lengthM / 2) * pxPerM, 4.5);
+        const halfB = Math.max((other.beamM / 2) * pxPerM, 2.0);
         ctx.save();
         ctx.translate(ox, oy);
         ctx.rotate(other.heading);
-        ctx.fillStyle = other.damage.isGrounded ? '#e03a32' : '#9c4328';
+        ctx.fillStyle =
+          other.damage.isGrounded || other.damage.isBroken
+            ? '#e03a32'
+            : other.isNpc
+              ? '#35c9d8'
+              : '#9c4328';
         ctx.strokeStyle = '#111820';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -477,6 +480,15 @@ export class ChartOverlay {
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+        if (other.isNpc && !other.id.endsWith('-barge') && Math.hypot(other.u, other.v) > 0.3) {
+          const leaderPx = Math.min(Math.max(Math.hypot(other.u, other.v) * 0.8, 3), 9);
+          ctx.strokeStyle = '#7be6f0';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(0, -halfL);
+          ctx.lineTo(0, -halfL - leaderPx);
+          ctx.stroke();
+        }
         ctx.restore();
       }
     }

@@ -1,7 +1,7 @@
 // Main-thread side of the worker protocol. Sends inputs, receives snapshots and
 // interpolates vessel pose & simTime between the last two snapshots.
 
-import type { MainToWorker, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
+import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
 import type {
   ControlInput,
   LoadConditionId,
@@ -54,6 +54,9 @@ export class SimBridge {
     loadId?: LoadConditionId,
     waterLevelM?: number,
     restoreState?: SavedWorldState,
+    playerChoiceId?: string,
+    fleet?: NpcFleetEntry[],
+    channelWaypoints?: { lat: number; lon: number }[],
   ): Promise<WaveFieldInfo> {
     this.prev = this.curr = null;
     return new Promise((resolve) => {
@@ -61,7 +64,10 @@ export class SimBridge {
       this.send({
         type: 'init',
         lake,
+        ...(playerChoiceId ? { playerChoiceId } : {}),
         ...(isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }),
+        ...(fleet ? { fleet } : {}),
+        ...(channelWaypoints ? { channelWaypoints } : {}),
         spawn,
         bathymetryUrl,
         weather,
@@ -72,12 +78,37 @@ export class SimBridge {
     });
   }
 
-  respawn(spawn: SpawnSpec, target?: VesselTarget, loadId?: LoadConditionId, waterLevelM?: number): void {
+  respawn(
+    spawn: SpawnSpec,
+    target?: VesselTarget,
+    loadId?: LoadConditionId,
+    waterLevelM?: number,
+    playerChoiceId?: string,
+  ): void {
     this.prev = this.curr = null;
     this.send({
       type: 'respawn',
+      ...(playerChoiceId ? { playerChoiceId } : {}),
       spawn,
       ...(target ? (isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }) : {}),
+      loadId,
+      waterLevelM,
+    });
+  }
+
+  switchVessel(
+    choiceId: string,
+    spawn: SpawnSpec,
+    target: VesselTarget,
+    loadId?: LoadConditionId,
+    waterLevelM?: number,
+  ): void {
+    this.prev = this.curr = null;
+    this.send({
+      type: 'switchVessel',
+      choiceId,
+      spawn,
+      ...(isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }),
       loadId,
       waterLevelM,
     });

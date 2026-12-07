@@ -34,6 +34,9 @@ export interface DamageSnapshot {
 export interface VesselSnapshot {
   id: string;
   defId: string;
+  lengthM: number;
+  beamM: number;
+  isNpc?: boolean;
   /** Local ENU position (m). */
   east: number;
   north: number;

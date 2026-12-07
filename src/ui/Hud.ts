@@ -353,7 +353,7 @@ export class Hud {
     const lwdTag = Math.abs(waterFt) < 0.05 ? 'LWD' : `${waterFt >= 0 ? '+' : ''}${waterFt.toFixed(1)}ft LWD`;
     const depthStr = v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${lwdTag})`;
 
-    const coupling = world.couplings?.[0];
+    const coupling = world.couplings?.find((c) => c.tugId === v.id);
     const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
     const loadShort = LOAD_PRESETS[world.loadId]?.shortLabel ?? world.loadId;
     const draftStr = bargeSnap

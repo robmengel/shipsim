@@ -546,6 +546,9 @@ export class Vessel {
     return {
       id: this.id,
       defId: this.def.id,
+      lengthM: this.L,
+      beamM: this.B,
+      ...(this.id.startsWith('npc:') ? { isNpc: true } : {}),
       east: s.east,
       north: s.north,
       lat,

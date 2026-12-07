@@ -36,9 +36,10 @@ export class SceneManager {
   private bathyBounds: GridBounds | undefined;
   private lake: LakeId = 'stclair';
   private sooLocks: SooLocksVisual | null = null;
-  private readonly hawserLine: THREE.Line;
-  private readonly hawserMat: THREE.LineBasicMaterial;
-  private readonly hawserPos = new Float32Array((HAWSER_SEGS + 1) * 3);
+  private readonly hawserLines = new Map<
+    string,
+    { line: THREE.Line; mat: THREE.LineBasicMaterial; pos: Float32Array }
+  >();
   private readonly tmpA = new THREE.Vector3();
   private readonly tmpB = new THREE.Vector3();
 
@@ -47,14 +48,6 @@ export class SceneManager {
     const fog = this.scene.fog as THREE.FogExp2;
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
     this.scene.add(this.buoyGroup);
-
-    const hGeo = new THREE.BufferGeometry();
-    hGeo.setAttribute('position', new THREE.BufferAttribute(this.hawserPos, 3));
-    this.hawserMat = new THREE.LineBasicMaterial({ color: '#c8d0d8' });
-    this.hawserLine = new THREE.Line(hGeo, this.hawserMat);
-    this.hawserLine.frustumCulled = false;
-    this.hawserLine.visible = false;
-    this.scene.add(this.hawserLine);
   }
 
   registerDefinition(def: VesselDefinition): void {
@@ -338,47 +331,66 @@ export class SceneManager {
   }
 
   private updateHawserVisual(couplings: readonly CouplingSnapshot[]): void {
-    const hawser = couplings.find(
-      (c) => c.type === 'hawser' && (c.status === 'coupled' || c.status === 'warning'),
-    );
-    if (!hawser) {
-      this.hawserLine.visible = false;
-      return;
+    const activeIds = new Set<string>();
+    for (const hawser of couplings) {
+      if (hawser.type !== 'hawser' || (hawser.status !== 'coupled' && hawser.status !== 'warning')) {
+        continue;
+      }
+      const tugInfo = this.vessels.get(hawser.tugId);
+      const bargeInfo = this.vessels.get(hawser.bargeId);
+      const tugDef = tugInfo ? this.defs.get(tugInfo.defId) : undefined;
+      const bargeDef = bargeInfo ? this.defs.get(bargeInfo.defId) : undefined;
+      if (!tugInfo || !bargeInfo || !tugDef || !bargeDef) continue;
+
+      activeIds.add(hawser.tugId);
+      let entry = this.hawserLines.get(hawser.tugId);
+      if (!entry) {
+        const pos = new Float32Array((HAWSER_SEGS + 1) * 3);
+        const hGeo = new THREE.BufferGeometry();
+        hGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const mat = new THREE.LineBasicMaterial({ color: '#c8d0d8' });
+        const line = new THREE.Line(hGeo, mat);
+        line.frustumCulled = false;
+        this.scene.add(line);
+        entry = { line, mat, pos };
+        this.hawserLines.set(hawser.tugId, entry);
+      }
+
+      const tugY = tugDef.dimensions.depth - tugInfo.draft + 1.15;
+      const bargeY = bargeDef.dimensions.depth - bargeInfo.draft + 2.45;
+      const a = tugInfo.group.localToWorld(this.tmpA.set(0, tugY, -TUG_BITT_FRAC * tugInfo.length));
+      const b = bargeInfo.group.localToWorld(this.tmpB.set(0, bargeY, -BARGE_BOW_FRAC * bargeInfo.length));
+
+      const wireLen = hawser.hawserLengthM ?? 90;
+      const dist = a.distanceTo(b);
+      const slack = Math.max(wireLen - dist, 0);
+      const sag = Math.sqrt(Math.max(0.375 * wireLen * slack, 0));
+
+      const waterFloor = Math.min(tugInfo.group.position.y, bargeInfo.group.position.y) + 0.12;
+      for (let i = 0; i <= HAWSER_SEGS; i++) {
+        const s = i / HAWSER_SEGS;
+        const px = THREE.MathUtils.lerp(a.x, b.x, s);
+        const pz = THREE.MathUtils.lerp(a.z, b.z, s);
+        const py = Math.max(THREE.MathUtils.lerp(a.y, b.y, s) - 4 * sag * s * (1 - s), waterFloor);
+        entry.pos[i * 3] = px;
+        entry.pos[i * 3 + 1] = py;
+        entry.pos[i * 3 + 2] = pz;
+      }
+
+      const attr = entry.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.needsUpdate = true;
+      entry.mat.color.set(hawser.loadRatio >= 0.9 ? '#ff5b52' : hawser.loadRatio >= 0.7 ? '#ffd257' : '#d0d7df');
+      entry.line.visible = true;
     }
-    const tugInfo = this.vessels.get(hawser.tugId);
-    const bargeInfo = this.vessels.get(hawser.bargeId);
-    const tugDef = tugInfo ? this.defs.get(tugInfo.defId) : undefined;
-    const bargeDef = bargeInfo ? this.defs.get(bargeInfo.defId) : undefined;
-    if (!tugInfo || !bargeInfo || !tugDef || !bargeDef) {
-      this.hawserLine.visible = false;
-      return;
+
+    for (const [id, entry] of this.hawserLines) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(entry.line);
+        entry.line.geometry.dispose();
+        entry.mat.dispose();
+        this.hawserLines.delete(id);
+      }
     }
-
-    const tugY = tugDef.dimensions.depth - tugInfo.draft + 1.15;
-    const bargeY = bargeDef.dimensions.depth - bargeInfo.draft + 2.45;
-    const a = tugInfo.group.localToWorld(this.tmpA.set(0, tugY, -TUG_BITT_FRAC * tugInfo.length));
-    const b = bargeInfo.group.localToWorld(this.tmpB.set(0, bargeY, -BARGE_BOW_FRAC * bargeInfo.length));
-
-    const wireLen = hawser.hawserLengthM ?? 90;
-    const dist = a.distanceTo(b);
-    const slack = Math.max(wireLen - dist, 0);
-    const sag = Math.sqrt(Math.max(0.375 * wireLen * slack, 0));
-
-    const waterFloor = Math.min(tugInfo.group.position.y, bargeInfo.group.position.y) + 0.12;
-    for (let i = 0; i <= HAWSER_SEGS; i++) {
-      const s = i / HAWSER_SEGS;
-      const px = THREE.MathUtils.lerp(a.x, b.x, s);
-      const pz = THREE.MathUtils.lerp(a.z, b.z, s);
-      const py = Math.max(THREE.MathUtils.lerp(a.y, b.y, s) - 4 * sag * s * (1 - s), waterFloor);
-      this.hawserPos[i * 3] = px;
-      this.hawserPos[i * 3 + 1] = py;
-      this.hawserPos[i * 3 + 2] = pz;
-    }
-
-    const attr = this.hawserLine.geometry.getAttribute('position') as THREE.BufferAttribute;
-    attr.needsUpdate = true;
-    this.hawserMat.color.set(hawser.loadRatio >= 0.9 ? '#ff5b52' : hawser.loadRatio >= 0.7 ? '#ffd257' : '#d0d7df');
-    this.hawserLine.visible = true;
   }
 
   vesselObject(id: string): VesselMeshInfo | undefined {
