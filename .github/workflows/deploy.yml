@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/data/bathymetry
-          key: bathymetry-all-${{ hashFiles('data-pipeline/*.py', 'data-pipeline/requirements.txt') }}
+          key: bathymetry-v2-${{ hashFiles('data-pipeline/fetch_bathymetry.py', 'data-pipeline/fetch_dem.py', 'data-pipeline/build_tiles.py', 'data-pipeline/enc_config.py', 'data-pipeline/requirements.txt') }}
 
       - name: Set up Python
         if: steps.cache-bathy.outputs.cache-hit != 'true'
@@ -52,7 +52,7 @@ jobs:
 
       - name: Generate Great Lakes bathymetry
         if: steps.cache-bathy.outputs.cache-hit != 'true'
-        run: npm run data:all
+        run: npm run data:bathy
 
       - name: Run tests
         run: npm test -- --run
