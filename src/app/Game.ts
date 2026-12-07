@@ -269,6 +269,10 @@ export class Game {
       spawn.lake,
       spawn.lake === 'stclair' || spawn.lake === 'erie' ? assetUrl(`data/buildings/${spawn.lake}`) : null,
     );
+    this.scene.setShorelineRoadsUrl(
+      spawn.lake,
+      spawn.lake === 'stclair' || spawn.lake === 'erie' ? assetUrl(`data/roads/${spawn.lake}`) : null,
+    );
     if (spawn.lake !== 'soo') {
       void loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`))
         .then((data) => {

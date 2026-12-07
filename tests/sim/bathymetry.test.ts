@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
 import { DEG, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
 import { FixedStep } from '../../src/sim/core/FixedStep';
@@ -507,5 +509,59 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
     for (const key of ['superior-thunder-bay', 'ontario-toronto', 'ontario-welland', 'ontario-kingston']) {
       expect(osmCache[key]).toBeDefined();
     }
+  });
+
+  it('captures Copernicus GLO-30 coastal relief across stclair and superior without closing channels', () => {
+    const detroit = loadLakeWindow('stclair', 42.33, -83.045, 0.05);
+    const riverfrontElev = detroit.sampleElevation(42.329, -83.04);
+    const inlandElev = detroit.sampleElevation(42.334, -83.046);
+    expect(riverfrontElev).not.toBeNull();
+    expect(inlandElev).not.toBeNull();
+    expect(inlandElev!).toBeGreaterThan(riverfrontElev!);
+
+    const stClairRiver = loadLakeWindow('stclair', 42.825, -82.48, 0.05);
+    const bluffElev = stClairRiver.sampleElevation(42.825, -82.49);
+    expect(bluffElev).not.toBeNull();
+    expect(bluffElev!).toBeGreaterThan(4.0);
+    expect(stClairRiver.sampleDepth(42.825, -82.474)!).toBeGreaterThan(8.0);
+
+    const duluth = loadLakeWindow('superior', 46.78, -92.11, 0.06);
+    const duluthHill = duluth.sampleElevation(46.776, -92.125);
+    expect(duluthHill).not.toBeNull();
+    expect(duluthHill!).toBeGreaterThan(120);
+
+    const marquette = loadLakeWindow('superior', 46.588, -87.381, 0.04);
+    const presqueIsle = marquette.sampleElevation(46.588, -87.381);
+    expect(presqueIsle).not.toBeNull();
+    expect(presqueIsle!).toBeGreaterThan(20);
+  });
+
+  it('applies slope-aware bluff and cliff vertex shading in buildTerrainMesh', () => {
+    const geo = new Geo(LAKE_ORIGINS.superior);
+    const bluffDf = makeSyntheticDepthField(geo, (east) => (east > 0 ? Math.min(60, east * 0.42) : -8));
+    const mesh = buildTerrainMesh(bluffDf, geo, 2, 0);
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const norm = mesh.geometry.getAttribute('normal') as THREE.BufferAttribute;
+    const col = mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    expect(pos.count).toBeGreaterThan(0);
+
+    let flatIdx = -1;
+    let steepIdx = -1;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const ny = norm.getY(i);
+      expect(Number.isFinite(y)).toBe(true);
+      expect(Number.isFinite(ny)).toBe(true);
+      if (flatIdx < 0 && y > 55 && ny > 0.995) flatIdx = i;
+      if (steepIdx < 0 && y > 12 && y < 52 && ny < 0.94) steepIdx = i;
+    }
+
+    expect(flatIdx).toBeGreaterThanOrEqual(0);
+    expect(steepIdx).toBeGreaterThanOrEqual(0);
+    // Exposed cliff/bluff color has warmer red/brown tone than dark green upland flat top
+    expect(col.getX(steepIdx)).toBeGreaterThan(col.getX(flatIdx) + 0.05);
+
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
   });
 });

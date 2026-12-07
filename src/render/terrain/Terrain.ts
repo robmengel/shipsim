@@ -82,7 +82,12 @@ export function buildTerrainMesh(
   const colMarsh = new THREE.Color('#7e8c5c');
   const colGrass = new THREE.Color('#557248');
   const colUpland = new THREE.Color('#3f5939');
+  const colHighland = new THREE.Color('#334a31');
+  const colClayBluff = new THREE.Color('#7f7769');
+  const colRockCliff = new THREE.Color('#6b6a67');
   const tmpCol = new THREE.Color();
+  const bluffCol = new THREE.Color();
+  const relElevs = new Float32Array(nr * nc);
   for (let ir = 0; ir < nr; ir++) {
     const r = rowsList[ir]!;
     const lat = m.ulLat - r * m.dLat;
@@ -95,17 +100,31 @@ export function buildTerrainMesh(
 
       // Keep dry banks cleanly above capillary waves and underwater bed cleanly below to prevent Z-fighting.
       let y = relElev >= 0 ? relElev + 0.28 : Math.min(relElev - 0.2, -0.45);
+      let forceBedColor = false;
 
       if (poolSplit) {
         const s = east * poolSplit.axisE + north * poolSplit.axisN;
         const t = east * poolSplit.axisN - north * poolSplit.axisE;
         const u = Math.max(0, Math.min(1, (25 - s) / 50));
         y += poolSplit.upperElevM * u * u * (3 - 2 * u);
+        const northCut = Math.abs(s) <= 295 ? -108 : -85;
+        const southCut = s >= -565 && s <= 545 ? 175 : 112;
         if (
-          (s >= -192 && s <= 192 && t >= -19 && t <= 71) ||
+          (s >= -255 && s <= 255 && t >= northCut && t <= southCut) ||
           (s >= -450 && s <= 450 && t >= -236 && t <= -124)
         ) {
           y = -15.0;
+          forceBedColor = true;
+        } else if (s >= -680 && s < -255 && t >= northCut && t <= southCut) {
+          if (y > -3.5) {
+            y = -3.5;
+            forceBedColor = true;
+          }
+        } else if (s > 255 && s <= 680 && t >= northCut && t <= southCut) {
+          if (y > -9.5) {
+            y = -9.5;
+            forceBedColor = true;
+          }
         } else if (s >= -575 && s <= 555 && t >= 74 && t <= 305) {
           y = Math.min(y, s < 175 ? 8.05 : 2.65);
         } else if (s >= -300 && s <= 300 && t >= -120 && t <= -23) {
@@ -118,16 +137,20 @@ export function buildTerrainMesh(
       }
 
       const idx = ir * nc + ic;
+      const colorElev = forceBedColor ? -10 : relElev;
+      relElevs[idx] = colorElev;
       positions[idx * 3] = east;
       positions[idx * 3 + 1] = y;
       positions[idx * 3 + 2] = -north;
 
-      if (relElev < 0) {
+      if (colorElev < 0) {
         tmpCol.copy(colBed);
-      } else if (relElev < 0.7) {
-        tmpCol.copy(colSand).lerp(colMarsh, relElev / 0.7);
+      } else if (colorElev < 0.7) {
+        tmpCol.copy(colSand).lerp(colMarsh, colorElev / 0.7);
+      } else if (colorElev < 12) {
+        tmpCol.copy(colGrass).lerp(colUpland, Math.min((colorElev - 0.7) / 11.3, 1));
       } else {
-        tmpCol.copy(colGrass).lerp(colUpland, Math.min((relElev - 0.7) / 10, 1));
+        tmpCol.copy(colUpland).lerp(colHighland, Math.min((colorElev - 12) / 73, 1));
       }
       colors[idx * 3] = tmpCol.r;
       colors[idx * 3 + 1] = tmpCol.g;
@@ -168,9 +191,24 @@ export function buildTerrainMesh(
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeVertexNormals();
+
+  // Blend exposed clay bluffs and rock cliffs onto steep coastal terrain slopes.
+  const normals = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < nr * nc; i++) {
+    const rel = relElevs[i]!;
+    if (rel <= 2.5) continue;
+    const ny = normals.getY(i);
+    if (ny >= 0.98) continue;
+    const cliffT = Math.min(1, (0.98 - ny) / 0.1) * Math.min(1, (rel - 2.5) / 5.0);
+    const blend = cliffT * 0.82;
+    bluffCol.copy(colClayBluff).lerp(colRockCliff, Math.min(1, Math.max(0, (rel - 8) / 25)));
+    colors[i * 3] = colors[i * 3]! * (1 - blend) + bluffCol.r * blend;
+    colors[i * 3 + 1] = colors[i * 3 + 1]! * (1 - blend) + bluffCol.g * blend;
+    colors[i * 3 + 2] = colors[i * 3 + 2]! * (1 - blend) + bluffCol.b * blend;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,

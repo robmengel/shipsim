@@ -2,3 +2,4 @@ numpy
 pyogrio>=0.13
 shapely>=2.0
 duckdb>=1.1
+rasterio>=1.4

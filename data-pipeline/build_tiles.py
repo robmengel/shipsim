@@ -9,9 +9,11 @@ from pathlib import Path
 
 import numpy as np
 import pyogrio
+import rasterio
 from shapely import contains_xy, from_wkb
 
 from enc_config import ENC_CELLS, ENC_ROOT, LAKE_ENC_CELLS
+from fetch_dem import DEM_RAW_DIR, dem_tile_name, required_dem_tiles_for_bounds
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = Path(__file__).resolve().parent / "raw"
@@ -391,6 +393,144 @@ def postprocess_erie_maumee_channel(
     return out
 
 
+def local_lwd_grid(lake: str, lats_1d: np.ndarray) -> np.ndarray:
+    """Return IGLD85 Low Water Datum elevation (meters above sea level) by latitude for non-Soo lakes."""
+    if lake == "superior":
+        return np.full(lats_1d.shape, 183.20, dtype=np.float64)
+    if lake == "michigan":
+        return np.full(lats_1d.shape, 176.00, dtype=np.float64)
+    if lake == "erie":
+        return np.full(lats_1d.shape, 173.50, dtype=np.float64)
+    if lake == "ontario":
+        return np.full(lats_1d.shape, 74.20, dtype=np.float64)
+    # stclair / huron hydraulic grade: Erie 173.50 -> Lake St. Clair 174.40 -> Huron 176.00
+    return np.interp(lats_1d, [42.05, 42.35, 42.55, 43.00], [173.50, 174.40, 174.40, 176.00])
+
+
+def apply_copernicus_dem(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+    lake: str,
+) -> np.ndarray:
+    """Blend 30 m Copernicus GLO-30 topography onto dry land cells without touching any water cells."""
+    rows, cols = sub.shape
+    out = sub.copy()
+    land_mask = (out != nodata) & (out >= 0.0)
+    if not land_mask.any():
+        return out
+
+    soo_s: np.ndarray | None = None
+    if lake == "soo":
+        lat0_s, lon0_s = 46.5026, -84.3490
+        d2r = math.pi / 180.0
+        r_earth = 6_371_000.0
+        cos_s = math.cos(lat0_s * d2r)
+        bearing = 95.0 * d2r
+        ax_e, ax_n = math.sin(bearing), math.cos(bearing)
+        st_e, st_n = math.cos(bearing), -math.sin(bearing)
+        lats_all = ul_lat - np.arange(rows, dtype=np.float64)[:, None] * ydim
+        lons_all = ul_lon + np.arange(cols, dtype=np.float64)[None, :] * xdim
+        east_s = (lons_all - lon0_s) * d2r * r_earth * cos_s
+        north_s = (lats_all - lat0_s) * d2r * r_earth
+        soo_s = east_s * ax_e + north_s * ax_n
+        soo_t = east_s * st_e + north_s * st_n
+        # Keep engineered Soo Locks islands/seawalls flush with 3D lock models
+        engineered = (soo_s >= -650.0) & (soo_s <= 650.0) & (soo_t >= -470.0) & (soo_t <= 310.0)
+        land_mask[engineered] = False
+
+    south_bound = ul_lat - (rows - 1) * ydim
+    east_bound = ul_lon + (cols - 1) * xdim
+    tiles = required_dem_tiles_for_bounds(south_bound, ul_lat, ul_lon, east_bound)
+    updated_cells = 0
+    used_tiles = 0
+
+    for tile_lat, tile_lon in tiles:
+        name = dem_tile_name(tile_lat, tile_lon)
+        tif_path = DEM_RAW_DIR / f"{name}.tif"
+        if not tif_path.exists():
+            continue
+
+        with rasterio.open(tif_path) as src:
+            b = src.bounds
+            r0 = max(0, int(math.floor((ul_lat - b.top) / ydim)))
+            r1 = min(rows - 1, int(math.ceil((ul_lat - b.bottom) / ydim)))
+            c0 = max(0, int(math.floor((b.left - ul_lon) / xdim)))
+            c1 = min(cols - 1, int(math.ceil((b.right - ul_lon) / xdim)))
+            if r1 < r0 or c1 < c0:
+                continue
+
+            sub_mask = land_mask[r0 : r1 + 1, c0 : c1 + 1]
+            if not sub_mask.any():
+                continue
+
+            mr, mc = np.nonzero(sub_mask)
+            pt_rows = r0 + mr
+            pt_cols = c0 + mc
+            pt_lats = ul_lat - pt_rows.astype(np.float64) * ydim
+            pt_lons = ul_lon + pt_cols.astype(np.float64) * xdim
+            in_bounds = (pt_lats >= b.bottom) & (pt_lats <= b.top) & (pt_lons >= b.left) & (pt_lons <= b.right)
+            if not in_bounds.any():
+                continue
+
+            pt_rows = pt_rows[in_bounds]
+            pt_cols = pt_cols[in_bounds]
+            pt_lats = pt_lats[in_bounds]
+            pt_lons = pt_lons[in_bounds]
+
+            dem = src.read(1).astype(np.float32)
+            if src.nodata is not None:
+                dem[dem == src.nodata] = np.nan
+            dem[dem <= 1.0] = np.nan
+
+            t = src.transform
+            px_h, px_w = dem.shape
+            fr = np.clip((pt_lats - t.f) / t.e, 0.0, px_h - 1.0001)
+            fc = np.clip((pt_lons - t.c) / t.a, 0.0, px_w - 1.0001)
+            ri0 = np.floor(fr).astype(np.int32)
+            ci0 = np.floor(fc).astype(np.int32)
+            wr = (fr - ri0).astype(np.float32)
+            wc = (fc - ci0).astype(np.float32)
+
+            v00 = dem[ri0, ci0]
+            v01 = dem[ri0, ci0 + 1]
+            v10 = dem[ri0 + 1, ci0]
+            v11 = dem[ri0 + 1, ci0 + 1]
+            all_valid = np.isfinite(v00) & np.isfinite(v01) & np.isfinite(v10) & np.isfinite(v11)
+            sampled = np.where(
+                all_valid,
+                v00 * (1.0 - wr) * (1.0 - wc)
+                + v01 * (1.0 - wr) * wc
+                + v10 * wr * (1.0 - wc)
+                + v11 * wr * wc,
+                dem[np.clip(np.rint(fr).astype(np.int32), 0, px_h - 1), np.clip(np.rint(fc).astype(np.int32), 0, px_w - 1)],
+            )
+
+            valid_dem = np.isfinite(sampled)
+            if not valid_dem.any():
+                continue
+
+            if lake == "soo" and soo_s is not None:
+                local_lwd = np.where(soo_s[pt_rows, pt_cols] < 0.0, 183.20, 176.80)
+            else:
+                local_lwd = local_lwd_grid(lake, pt_lats)
+
+            rel_m = sampled[valid_dem].astype(np.float64) - local_lwd[valid_dem]
+            vr = pt_rows[valid_dem]
+            vc = pt_cols[valid_dem]
+            cur_sub = out[vr, vc].astype(np.float64)
+            floor_m = np.maximum(np.minimum(cur_sub, 1.8), 0.35)
+            out[vr, vc] = np.maximum(rel_m, floor_m).astype(np.float32)
+            updated_cells += int(vr.size)
+            used_tiles += 1
+
+    print(f"[tiles] {lake}: blended Copernicus GLO-30 DEM on {updated_cells:,} land cells from {used_tiles} tiles")
+    return out
+
+
 def _erode_3x3(mask: np.ndarray) -> np.ndarray:
     """Binary 3x3 erosion treating out-of-bounds as True."""
     p = np.pad(mask, 1, constant_values=True)
@@ -732,6 +872,7 @@ def build_lake(lake: str) -> None:
         sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata, cells=LAKE_ENC_CELLS[lake])
     if lake == "erie":
         sub = postprocess_erie_maumee_channel(sub, ul_lat, ul_lon, ydim, xdim, nodata)
+    sub = apply_copernicus_dem(sub, ul_lat, ul_lon, ydim, xdim, nodata, lake)
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]

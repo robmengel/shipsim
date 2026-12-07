@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
 import { FOOT, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
 import { LockSystem } from '../../src/sim/locks/LockSystem';
 import {
   lockToWorld,
+  SOO_AXIS_E,
+  SOO_AXIS_N,
   SOO_LOWER_POOL_M,
   SOO_TRANSFER_DURATION_S,
   SOO_UPPER_POOL_M,
@@ -342,5 +346,59 @@ describe('Soo Locks (Poe & MacArthur)', () => {
     const mooredSnap = world.snapshot(1, false).locks!.locks.find((l) => l.id === 'poe')!;
     expect(mooredSnap.moored).toBe(true);
     expect(mooredSnap.phase).toBe('closing_entry');
+  });
+
+  it('keeps 3D terrain mesh triangles completely clear of Poe/MacArthur lock chambers and approach canals', () => {
+    const df = loadSooDepthField();
+    const geo = new Geo(LAKE_ORIGINS.soo);
+    const mesh = buildTerrainMesh(df, geo, 0.5, 0, undefined, {
+      axisE: SOO_AXIS_E,
+      axisN: SOO_AXIS_N,
+      upperElevM: SOO_UPPER_POOL_M,
+    });
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const index = mesh.geometry.getIndex()!;
+    expect(index.count).toBeGreaterThan(0);
+
+    let maxPoeY = -Infinity;
+    let maxMacY = -Infinity;
+    let maxWestY = -Infinity;
+    let maxEastY = -Infinity;
+
+    for (let i = 0; i < index.count; i += 3) {
+      const i0 = index.getX(i);
+      const i1 = index.getX(i + 1);
+      const i2 = index.getX(i + 2);
+      const [s0, t0] = worldToLock(pos.getX(i0), -pos.getZ(i0));
+      const [s1, t1] = worldToLock(pos.getX(i1), -pos.getZ(i1));
+      const [s2, t2] = worldToLock(pos.getX(i2), -pos.getZ(i2));
+
+      const sMin = Math.min(s0, s1, s2);
+      const sMax = Math.max(s0, s1, s2);
+      const tMin = Math.min(t0, t1, t2);
+      const tMax = Math.max(t0, t1, t2);
+      const yMax = Math.max(pos.getY(i0), pos.getY(i1), pos.getY(i2));
+
+      if (sMax >= -183 && sMin <= 183 && tMax >= -16.8 && tMin <= 16.8) {
+        maxPoeY = Math.max(maxPoeY, yMax);
+      }
+      if (sMax >= -122 && sMin <= 122 && tMax >= 44.8 && tMin <= 69.2) {
+        maxMacY = Math.max(maxMacY, yMax);
+      }
+      if (sMax >= -600 && sMin <= -183 && tMax >= -16.8 && tMin <= 69.2) {
+        maxWestY = Math.max(maxWestY, yMax);
+      }
+      if (sMax >= 183 && sMin <= 600 && tMax >= -16.8 && tMin <= 69.2) {
+        maxEastY = Math.max(maxEastY, yMax);
+      }
+    }
+
+    expect(maxPoeY).toBeLessThanOrEqual(-14.5);
+    expect(maxMacY).toBeLessThanOrEqual(-14.5);
+    expect(maxWestY).toBeLessThanOrEqual(-3.0);
+    expect(maxEastY).toBeLessThanOrEqual(-9.0);
+
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
   });
 });
