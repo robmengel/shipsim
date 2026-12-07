@@ -53,6 +53,8 @@ const CSS = `
 .hud .btn-mini{padding:2px 6px;font-size:10px}
 .hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
 .hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
+.hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:20;pointer-events:none;white-space:nowrap}
+.hud .notice.show{opacity:1}
 .hud .menu-toggle{display:none}
 .hud .paused,.hud .warn{color:#ffd257;font-weight:600}
 .hud .bad{color:#ff6b63;font-weight:600}
@@ -200,6 +202,8 @@ export class Hud {
   private readonly teleTxt: HTMLElement;
   private readonly thrFill: HTMLElement;
   private readonly thrVal: HTMLElement;
+  private readonly noticeEl: HTMLElement;
+  private noticeTimer: number | null = null;
   private helpVisible: boolean;
 
   constructor(
@@ -214,6 +218,7 @@ export class Hud {
     document.head.appendChild(style);
 
     this.root = el('div', 'hud', parent);
+    this.noticeEl = el('div', 'notice', this.root);
 
     // Top-left collapsible vessel & telemetry drawer.
     this.tlPanel = el('div', 'panel tl', this.root);
@@ -338,6 +343,16 @@ export class Hud {
     this.titleEl.textContent = vesselName;
     this.maxRudderRad = maxRudderRad;
     this.maxRpm = maxRpm;
+  }
+
+  showNotice(text: string, durationMs = 4200): void {
+    this.noticeEl.textContent = text;
+    this.noticeEl.classList.add('show');
+    if (this.noticeTimer !== null) window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => {
+      this.noticeEl.classList.remove('show');
+      this.noticeTimer = null;
+    }, durationMs);
   }
 
   toggleHelp(): void {

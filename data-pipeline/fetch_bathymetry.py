@@ -19,6 +19,7 @@ ALL_DATASETS = ("erie", "huron", "michigan", "ontario", "superior")
 
 SOURCES = {
     "stclair": ("erie", "https://www.ngdc.noaa.gov/mgg/greatlakes/erie/data/binary_float/erie_lld.flt.tar.gz"),
+    "soo": ("superior", "https://www.ngdc.noaa.gov/mgg/greatlakes/superior/data/binary_float/superior_lld.flt.tar.gz"),
     "erie": ("erie", "https://www.ngdc.noaa.gov/mgg/greatlakes/erie/data/binary_float/erie_lld.flt.tar.gz"),
     "huron": ("huron", "https://www.ngdc.noaa.gov/mgg/greatlakes/huron/data/binary_float/huron_lld.flt.tar.gz"),
     "michigan": ("michigan", "https://www.ngdc.noaa.gov/mgg/greatlakes/michigan/data/binary_float/michigan_lld.flt.tar.gz"),

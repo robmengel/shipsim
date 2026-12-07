@@ -1,11 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { buildShorelineClip } from '../../src/render/terrain/ShorelineClip';
+import type { ShorelineData } from '../../src/render/terrain/ShorelineMesh';
 import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
 import { DEG, KNOT } from '../../src/shared/units';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
 import { FixedStep } from '../../src/sim/core/FixedStep';
 import { computeSquat } from '../../src/sim/hydro/Squat';
+import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M } from '../../src/sim/locks/SooLocksSpec';
 import { Vessel } from '../../src/sim/vessel/Vessel';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
 import { World } from '../../src/sim/World';
@@ -275,6 +278,122 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
     expect(Math.min(...lats)).toBeLessThan(42.12);
     expect(Math.max(...lats)).toBeGreaterThan(42.9);
   });
+
+  it('chops terrain triangles cleanly at the ENC shoreline along Downtown Detroit / Windsor', () => {
+    const shorelineData = JSON.parse(
+      readFileSync(new URL('../../public/data/shorelines/stclair.json', import.meta.url), 'utf8'),
+    ) as ShorelineData;
+    expect(shorelineData.waterMask?.length ?? 0).toBeGreaterThan(10);
+
+    const geo = new Geo(LAKE_ORIGINS.stclair);
+    const clip = buildShorelineClip(shorelineData, geo);
+    expect(clip).not.toBeNull();
+
+    const m = df.manifest;
+    const r0 = Math.max(0, Math.floor((m.ulLat - 42.322) / m.dLat));
+    const r1 = Math.min(m.rows - 1, Math.ceil((m.ulLat - 42.305) / m.dLat));
+    const c0 = Math.max(0, Math.floor((-83.08 - m.ulLon) / m.dLon));
+    const c1 = Math.min(m.cols - 1, Math.ceil((-83.045 - m.ulLon) / m.dLon));
+    const mesh = buildTerrainMesh(df, geo, 1, 0, { r0, r1, c0, c1 }, undefined, clip);
+    const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const idx = mesh.geometry.getIndex()!;
+    expect(idx.count).toBeGreaterThan(0);
+
+    const checked = new Uint8Array(pos.count);
+    let maxInlandY = -Infinity;
+    for (let i = 0; i < idx.count; i += 3) {
+      const i0 = idx.getX(i);
+      const i1 = idx.getX(i + 1);
+      const i2 = idx.getX(i + 2);
+      for (const vi of [i0, i1, i2]) {
+        const y = pos.getY(vi);
+        maxInlandY = Math.max(maxInlandY, y);
+        if (!checked[vi]) {
+          checked[vi] = 1;
+          if (y > 0.05) {
+            expect(clip!.isInWater(pos.getX(vi), -pos.getZ(vi))).toBe(false);
+          }
+        }
+      }
+      const yMax = Math.max(pos.getY(i0), pos.getY(i1), pos.getY(i2));
+      if (yMax <= 0.05) continue;
+      const ce = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+      const cn = -(pos.getZ(i0) + pos.getZ(i1) + pos.getZ(i2)) / 3;
+      expect(clip!.isInWater(ce, cn)).toBe(false);
+    }
+    expect(maxInlandY).toBeGreaterThan(10);
+
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+
+    const fullBounds = df.getWindowBounds(42.316, -83.062, 0.18);
+    const tNoClip = performance.now();
+    const baseMesh = buildTerrainMesh(df, geo, 1, 0, fullBounds, undefined, null);
+    const noClipMs = performance.now() - tNoClip;
+    baseMesh.geometry.dispose();
+    (baseMesh.material as THREE.Material).dispose();
+
+    const tClip = performance.now();
+    const fullMesh = buildTerrainMesh(df, geo, 1, 0, fullBounds, undefined, clip);
+    const withClipMs = performance.now() - tClip;
+    fullMesh.geometry.dispose();
+    (fullMesh.material as THREE.Material).dispose();
+
+    expect(withClipMs - noClipMs).toBeLessThan(1500);
+    expect(withClipMs).toBeLessThan(4000);
+  });
+
+  it('keeps every St. Clair Ship Channel & Cutoff red/green buoy and marker line in navigable water', () => {
+    const channel = ports.channels!.find((c) => c.id === 'stclair-main-channel')!;
+    expect(channel.width).toBeLessThanOrEqual(215);
+    const geo = new Geo(LAKE_ORIGINS.stclair);
+    const pts = channel.waypoints.map((w) => geo.toLocal(w));
+    const width = channel.width;
+    const spacing = 600;
+    const red: { lat: number; lon: number }[] = [];
+    const green: { lat: number; lon: number }[] = [];
+
+    let carry = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [e0, n0] = pts[i]!;
+      const [e1, n1] = pts[i + 1]!;
+      const segLen = Math.hypot(e1 - e0, n1 - n0);
+      if (segLen < 1) continue;
+      const fe = (e1 - e0) / segLen;
+      const fn = (n1 - n0) / segLen;
+      const se = fn;
+      const sn = -fe;
+      let d = carry;
+      while (d <= segLen) {
+        const ce = e0 + fe * d;
+        const cn = n0 + fn * d;
+        for (const side of [1, -1] as const) {
+          const e = ce + se * side * (width / 2);
+          const n = cn + sn * side * (width / 2);
+          const ll = geo.toLatLon(e, n);
+          const depth = df.sampleDepth(ll.lat, ll.lon, 0) ?? -99;
+          expect(depth, `stclair buoy side=${side} (${ll.lat.toFixed(5)}, ${ll.lon.toFixed(5)})`).toBeGreaterThanOrEqual(1.8);
+          (side > 0 ? red : green).push(ll);
+        }
+        d += spacing;
+      }
+      carry = d - segLen;
+    }
+
+    for (const arr of [red, green]) {
+      for (let i = 0; i < arr.length - 1; i++) {
+        const a = arr[i]!;
+        const b = arr[i + 1]!;
+        for (let k = 0; k <= 10; k++) {
+          const f = k / 10;
+          const lat = a.lat + (b.lat - a.lat) * f;
+          const lon = a.lon + (b.lon - a.lon) * f;
+          const depth = df.sampleDepth(lat, lon, 0) ?? -99;
+          expect(depth, `stclair buoy segment ${i}->${i + 1} (${lat.toFixed(5)}, ${lon.toFixed(5)})`).toBeGreaterThanOrEqual(1.0);
+        }
+      }
+    }
+  });
 });
 
 describe('squat & shallow-water hydrodynamics', () => {
@@ -432,6 +551,31 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
     expect(southernEdge).toBeLessThanOrEqual(42.26 + manifest.dLat);
   });
 
+  it('provides seamless Straits of Mackinac overlap across huron and michigan grids', () => {
+    const hurManifest: BathymetryManifest = JSON.parse(
+      readFileSync(new URL('../../public/data/bathymetry/huron/manifest.json', import.meta.url), 'utf8'),
+    );
+    const micManifest: BathymetryManifest = JSON.parse(
+      readFileSync(new URL('../../public/data/bathymetry/michigan/manifest.json', import.meta.url), 'utf8'),
+    );
+    const hurEast = hurManifest.ulLon + (hurManifest.cols - 1) * hurManifest.dLon;
+    const micEast = micManifest.ulLon + (micManifest.cols - 1) * micManifest.dLon;
+    expect(hurManifest.ulLon).toBeLessThanOrEqual(-85.08);
+    expect(hurEast).toBeGreaterThan(-80.0);
+    expect(micEast).toBeGreaterThanOrEqual(-84.02);
+
+    const hurDf = loadLakeWindow('huron', 45.82, -84.72, 0.25);
+    const micDf = loadLakeWindow('michigan', 45.82, -84.72, 0.25);
+    // Mackinac Bridge main span (water), Mackinaw City & St. Ignace (land), and Mackinac Island (land)
+    expect(hurDf.sampleDepth(45.815, -84.728)!).toBeGreaterThan(15);
+    expect(micDf.sampleDepth(45.815, -84.728)!).toBeGreaterThan(15);
+    expect(hurDf.sampleDepth(45.815, -84.95)!).toBeGreaterThan(15);
+    expect(hurDf.sampleDepth(45.775, -84.73)!).toBeLessThan(0);
+    expect(micDf.sampleDepth(45.775, -84.73)!).toBeLessThan(0);
+    expect(hurDf.sampleDepth(45.87, -84.73)!).toBeLessThan(0);
+    expect(micDf.sampleDepth(45.86, -84.62)!).toBeLessThan(0);
+  });
+
   it('returns dry land for omitted inland tiles and bounds large lake windows', () => {
     const supManifest: BathymetryManifest = JSON.parse(
       readFileSync(new URL('../../public/data/bathymetry/superior/manifest.json', import.meta.url), 'utf8'),
@@ -563,5 +707,99 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
 
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
+  });
+
+  it('chops terrain triangles cleanly at ENC/OSM shorelines across all Great Lakes harbors', () => {
+    const harbors: readonly [LakeId, string, number, number, number][] = [
+      ['stclair', 'Detroit/Windsor', 42.314, -83.062, 0.015],
+      ['stclair', 'Port Huron/Sarnia', 42.985, -82.42, 0.02],
+      ['soo', 'Soo Locks/St Marys', 46.503, -84.35, 0.02],
+      ['erie', 'Toledo/Maumee', 41.665, -83.5, 0.025],
+      ['erie', 'Cleveland', 41.505, -81.71, 0.025],
+      ['erie', 'Buffalo', 42.88, -78.89, 0.025],
+      ['huron', 'Mackinac Island', 45.855, -84.62, 0.025],
+      ['huron', 'Mackinaw City/St Ignace', 45.82, -84.73, 0.06],
+      ['huron', 'Port Huron', 43.01, -82.42, 0.025],
+      ['michigan', 'Chicago Loop', 41.885, -87.61, 0.025],
+      ['michigan', 'Chicago Calumet', 41.73, -87.53, 0.025],
+      ['michigan', 'Milwaukee', 43.025, -87.89, 0.025],
+      ['michigan', 'Mackinaw City/St Ignace', 45.82, -84.73, 0.06],
+      ['superior', 'Duluth Canal Park', 46.775, -92.09, 0.025],
+      ['superior', 'Two Harbors', 47.015, -91.67, 0.02],
+      ['superior', 'Marquette', 46.565, -87.385, 0.025],
+      ['superior', 'Thunder Bay', 48.41, -89.22, 0.025],
+      ['ontario', 'Toronto Harbour', 43.63, -79.37, 0.025],
+      ['ontario', 'Welland/Port Weller', 43.235, -79.22, 0.02],
+      ['ontario', 'Kingston', 44.225, -76.485, 0.025],
+    ];
+
+    const clips = new Map<LakeId, NonNullable<ReturnType<typeof buildShorelineClip>>>();
+    for (const [lake, name, lat, lon, rad] of harbors) {
+      let clip = clips.get(lake);
+      const geo = new Geo(LAKE_ORIGINS[lake]);
+      if (!clip) {
+        const s = JSON.parse(
+          readFileSync(new URL(`../../public/data/shorelines/${lake}.json`, import.meta.url), 'utf8'),
+        ) as ShorelineData;
+        const built = buildShorelineClip(s, geo);
+        expect(built, `${lake} shorelineClip`).not.toBeNull();
+        clip = built!;
+        clips.set(lake, clip);
+      }
+
+      const hDf = loadLakeWindow(lake, lat, lon, rad);
+      const m = hDf.manifest;
+      const lonRad = rad / Math.max(Math.cos((lat * Math.PI) / 180), 0.3);
+      const r0 = Math.max(0, Math.floor((m.ulLat - (lat + rad)) / m.dLat));
+      const r1 = Math.min(m.rows - 1, Math.ceil((m.ulLat - (lat - rad)) / m.dLat));
+      const c0 = Math.max(0, Math.floor((lon - lonRad - m.ulLon) / m.dLon));
+      const c1 = Math.min(m.cols - 1, Math.ceil((lon + lonRad - m.ulLon) / m.dLon));
+      const poolSplit =
+        lake === 'soo' ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M } : undefined;
+      const mesh = buildTerrainMesh(hDf, geo, 1, 0, { r0, r1, c0, c1 }, poolSplit, clip);
+      const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const idx = mesh.geometry.getIndex()!;
+      expect(idx.count, `${lake}/${name} indices`).toBeGreaterThan(0);
+
+      const poolLiftAt = (e: number, n: number): number => {
+        if (!poolSplit) return 0;
+        const s = e * poolSplit.axisE + n * poolSplit.axisN;
+        const u = Math.max(0, Math.min(1, (25 - s) / 50));
+        return poolSplit.upperElevM * u * u * (3 - 2 * u);
+      };
+
+      const checked = new Uint8Array(pos.count);
+      let vBad = 0;
+      let cBad = 0;
+      let maxYRel = -Infinity;
+      for (let i = 0; i < idx.count; i += 3) {
+        const i0 = idx.getX(i);
+        const i1 = idx.getX(i + 1);
+        const i2 = idx.getX(i + 2);
+        let triYMax = -Infinity;
+        for (const vi of [i0, i1, i2]) {
+          const vx = pos.getX(vi);
+          const vn = -pos.getZ(vi);
+          const yRel = pos.getY(vi) - poolLiftAt(vx, vn);
+          if (yRel > triYMax) triYMax = yRel;
+          if (yRel > maxYRel) maxYRel = yRel;
+          if (!checked[vi]) {
+            checked[vi] = 1;
+            if (yRel > 0.05 && clip.isInWater(vx, vn)) vBad++;
+          }
+        }
+        if (triYMax > 0.05) {
+          const ce = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+          const cn = -(pos.getZ(i0) + pos.getZ(i1) + pos.getZ(i2)) / 3;
+          if (clip.isInWater(ce, cn)) cBad++;
+        }
+      }
+
+      expect({ lake, name, vBad, cBad }).toEqual({ lake, name, vBad: 0, cBad: 0 });
+      expect(maxYRel, `${lake}/${name} upland preserved`).toBeGreaterThan(2.5);
+
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
   });
 });

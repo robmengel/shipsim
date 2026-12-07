@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
@@ -351,7 +351,9 @@ describe('Soo Locks (Poe & MacArthur)', () => {
   it('keeps 3D terrain mesh triangles completely clear of Poe/MacArthur lock chambers and approach canals', () => {
     const df = loadSooDepthField();
     const geo = new Geo(LAKE_ORIGINS.soo);
-    const mesh = buildTerrainMesh(df, geo, 0.5, 0, undefined, {
+    const stride = df.manifest.dLat < 0.0005 ? 1 : 0.5;
+    const bounds = df.getWindowBounds(46.5026, -84.349, 0.04);
+    const mesh = buildTerrainMesh(df, geo, stride, 0, bounds, {
       axisE: SOO_AXIS_E,
       axisN: SOO_AXIS_N,
       upperElevM: SOO_UPPER_POOL_M,
@@ -400,5 +402,86 @@ describe('Soo Locks (Poe & MacArthur)', () => {
 
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
+  });
+
+  it('uses 1-arcsecond NOAA ENC charts and keeps every Soo channel buoy and line between markers in navigable water', () => {
+    const df = loadSooDepthField();
+    expect(df.manifest.dLat).toBeCloseTo(1 / 3600, 6);
+    expect(df.manifest.dLon).toBeCloseTo(1 / 3600, 6);
+
+    const shorelineUrl = new URL('../../public/data/shorelines/soo.json', import.meta.url);
+    expect(existsSync(shorelineUrl)).toBe(true);
+    const shoreline = JSON.parse(readFileSync(shorelineUrl, 'utf8')) as {
+      lake: string;
+      islands?: { outer: [number, number][] }[];
+      coastalAprons?: { outer: [number, number][] }[];
+      mainlandWalls?: [number, number][][];
+    };
+    expect(shoreline.lake).toBe('soo');
+    expect((shoreline.coastalAprons?.length ?? 0) + (shoreline.islands?.length ?? 0)).toBeGreaterThan(20);
+    expect(shoreline.mainlandWalls?.length ?? 0).toBeGreaterThan(5);
+
+    const geo = new Geo(LAKE_ORIGINS.soo);
+    for (const poly of shoreline.islands ?? []) {
+      for (const [lat, lon] of poly.outer) {
+        const [e, n] = geo.toLocal({ lat, lon });
+        const [s, t] = worldToLock(e, n);
+        expect(Math.abs(s) <= 185 && t >= -18 && t <= 72).toBe(false);
+      }
+    }
+
+    const ports: PortsFile = JSON.parse(
+      readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
+    );
+    const channel = ports.channels!.find((c) => c.id === 'soo-approach-channel')!;
+    const width = channel.width;
+    const spacing = 450;
+    const red: { lat: number; lon: number; ls: number }[] = [];
+    const green: { lat: number; lon: number; ls: number }[] = [];
+
+    let carry = 0;
+    const pts = channel.waypoints.map((w) => geo.toLocal(w));
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [e0, n0] = pts[i]!;
+      const [e1, n1] = pts[i + 1]!;
+      const segLen = Math.hypot(e1 - e0, n1 - n0);
+      if (segLen < 1) continue;
+      const fe = (e1 - e0) / segLen;
+      const fn = (n1 - n0) / segLen;
+      const se = fn;
+      const sn = -fe;
+      let d = carry;
+      while (d <= segLen) {
+        const ce = e0 + fe * d;
+        const cn = n0 + fn * d;
+        for (const side of [1, -1] as const) {
+          const e = ce + se * side * (width / 2);
+          const n = cn + sn * side * (width / 2);
+          const [ls] = worldToLock(e, n);
+          if (Math.abs(ls) < 700) continue;
+          const ll = geo.toLatLon(e, n);
+          const depth = df.sampleDepth(ll.lat, ll.lon, 0) ?? -99;
+          expect(depth, `buoy side=${side} ls=${ls.toFixed(0)}m`).toBeGreaterThan(1.5);
+          (side > 0 ? red : green).push({ lat: ll.lat, lon: ll.lon, ls });
+        }
+        d += spacing;
+      }
+      carry = d - segLen;
+    }
+
+    for (const arr of [red, green]) {
+      for (let i = 0; i < arr.length - 1; i++) {
+        const a = arr[i]!;
+        const b = arr[i + 1]!;
+        if (a.ls * b.ls < 0) continue; // Separate approach sides across the lock chambers
+        for (let k = 0; k <= 20; k++) {
+          const f = k / 20;
+          const lat = a.lat + (b.lat - a.lat) * f;
+          const lon = a.lon + (b.lon - a.lon) * f;
+          const depth = df.sampleDepth(lat, lon, 0) ?? -99;
+          expect(depth, `buoy segment ${i}->${i + 1} f=${f.toFixed(2)} (${lat.toFixed(5)}, ${lon.toFixed(5)})`).toBeGreaterThan(0.5);
+        }
+      }
+    }
   });
 });

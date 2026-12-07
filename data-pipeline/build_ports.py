@@ -126,7 +126,17 @@ def trace_enc_fairway() -> tuple[list[dict[str, float]], int]:
         waypoints.append({"lat": round(float(lat), 6), "lon": round(center_lon, 6)})
         widths_m.append(width_m)
 
-    return waypoints, max(240, int(round(float(np.median(widths_m)))))
+    perp_widths: list[float] = []
+    n_pts = len(waypoints)
+    for i in range(n_pts):
+        p_prev = waypoints[max(0, i - 1)]
+        p_next = waypoints[min(n_pts - 1, i + 1)]
+        de = (p_next["lon"] - p_prev["lon"]) * math.cos(math.radians(waypoints[i]["lat"]))
+        dn = p_next["lat"] - p_prev["lat"]
+        sin_ang = abs(dn) / max(math.hypot(de, dn), 1e-9)
+        perp_widths.append(widths_m[i] * sin_ang)
+
+    return waypoints, max(180, min(210, int(round(0.88 * float(np.median(perp_widths))))))
 
 
 def load_patch(
@@ -477,7 +487,7 @@ def main() -> None:
                 {
                     "id": "soo-approach-channel",
                     "lake": "soo",
-                    "width": 220,
+                    "width": 140,
                     "waypoints": [{"lat": lat, "lon": lon} for lat, lon in SOO_CHANNEL_WAYPOINTS],
                 }
             )

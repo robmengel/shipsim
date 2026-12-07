@@ -5,6 +5,11 @@ import type { Geo, LakeId } from '../../sim/world/Geo';
 
 export const BUILDING_CHUNK_MAGIC = 0x53424c44; // "SBLD"
 
+export const BUILDING_FLAG_PITCHED_ROOF = 0x10;
+export const BUILDING_FLAG_SILO_TANK = 0x20;
+export const BUILDING_FLAG_GLASS_FACADE = 0x40;
+export const BUILDING_FLAG_ROOF_MECH = 0x80;
+
 export interface BuildingChunkMeta {
   key: string;
   lat: number;
@@ -75,6 +80,137 @@ const STYLE_RGB = STYLE_HEX_PALETTE.map(([wallHex, roofHex]) => {
   };
 });
 
+export function createBuildingMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.84,
+    metalness: 0.08,
+  });
+  mat.customProgramCacheKey = () => 'shipsim-buildings-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aWallUV;
+        attribute vec2 aWallStyle;
+        varying vec2 vWallUV;
+        varying vec2 vWallStyle;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vWallUV = aWallUV;
+        vWallStyle = aWallStyle;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vWallUV;
+        varying vec2 vWallStyle;
+        float sbHash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float sbGlassMask = 0.0;
+        if (vWallUV.x >= 0.0) {
+          float cls = floor(vWallStyle.x + 0.5);
+          float seed = vWallStyle.y;
+          vec2 fw = max(fwidth(vWallUV), vec2(0.001));
+          float px = max(fw.x, fw.y);
+          float detailFade = 1.0 - smoothstep(0.45, 1.6, px);
+          float v = vWallUV.y;
+
+          if (cls > 4.5) {
+            // Silo / cylindrical concrete or steel tank bands
+            if (v >= 0.0) {
+              float seam = smoothstep(0.92, 0.99, fract(v / 2.8));
+              diffuseColor.rgb *= 1.0 - 0.14 * seam * detailFade;
+            }
+          } else if (v < 0.0) {
+            diffuseColor.rgb *= 0.72;
+          } else if (cls > 3.5) {
+            // 4: Glass curtain-wall high-rise
+            vec2 cell = vec2(floor(vWallUV.x / 2.2), floor(v / 3.6));
+            float fu = fract(vWallUV.x / 2.2);
+            float fv = fract(v / 3.6);
+            float pane = step(0.10, fu) * step(fu, 0.90) * step(0.24, fv) * step(fv, 0.94);
+            float rnd = sbHash12(cell + vec2(seed * 19.0, 3.7));
+            float lit = smoothstep(0.76, 0.98, rnd);
+            vec3 glassCol = mix(vec3(0.11, 0.18, 0.24), vec3(0.25, 0.34, 0.43), rnd * 0.65)
+              + vec3(0.11, 0.10, 0.06) * (lit * 0.32);
+            vec3 spandrelCol = diffuseColor.rgb * 0.78;
+            vec3 detailed = mix(spandrelCol, glassCol, pane);
+            vec3 farGlass = mix(diffuseColor.rgb * 0.65, vec3(0.17, 0.25, 0.33), 0.55);
+            diffuseColor.rgb = mix(farGlass, detailed, detailFade);
+            sbGlassMask = mix(0.45, 0.92 * pane, detailFade);
+          } else if (cls > 2.5) {
+            // 3: Masonry / limestone high-rise with punched windows
+            vec2 cell = vec2(floor(vWallUV.x / 2.4), floor(v / 3.6));
+            float fu = fract(vWallUV.x / 2.4);
+            float fv = fract(v / 3.6);
+            float win = step(0.22, fu) * step(fu, 0.78) * step(0.28, fv) * step(fv, 0.84);
+            float rnd = sbHash12(cell + vec2(seed * 13.0, 5.1));
+            vec3 winCol = mix(vec3(0.12, 0.16, 0.21), vec3(0.24, 0.28, 0.32), rnd * 0.55);
+            float groundDark = mix(0.84, 1.0, smoothstep(0.0, 4.0, v));
+            diffuseColor.rgb = mix(diffuseColor.rgb * groundDark, winCol, win * 0.82 * detailFade);
+            sbGlassMask = 0.68 * win * detailFade;
+          } else if (cls > 1.5) {
+            // 2: Commercial / mid-rise with ground storefront and upper windows
+            vec2 cell = vec2(floor(vWallUV.x / 2.6), floor(v / 3.7));
+            float fu = fract(vWallUV.x / 2.6);
+            float fv = fract(v / 3.7);
+            float upperWin = step(0.24, fu) * step(fu, 0.76) * step(0.30, fv) * step(fv, 0.82);
+            float storeWin = step(0.12, fu) * step(fu, 0.88) * step(0.15, v / 3.7) * step(v / 3.7, 0.88);
+            float win = v < 4.0 ? storeWin : upperWin;
+            float rnd = sbHash12(cell + vec2(seed * 11.0, 2.3));
+            vec3 winCol = mix(vec3(0.12, 0.15, 0.19), vec3(0.23, 0.26, 0.29), rnd * 0.5);
+            diffuseColor.rgb = mix(diffuseColor.rgb * (v < 4.0 ? 0.86 : 1.0), winCol, win * 0.78 * detailFade);
+            sbGlassMask = 0.62 * win * detailFade;
+          } else if (cls > 0.5) {
+            // 1: Industrial / warehouse corrugated ribs + upper clerestory strip
+            float rib = 0.94 + 0.06 * sin(vWallUV.x * 5.2);
+            float baseTone = mix(0.84, 1.0, smoothstep(0.0, 3.6, v));
+            float clere = step(0.76, fract(max(0.0, v - 1.0) / 8.0)) * step(4.5, v);
+            diffuseColor.rgb *= mix(1.0, rib, detailFade) * baseTone;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.24, 0.28), clere * 0.55 * detailFade);
+            sbGlassMask = 0.35 * clere * detailFade;
+          } else {
+            // 0: Residential siding & domestic windows
+            vec2 cell = vec2(floor(vWallUV.x / 2.8), floor(v / 3.0));
+            float fu = fract(vWallUV.x / 2.8);
+            float fv = fract(v / 3.0);
+            float win = step(0.31, fu) * step(fu, 0.69) * step(0.32, fv) * step(fv, 0.76);
+            float rnd = sbHash12(cell + vec2(seed * 7.0, 1.9));
+            float clap = 0.97 + 0.03 * sin(v * 9.5);
+            vec3 winCol = mix(vec3(0.13, 0.16, 0.20), vec3(0.28, 0.26, 0.22), smoothstep(0.65, 0.95, rnd) * 0.45);
+            diffuseColor.rgb *= mix(1.0, clap, detailFade);
+            diffuseColor.rgb = mix(diffuseColor.rgb, winCol, win * 0.75 * detailFade);
+            sbGlassMask = 0.50 * win * detailFade;
+          }
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.20, sbGlassMask);`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.52, sbGlassMask);`,
+      );
+  };
+  return mat;
+}
+
 export function parseBuildingChunk(buf: ArrayBuffer): ParsedBuildingChunk {
   if (buf.byteLength < 16) {
     throw new Error(`Invalid building chunk size: ${buf.byteLength}`);
@@ -114,6 +250,15 @@ export function parseBuildingChunk(buf: ArrayBuffer): ParsedBuildingChunk {
   return { count, centerLat, centerLon, buildings };
 }
 
+interface MeshArrays {
+  pos: number[];
+  norm: number[];
+  col: number[];
+  uv: number[];
+  wstyle: number[];
+  idx: number[];
+}
+
 function signedArea2(verts: readonly [number, number][]): number {
   let area2 = 0;
   for (let i = 0; i < verts.length; i++) {
@@ -124,95 +269,561 @@ function signedArea2(verts: readonly [number, number][]): number {
   return area2;
 }
 
+function pointInPoly2D(e: number, n: number, poly: readonly [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]!;
+    const [xj, yj] = poly[j]!;
+    if ((yi > n) !== (yj > n) && e < ((xj - xi) * (n - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function computeOBB(verts: readonly [number, number][]): {
+  cx: number;
+  cn: number;
+  ux: number;
+  un: number;
+  lengthM: number;
+  widthM: number;
+} {
+  let ux = 1;
+  let un = 0;
+  let bestLen = -1;
+  for (let i = 0; i < verts.length; i++) {
+    const [e0, n0] = verts[i]!;
+    const [e1, n1] = verts[(i + 1) % verts.length]!;
+    const de = e1 - e0;
+    const dn = n1 - n0;
+    const len = Math.hypot(de, dn);
+    if (len > bestLen) {
+      bestLen = len;
+      ux = de / (len || 1);
+      un = dn / (len || 1);
+    }
+  }
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (const [e, n] of verts) {
+    const u = e * ux + n * un;
+    const v = -e * un + n * ux;
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+  const lengthM = uMax - uMin;
+  const widthM = vMax - vMin;
+  const cu = 0.5 * (uMin + uMax);
+  const cv = 0.5 * (vMin + vMax);
+  const cx = cu * ux - cv * un;
+  const cn = cu * un + cv * ux;
+  if (widthM > lengthM) {
+    return { cx, cn, ux: -un, un: ux, lengthM: widthM, widthM: lengthM };
+  }
+  return { cx, cn, ux, un, lengthM, widthM };
+}
+
+function pushQuad(
+  out: MeshArrays,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  nx: number,
+  ny: number,
+  nz: number,
+  uv0: [number, number],
+  uv1: [number, number],
+  uv2: [number, number],
+  uv3: [number, number],
+  wsClass: number,
+  wsSeed: number,
+  cBot: [number, number, number],
+  cTop: [number, number, number] = cBot,
+): void {
+  const base = out.pos.length / 3;
+  out.pos.push(...p0, ...p1, ...p2, ...p3);
+  out.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  out.uv.push(...uv0, ...uv1, ...uv2, ...uv3);
+  out.wstyle.push(wsClass, wsSeed, wsClass, wsSeed, wsClass, wsSeed, wsClass, wsSeed);
+  out.col.push(...cBot, ...cBot, ...cTop, ...cTop);
+  out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+function pushComputedQuad(
+  out: MeshArrays,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  p3: [number, number, number],
+  cBot: [number, number, number],
+  cTop: [number, number, number] = cBot,
+): void {
+  const e1x = p1[0] - p0[0];
+  const e1y = p1[1] - p0[1];
+  const e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0];
+  const e2y = p2[1] - p0[1];
+  const e2z = p2[2] - p0[2];
+  let nx = e1y * e2z - e1z * e2y;
+  let ny = e1z * e2x - e1x * e2z;
+  let nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) return;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  pushQuad(out, p0, p1, p2, p3, nx, ny, nz, [-1, -1], [-1, -1], [-1, -1], [-1, -1], 0, 0, cBot, cTop);
+}
+
+function pushComputedTri(
+  out: MeshArrays,
+  p0: [number, number, number],
+  p1: [number, number, number],
+  p2: [number, number, number],
+  col: [number, number, number],
+): void {
+  const e1x = p1[0] - p0[0];
+  const e1y = p1[1] - p0[1];
+  const e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0];
+  const e2y = p2[1] - p0[1];
+  const e2z = p2[2] - p0[2];
+  let nx = e1y * e2z - e1z * e2y;
+  let ny = e1z * e2x - e1x * e2z;
+  let nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) return;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  const base = out.pos.length / 3;
+  out.pos.push(...p0, ...p1, ...p2);
+  out.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  out.uv.push(-1, -1, -1, -1, -1, -1);
+  out.wstyle.push(0, 0, 0, 0, 0, 0);
+  out.col.push(...col, ...col, ...col);
+  out.idx.push(base, base + 1, base + 2);
+}
+
+function addOrientedBox(
+  out: MeshArrays,
+  cx: number,
+  cn: number,
+  ux: number,
+  un: number,
+  hw: number,
+  hd: number,
+  yBot: number,
+  yTop: number,
+  wallCol: [number, number, number],
+  roofCol: [number, number, number],
+): void {
+  const vx = -un;
+  const vn = ux;
+  const corners: [number, number][] = [
+    [cx - ux * hw - vx * hd, cn - un * hw - vn * hd],
+    [cx + ux * hw - vx * hd, cn + un * hw - vn * hd],
+    [cx + ux * hw + vx * hd, cn + un * hw + vn * hd],
+    [cx - ux * hw + vx * hd, cn - un * hw + vn * hd],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const [e0, n0] = corners[i]!;
+    const [e1, n1] = corners[(i + 1) % 4]!;
+    const de = e1 - e0;
+    const dn = n1 - n0;
+    const len = Math.hypot(de, dn);
+    if (len < 0.05) continue;
+    const nx = dn / len;
+    const nz = de / len;
+    const shade = 1.0 + 0.04 * nx;
+    const c: [number, number, number] = [wallCol[0] * shade, wallCol[1] * shade, wallCol[2] * shade];
+    pushQuad(
+      out,
+      [e0, yBot, -n0],
+      [e1, yBot, -n1],
+      [e1, yTop, -n1],
+      [e0, yTop, -n0],
+      nx,
+      0,
+      nz,
+      [-1, -1],
+      [-1, -1],
+      [-1, -1],
+      [-1, -1],
+      0,
+      0,
+      c,
+    );
+  }
+  pushComputedQuad(
+    out,
+    [corners[0]![0], yTop, -corners[0]![1]],
+    [corners[1]![0], yTop, -corners[1]![1]],
+    [corners[2]![0], yTop, -corners[2]![1]],
+    [corners[3]![0], yTop, -corners[3]![1]],
+    roofCol,
+  );
+}
+
+function addCylinderPart(
+  out: MeshArrays,
+  cx: number,
+  cn: number,
+  y0: number,
+  y1: number,
+  baseY: number,
+  r: number,
+  segs: number,
+  capH: number,
+  wsClass: number,
+  wsSeed: number,
+  wallCol: [number, number, number],
+  roofCol: [number, number, number],
+): void {
+  const step = (Math.PI * 2) / segs;
+  const circum = Math.PI * 2 * r;
+  const vBot = y0 - baseY;
+  const vTop = y1 - baseY;
+  const apex: [number, number, number] = [cx, y1 + capH, -cn];
+  const topFlat: [number, number, number] = [cx, y1, -cn];
+
+  for (let i = 0; i < segs; i++) {
+    const a0 = i * step;
+    const a1 = (i + 1) * step;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+    const e0 = cx + r * c0;
+    const n0 = cn + r * s0;
+    const e1 = cx + r * c1;
+    const n1 = cn + r * s1;
+    const u0 = (i / segs) * circum;
+    const u1 = ((i + 1) / segs) * circum;
+    const xm = 0.5 * (c0 + c1);
+    const tintBot = 0.86 * (1.0 + 0.05 * xm);
+    const tintTop = 1.04 * (1.0 + 0.05 * xm);
+    const base = out.pos.length / 3;
+    out.pos.push(e0, y0, -n0, e1, y0, -n1, e1, y1, -n1, e0, y1, -n0);
+    out.norm.push(c0, 0, -s0, c1, 0, -s1, c1, 0, -s1, c0, 0, -s0);
+    out.uv.push(u0, vBot, u1, vBot, u1, vTop, u0, vTop);
+    out.wstyle.push(wsClass, wsSeed, wsClass, wsSeed, wsClass, wsSeed, wsClass, wsSeed);
+    out.col.push(
+      wallCol[0] * tintBot, wallCol[1] * tintBot, wallCol[2] * tintBot,
+      wallCol[0] * tintBot, wallCol[1] * tintBot, wallCol[2] * tintBot,
+      wallCol[0] * tintTop, wallCol[1] * tintTop, wallCol[2] * tintTop,
+      wallCol[0] * tintTop, wallCol[1] * tintTop, wallCol[2] * tintTop,
+    );
+    out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+
+    if (capH > 0.05) {
+      pushComputedTri(out, [e0, y1, -n0], [e1, y1, -n1], apex, roofCol);
+    } else {
+      pushComputedTri(out, [e0, y1, -n0], [e1, y1, -n1], topFlat, roofCol);
+    }
+  }
+}
+
+function appendFlatRoof(
+  out: MeshArrays,
+  verts: readonly [number, number][],
+  roofY: number,
+  roofCol: [number, number, number],
+): void {
+  const contour = verts.map(([e, n]) => new THREE.Vector2(e, n));
+  const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+  if (faces.length === 0) return;
+
+  const rBase = out.pos.length / 3;
+  for (const p of contour) {
+    out.pos.push(p.x, roofY, -p.y);
+    out.norm.push(0, 1, 0);
+    out.uv.push(-1, -1);
+    out.wstyle.push(0, 0);
+    out.col.push(...roofCol);
+  }
+  for (const tri of faces) {
+    const i0 = tri[0]!;
+    const i1 = tri[1]!;
+    const i2 = tri[2]!;
+    const p0 = contour[i0]!;
+    const p1 = contour[i1]!;
+    const p2 = contour[i2]!;
+    const crossY = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if (crossY >= 0) {
+      out.idx.push(rBase + i0, rBase + i1, rBase + i2);
+    } else {
+      out.idx.push(rBase + i0, rBase + i2, rBase + i1);
+    }
+  }
+}
+
+function appendExteriorWalls(
+  out: MeshArrays,
+  verts: readonly [number, number][],
+  y0: number,
+  y1: number,
+  baseY: number,
+  wsClass: number,
+  wsSeed: number,
+  wallCol: [number, number, number],
+): void {
+  const vBot = y0 - baseY;
+  const vTop = y1 - baseY;
+  let uAccum = 0;
+  let prevDirE = 0;
+  let prevDirN = 0;
+  let hasPrev = false;
+
+  for (let i = 0; i < verts.length; i++) {
+    const [e0, n0] = verts[i]!;
+    const [e1, n1] = verts[(i + 1) % verts.length]!;
+    const de = e1 - e0;
+    const dn = n1 - n0;
+    const len = Math.hypot(de, dn);
+    if (len < 0.1) continue;
+
+    const dirE = de / len;
+    const dirN = dn / len;
+    if (!hasPrev || len >= 2.2 || dirE * prevDirE + dirN * prevDirN < 0.92) {
+      uAccum = 0;
+    }
+    const u0 = uAccum;
+    const u1 = uAccum + len;
+    uAccum = u1;
+    prevDirE = dirE;
+    prevDirN = dirN;
+    hasPrev = true;
+
+    const nx = dn / len;
+    const nz = de / len;
+    const dirShade = 1.0 + 0.04 * nx;
+    const botTint = 0.84 * dirShade;
+    const topTint = 1.04 * dirShade;
+
+    pushQuad(
+      out,
+      [e0, y0, -n0],
+      [e1, y0, -n1],
+      [e1, y1, -n1],
+      [e0, y1, -n0],
+      nx,
+      0,
+      nz,
+      [u0, vBot],
+      [u1, vBot],
+      [u1, vTop],
+      [u0, vTop],
+      wsClass,
+      wsSeed,
+      [wallCol[0] * botTint, wallCol[1] * botTint, wallCol[2] * botTint],
+      [wallCol[0] * topTint, wallCol[1] * topTint, wallCol[2] * topTint],
+    );
+  }
+}
+
 export function buildBuildingChunkMesh(
   chunk: ParsedBuildingChunk,
   geo: Geo,
   material: THREE.Material,
 ): THREE.Mesh | null {
-  const pos: number[] = [];
-  const norm: number[] = [];
-  const col: number[] = [];
-  const idx: number[] = [];
+  const out: MeshArrays = { pos: [], norm: [], col: [], uv: [], wstyle: [], idx: [] };
 
   for (const b of chunk.buildings) {
     if (b.verts.length < 3 || b.height <= 0.1) continue;
     const verts = signedArea2(b.verts) >= 0 ? b.verts : [...b.verts].reverse();
-    const palette = STYLE_RGB[b.style % STYLE_RGB.length] ?? STYLE_RGB[0]!;
+    const baseStyle = b.style & 0x0f;
+    const cat = (baseStyle >> 2) & 0x03;
+    const flags = b.style & 0xf0;
+    const palette = STYLE_RGB[baseStyle % STYLE_RGB.length] ?? STYLE_RGB[0]!;
+    const wallCol: [number, number, number] = [palette.wr, palette.wg, palette.wb];
+    const roofCol: [number, number, number] = [palette.rr, palette.rg, palette.rb];
 
     const y0 = b.baseY - 4.5;
     const y1 = b.baseY + b.height;
+    const seed = Math.abs(Math.sin(verts[0]![0] * 12.9898 + verts[0]![1] * 78.233 + b.height * 3.17));
 
-    // Extruded walls with outward normals and vertical AO tint
-    for (let i = 0; i < verts.length; i++) {
-      const [e0, n0] = verts[i]!;
-      const [e1, n1] = verts[(i + 1) % verts.length]!;
-      const de = e1 - e0;
-      const dn = n1 - n0;
-      const len = Math.hypot(de, dn);
-      if (len < 0.1) continue;
-
-      const nx = dn / len;
-      const nz = de / len;
-      const dirShade = 1.0 + 0.04 * nx;
-      const botTint = 0.84 * dirShade;
-      const topTint = 1.04 * dirShade;
-
-      const vBase = pos.length / 3;
-      pos.push(
-        e0, y0, -n0,
-        e1, y0, -n1,
-        e1, y1, -n1,
-        e0, y1, -n0,
-      );
-      norm.push(
-        nx, 0, nz,
-        nx, 0, nz,
-        nx, 0, nz,
-        nx, 0, nz,
-      );
-      col.push(
-        palette.wr * botTint, palette.wg * botTint, palette.wb * botTint,
-        palette.wr * botTint, palette.wg * botTint, palette.wb * botTint,
-        palette.wr * topTint, palette.wg * topTint, palette.wb * topTint,
-        palette.wr * topTint, palette.wg * topTint, palette.wb * topTint,
-      );
-      idx.push(vBase, vBase + 1, vBase + 2, vBase, vBase + 2, vBase + 3);
+    if (flags & BUILDING_FLAG_SILO_TANK) {
+      const obb = computeOBB(verts);
+      const area = Math.abs(signedArea2(verts)) * 0.5;
+      if (obb.lengthM / Math.max(obb.widthM, 1) >= 1.65 && obb.lengthM >= 18) {
+        const nBins = Math.max(2, Math.min(6, Math.round(obb.lengthM / Math.max(obb.widthM * 0.85, 7))));
+        const binStep = obb.lengthM / nBins;
+        const binR = Math.max(2.6, Math.min(binStep * 0.48, obb.widthM * 0.48, 12));
+        for (let bi = 0; bi < nBins; bi++) {
+          const offsetAlong = (bi - (nBins - 1) * 0.5) * binStep;
+          addCylinderPart(
+            out,
+            obb.cx + obb.ux * offsetAlong,
+            obb.cn + obb.un * offsetAlong,
+            y0,
+            y1,
+            b.baseY,
+            binR,
+            12,
+            0,
+            5,
+            seed,
+            wallCol,
+            roofCol,
+          );
+        }
+        addOrientedBox(
+          out,
+          obb.cx,
+          obb.cn,
+          obb.ux,
+          obb.un,
+          Math.max(3, obb.lengthM * 0.42),
+          Math.max(2, binR * 0.52),
+          y1 - 0.3,
+          y1 + 2.2,
+          wallCol,
+          roofCol,
+        );
+      } else {
+        const r = Math.max(2.8, Math.min(28.0, Math.sqrt(area / Math.PI)));
+        const capH = Math.max(0.8, Math.min(1.8, r * 0.14));
+        addCylinderPart(out, obb.cx, obb.cn, y0, y1, b.baseY, r, 16, capH, 5, seed, wallCol, roofCol);
+      }
+      continue;
     }
 
-    // Flat roof polygon triangulated in (east, north)
-    const contour = verts.map(([e, n]) => new THREE.Vector2(e, n));
-    const faces = THREE.ShapeUtils.triangulateShape(contour, []);
-    if (faces.length > 0) {
-      const rBase = pos.length / 3;
-      for (const p of contour) {
-        pos.push(p.x, y1, -p.y);
-        norm.push(0, 1, 0);
-        col.push(palette.rr, palette.rg, palette.rb);
+    const wallClass =
+      cat === 3
+        ? flags & BUILDING_FLAG_GLASS_FACADE
+          ? 4
+          : 3
+        : cat === 2 && flags & BUILDING_FLAG_GLASS_FACADE
+          ? 4
+          : cat;
+
+    appendExteriorWalls(out, verts, y0, y1, b.baseY, wallClass, seed, wallCol);
+
+    if ((flags & BUILDING_FLAG_PITCHED_ROOF) && verts.length === 4) {
+      const p = verts;
+      const d01 = Math.hypot(p[1]![0] - p[0]![0], p[1]![1] - p[0]![1]);
+      const d12 = Math.hypot(p[2]![0] - p[1]![0], p[2]![1] - p[1]![1]);
+      const d23 = Math.hypot(p[3]![0] - p[2]![0], p[3]![1] - p[2]![1]);
+      const d30 = Math.hypot(p[0]![0] - p[3]![0], p[0]![1] - p[3]![1]);
+      const [q0, q1, q2, q3] = d01 + d23 >= d12 + d30 ? [p[0]!, p[1]!, p[2]!, p[3]!] : [p[1]!, p[2]!, p[3]!, p[0]!];
+      const shortSide = d01 + d23 >= d12 + d30 ? 0.5 * (d12 + d30) : 0.5 * (d01 + d23);
+      const ridgeH = Math.max(1.3, Math.min(3.0, shortSide * 0.24));
+      const maE = 0.5 * (q3[0] + q0[0]);
+      const maN = 0.5 * (q3[1] + q0[1]);
+      const mbE = 0.5 * (q1[0] + q2[0]);
+      const mbN = 0.5 * (q1[1] + q2[1]);
+      const mA: [number, number, number] = [maE, y1 + ridgeH, -maN];
+      const mB: [number, number, number] = [mbE, y1 + ridgeH, -mbN];
+
+      const gableCol: [number, number, number] = [wallCol[0] * 0.96, wallCol[1] * 0.96, wallCol[2] * 0.96];
+      const slopeColA: [number, number, number] = [roofCol[0] * 1.06, roofCol[1] * 1.06, roofCol[2] * 1.06];
+      const slopeColB: [number, number, number] = [roofCol[0] * 0.94, roofCol[1] * 0.94, roofCol[2] * 0.94];
+
+      pushComputedTri(out, [q3[0], y1, -q3[1]], [q0[0], y1, -q0[1]], mA, gableCol);
+      pushComputedTri(out, [q1[0], y1, -q1[1]], [q2[0], y1, -q2[1]], mB, gableCol);
+      pushComputedQuad(out, [q0[0], y1, -q0[1]], [q1[0], y1, -q1[1]], mB, mA, slopeColA);
+      pushComputedQuad(out, [q2[0], y1, -q2[1]], [q3[0], y1, -q3[1]], mA, mB, slopeColB);
+      continue;
+    }
+
+    if (cat >= 2) {
+      const recess = Math.min(0.5, b.height * 0.08);
+      const roofY = y1 - recess;
+      appendFlatRoof(out, verts, roofY, roofCol);
+      const parapetCol: [number, number, number] = [roofCol[0] * 0.82, roofCol[1] * 0.82, roofCol[2] * 0.82];
+      for (let i = 0; i < verts.length; i++) {
+        const [e1, n1] = verts[i]!;
+        const [e0, n0] = verts[(i + 1) % verts.length]!;
+        const de = e1 - e0;
+        const dn = n1 - n0;
+        const len = Math.hypot(de, dn);
+        if (len < 0.1) continue;
+        pushQuad(
+          out,
+          [e0, roofY, -n0],
+          [e1, roofY, -n1],
+          [e1, y1, -n1],
+          [e0, y1, -n0],
+          dn / len,
+          0,
+          de / len,
+          [-1, -1],
+          [-1, -1],
+          [-1, -1],
+          [-1, -1],
+          0,
+          0,
+          parapetCol,
+        );
       }
-      for (const tri of faces) {
-        const i0 = tri[0]!;
-        const i1 = tri[1]!;
-        const i2 = tri[2]!;
-        const p0 = contour[i0]!;
-        const p1 = contour[i1]!;
-        const p2 = contour[i2]!;
-        const crossY = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-        if (crossY >= 0) {
-          idx.push(rBase + i0, rBase + i1, rBase + i2);
-        } else {
-          idx.push(rBase + i0, rBase + i2, rBase + i1);
+
+      if (flags & BUILDING_FLAG_ROOF_MECH) {
+        const obb = computeOBB(verts);
+        const hw = Math.max(2.5, Math.min(11.0, obb.lengthM * 0.16));
+        const hd = Math.max(2.5, Math.min(11.0, obb.widthM * 0.18));
+        const vx = -obb.un;
+        const vn = obb.ux;
+        const corners: [number, number][] = [
+          [obb.cx - obb.ux * hw - vx * hd, obb.cn - obb.un * hw - vn * hd],
+          [obb.cx + obb.ux * hw - vx * hd, obb.cn + obb.un * hw - vn * hd],
+          [obb.cx + obb.ux * hw + vx * hd, obb.cn + obb.un * hw + vn * hd],
+          [obb.cx - obb.ux * hw + vx * hd, obb.cn - obb.un * hw + vn * hd],
+        ];
+        if (corners.every(([ce, cn]) => pointInPoly2D(ce, cn, verts))) {
+          const mechH = Math.max(2.2, Math.min(4.8, b.height * 0.08));
+          const mechWall: [number, number, number] = [wallCol[0] * 0.88, wallCol[1] * 0.88, wallCol[2] * 0.88];
+          const mechRoof: [number, number, number] = [roofCol[0] * 0.9, roofCol[1] * 0.9, roofCol[2] * 0.9];
+          addOrientedBox(out, obb.cx, obb.cn, obb.ux, obb.un, hw, hd, roofY, roofY + mechH, mechWall, mechRoof);
+
+          const hvacOff = hw * 1.45 + 1.8;
+          const hx = obb.cx + obb.ux * hvacOff;
+          const hn = obb.cn + obb.un * hvacOff;
+          const hHw = Math.max(1.2, hw * 0.35);
+          const hHd = Math.max(1.2, hd * 0.4);
+          const hCorners: [number, number][] = [
+            [hx - obb.ux * hHw - vx * hHd, hn - obb.un * hHw - vn * hHd],
+            [hx + obb.ux * hHw - vx * hHd, hn + obb.un * hHw - vn * hHd],
+            [hx + obb.ux * hHw + vx * hHd, hn + obb.un * hHw + vn * hHd],
+            [hx - obb.ux * hHw + vx * hHd, hn - obb.un * hHw + vn * hHd],
+          ];
+          if (hCorners.every(([ce, cn]) => pointInPoly2D(ce, cn, verts))) {
+            addOrientedBox(
+              out,
+              hx,
+              hn,
+              obb.ux,
+              obb.un,
+              hHw,
+              hHd,
+              roofY,
+              roofY + Math.max(1.2, mechH * 0.55),
+              mechWall,
+              mechRoof,
+            );
+          }
         }
       }
+    } else {
+      appendFlatRoof(out, verts, y1, roofCol);
     }
   }
 
-  if (pos.length === 0 || idx.length === 0) return null;
+  if (out.pos.length === 0 || out.idx.length === 0) return null;
 
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-  geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geom.setIndex(idx);
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(out.pos, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(out.norm, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(out.col, 3));
+  geom.setAttribute('aWallUV', new THREE.Float32BufferAttribute(out.uv, 2));
+  geom.setAttribute('aWallStyle', new THREE.Float32BufferAttribute(out.wstyle, 2));
+  geom.setIndex(out.idx);
   geom.computeBoundingSphere();
 
   const mesh = new THREE.Mesh(geom, material);
@@ -230,18 +841,14 @@ interface LoadedChunk {
   mesh: THREE.Mesh | null;
 }
 
-const LOAD_RADIUS_M = 7_500;
-const UNLOAD_RADIUS_M = 10_500;
+const LOAD_RADIUS_M = 12_500;
+const UNLOAD_RADIUS_M = 16_000;
 const MAX_CONCURRENT = 6;
 const RECHECK_DIST_M = 250;
 
 export class ShorelineBuildingStreamer {
   readonly group = new THREE.Group();
-  private readonly material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.84,
-    metalness: 0.08,
-  });
+  private readonly material = createBuildingMaterial();
 
   private loadGen = 0;
   private baseUrl: string | null = null;

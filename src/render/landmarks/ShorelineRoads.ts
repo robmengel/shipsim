@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import type { Geo, LakeId } from '../../sim/world/Geo';
+import type { TerrainDraper } from '../terrain/TerrainDraper';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
 
@@ -53,11 +54,11 @@ const ROAD_TIER_SPECS: readonly {
   stripeHex: string | null;
   halfStripe: number;
 }[] = [
-  { halfW: 7.0, yLift: 0.22, colorHex: '#363b42', stripeHex: '#c8aa4e', halfStripe: 0.28 },
-  { halfW: 5.5, yLift: 0.18, colorHex: '#3e444b', stripeHex: '#c2a44c', halfStripe: 0.22 },
-  { halfW: 4.5, yLift: 0.15, colorHex: '#464c54', stripeHex: null, halfStripe: 0 },
-  { halfW: 3.75, yLift: 0.12, colorHex: '#50565e', stripeHex: null, halfStripe: 0 },
-  { halfW: 2.8, yLift: 0.09, colorHex: '#60656d', stripeHex: null, halfStripe: 0 },
+  { halfW: 7.0, yLift: 0.26, colorHex: '#363b42', stripeHex: '#c8aa4e', halfStripe: 0.28 },
+  { halfW: 5.5, yLift: 0.22, colorHex: '#3e444b', stripeHex: '#c2a44c', halfStripe: 0.22 },
+  { halfW: 4.5, yLift: 0.19, colorHex: '#464c54', stripeHex: null, halfStripe: 0 },
+  { halfW: 3.75, yLift: 0.16, colorHex: '#50565e', stripeHex: null, halfStripe: 0 },
+  { halfW: 2.8, yLift: 0.13, colorHex: '#60656d', stripeHex: null, halfStripe: 0 },
 ];
 
 const ROAD_STYLES: readonly RoadTierStyle[] = ROAD_TIER_SPECS.map((spec) => {
@@ -184,20 +185,110 @@ function appendRibbon(
   }
 }
 
+function appendDrapedRibbon(
+  verts: readonly [number, number, number][],
+  perps: readonly [number, number][],
+  halfW: number,
+  yOffset: number,
+  r: number,
+  g: number,
+  b: number,
+  chunkEast: number,
+  chunkNorth: number,
+  draper: TerrainDraper,
+  pos: number[],
+  col: number[],
+  idx: number[],
+): void {
+  const emitTri = (
+    ae: number,
+    ay: number,
+    an: number,
+    be: number,
+    by: number,
+    bn: number,
+    ce: number,
+    cy: number,
+    cn: number,
+  ): void => {
+    const vBase = pos.length / 3;
+    pos.push(ae, ay, -an, be, by, -bn, ce, cy, -cn);
+    col.push(r, g, b, r, g, b, r, g, b);
+    idx.push(vBase, vBase + 1, vBase + 2);
+  };
+
+  for (let i = 0; i < verts.length - 1; i++) {
+    const [e0, n0, y0] = verts[i]!;
+    const [e1, n1, y1] = verts[i + 1]!;
+    const [rx0, rn0] = perps[i]!;
+    const [rx1, rn1] = perps[i + 1]!;
+
+    const l0e = chunkEast + e0 - rx0 * halfW;
+    const l0n = chunkNorth + n0 - rn0 * halfW;
+    const r0e = chunkEast + e0 + rx0 * halfW;
+    const r0n = chunkNorth + n0 + rn0 * halfW;
+    const l1e = chunkEast + e1 - rx1 * halfW;
+    const l1n = chunkNorth + n1 - rn1 * halfW;
+    const r1e = chunkEast + e1 + rx1 * halfW;
+    const r1n = chunkNorth + n1 + rn1 * halfW;
+
+    draper.drapeTriangle(l0e, l0n, y0, r0e, r0n, y0, r1e, r1n, y1, yOffset, chunkEast, chunkNorth, emitTri);
+    draper.drapeTriangle(l0e, l0n, y0, r1e, r1n, y1, l1e, l1n, y1, yOffset, chunkEast, chunkNorth, emitTri);
+  }
+}
+
 export function buildRoadChunkMesh(
   chunk: ParsedRoadChunk,
   geo: Geo,
   material: THREE.Material,
+  draper?: TerrainDraper | null,
 ): THREE.Mesh | null {
   const pos: number[] = [];
   const norm: number[] = [];
   const col: number[] = [];
   const idx: number[] = [];
+  const [chunkEast, chunkNorth] = geo.toLocal({ lat: chunk.centerLat, lon: chunk.centerLon });
 
   for (const road of chunk.roads) {
     if (road.verts.length < 2) continue;
     const style = ROAD_STYLES[road.tier] ?? ROAD_STYLES[ROAD_STYLES.length - 1]!;
     const perps = computeMiterPerps(road.verts);
+
+    if (draper) {
+      appendDrapedRibbon(
+        road.verts,
+        perps,
+        style.halfW,
+        style.yLift,
+        style.r,
+        style.g,
+        style.b,
+        chunkEast,
+        chunkNorth,
+        draper,
+        pos,
+        col,
+        idx,
+      );
+      if (style.stripe) {
+        appendDrapedRibbon(
+          road.verts,
+          perps,
+          style.stripe.halfW,
+          style.yLift + 0.03,
+          style.stripe.r,
+          style.stripe.g,
+          style.stripe.b,
+          chunkEast,
+          chunkNorth,
+          draper,
+          pos,
+          col,
+          idx,
+        );
+      }
+      continue;
+    }
 
     appendRibbon(
       road.verts,
@@ -218,7 +309,7 @@ export function buildRoadChunkMesh(
         road.verts,
         perps,
         style.stripe.halfW,
-        style.yLift + 0.025,
+        style.yLift + 0.03,
         style.stripe.r,
         style.stripe.g,
         style.stripe.b,
@@ -234,13 +325,16 @@ export function buildRoadChunkMesh(
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geom.setIndex(idx);
+  if (draper) {
+    geom.computeVertexNormals();
+  } else {
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  }
   geom.computeBoundingSphere();
 
   const mesh = new THREE.Mesh(geom, material);
-  const [chunkEast, chunkNorth] = geo.toLocal({ lat: chunk.centerLat, lon: chunk.centerLon });
   mesh.position.set(chunkEast, 0, -chunkNorth);
   mesh.castShadow = false;
   mesh.receiveShadow = true;
@@ -251,11 +345,12 @@ interface LoadedRoadChunk {
   meta: RoadChunkMeta;
   east: number;
   north: number;
+  parsed: ParsedRoadChunk | null;
   mesh: THREE.Mesh | null;
 }
 
-const LOAD_RADIUS_M = 7_500;
-const UNLOAD_RADIUS_M = 10_500;
+const LOAD_RADIUS_M = 9_000;
+const UNLOAD_RADIUS_M = 12_000;
 const MAX_CONCURRENT = 6;
 const RECHECK_DIST_M = 250;
 
@@ -273,6 +368,7 @@ export class ShorelineRoadStreamer {
   private loadGen = 0;
   private baseUrl: string | null = null;
   private geo: Geo | null = null;
+  private draper: TerrainDraper | null = null;
   private entries: LoadedRoadChunk[] = [];
   private readonly inFlight = new Set<string>();
   private lastCheckX = Number.NaN;
@@ -291,6 +387,7 @@ export class ShorelineRoadStreamer {
     this.inFlight.clear();
     this.geo = geo;
     this.baseUrl = baseUrl;
+    this.draper = null;
     this.lastCheckX = Number.NaN;
     this.lastCheckZ = Number.NaN;
 
@@ -305,7 +402,7 @@ export class ShorelineRoadStreamer {
         if (gen !== this.loadGen) return;
         this.entries = manifest.chunks.map((meta) => {
           const [east, north] = geo.toLocal({ lat: meta.lat, lon: meta.lon });
-          return { meta, east, north, mesh: null };
+          return { meta, east, north, parsed: null, mesh: null };
         });
         this.lastCheckX = Number.NaN;
         this.lastCheckZ = Number.NaN;
@@ -318,6 +415,25 @@ export class ShorelineRoadStreamer {
           this.entries = [];
         }
       });
+  }
+
+  setTerrainDraper(draper: TerrainDraper | null): void {
+    this.draper = draper;
+    if (!this.geo) return;
+    for (const entry of this.entries) {
+      if (!entry.parsed) continue;
+      if (entry.mesh) {
+        this.group.remove(entry.mesh);
+        entry.mesh.geometry.dispose();
+        entry.mesh = null;
+      }
+      const mesh = buildRoadChunkMesh(entry.parsed, this.geo, this.material, draper);
+      if (mesh) {
+        entry.mesh = mesh;
+        mesh.name = `roads-${entry.meta.key}`;
+        this.group.add(mesh);
+      }
+    }
   }
 
   setWaterLevel(waterLevelM: number): void {
@@ -354,9 +470,10 @@ export class ShorelineRoadStreamer {
           entry.mesh.geometry.dispose();
           entry.mesh = null;
         }
+        entry.parsed = null;
         continue;
       }
-      if (dist <= LOAD_RADIUS_M && !entry.mesh && !this.inFlight.has(entry.meta.key)) {
+      if (dist <= LOAD_RADIUS_M && !entry.mesh && !entry.parsed && !this.inFlight.has(entry.meta.key)) {
         toLoad.push({ entry, dist });
       }
     }
@@ -381,7 +498,8 @@ export class ShorelineRoadStreamer {
         .then((buf) => {
           if (gen !== this.loadGen) return;
           const parsed = parseRoadChunk(buf);
-          const mesh = buildRoadChunkMesh(parsed, geo, this.material);
+          entry.parsed = parsed;
+          const mesh = buildRoadChunkMesh(parsed, geo, this.material, this.draper);
           if (mesh) {
             entry.mesh = mesh;
             mesh.name = `roads-${key}`;
@@ -407,6 +525,7 @@ export class ShorelineRoadStreamer {
         entry.mesh.geometry.dispose();
         entry.mesh = null;
       }
+      entry.parsed = null;
     }
     this.group.clear();
   }

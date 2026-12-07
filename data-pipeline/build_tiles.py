@@ -38,50 +38,63 @@ LAKE_SPECS: dict[str, dict] = {
         "soo_postprocess": True,
     },
     "erie": {"dataset": "erie"},
-    "huron": {"dataset": "huron", "river_extension_south": 42.26},
-    "michigan": {"dataset": "michigan"},
+    "huron": {
+        "dataset": "huron",
+        "river_extension_south": 42.26,
+        "west_overlap_dataset": "michigan",
+        "west_overlap_lon": -85.10,
+        "west_overlap_min_lat": 45.50,
+    },
+    "michigan": {
+        "dataset": "michigan",
+        "east_overlap_dataset": "huron",
+        "east_overlap_lon": -84.00,
+        "east_overlap_min_lat": 45.40,
+    },
     "superior": {"dataset": "superior"},
     "ontario": {"dataset": "ontario"},
 }
 
 TILE_SIZE = 256
 STCLAIR_GRID_FACTOR = 3  # Resample 3-arc-second NOAA data to 1-arc-second ENC raster spacing.
+SOO_GRID_FACTOR = 3      # Resample 3-arc-second NOAA data to 1-arc-second US5 ENC spacing.
 NODATA_INT16 = -32768
 COAST_MARGIN_CELLS = 48  # ~4 km coastal land buffer around water
 OMITTED_ELEVATION = 15.0
 
-# Upbound (East -> West) St. Marys River / Soo Locks shipping channel waypoints
+# Upbound (East -> West) St. Marys River / Soo Locks shipping channel waypoints (traced from US5MI7* ENC DRGARE)
 SOO_EAST_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
-    (46.4080, -84.2430),
-    (46.4250, -84.2500),
-    (46.4380, -84.2600),
-    (46.4500, -84.2715),
-    (46.4600, -84.2800),
-    (46.4680, -84.2890),
-    (46.4750, -84.2935),
-    (46.4820, -84.2980),
-    (46.4890, -84.3035),
-    (46.4945, -84.3110),
-    (46.4995, -84.3220),
-    (46.5017, -84.3350),
+    (46.4080, -84.2432),
+    (46.4250, -84.2507),
+    (46.4380, -84.2604),
+    (46.4500, -84.2727),
+    (46.4620, -84.2825),
+    (46.4750, -84.2921),
+    (46.4860, -84.3002),
+    (46.4910, -84.3045),
+    (46.4950, -84.3105),
+    (46.4990, -84.3240),
+    (46.5015, -84.3347),
+    (46.50211, -84.3408),
 ]
 SOO_WEST_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
-    (46.5035, -84.3625),
-    (46.5031, -84.3695),
-    (46.5012, -84.3800),
-    (46.4985, -84.3930),
-    (46.4958, -84.4060),
-    (46.4938, -84.4200),
-    (46.4875, -84.4350),
-    (46.4792, -84.4500),
-    (46.4700, -84.4640),
-    (46.4620, -84.4740),
-    (46.4578, -84.4880),
-    (46.4545, -84.5060),
-    (46.4520, -84.5280),
-    (46.4555, -84.5550),
-    (46.4680, -84.5820),
-    (46.4920, -84.6060),
+    (46.50309, -84.3572),
+    (46.50280, -84.3620),
+    (46.50265, -84.3680),
+    (46.50230, -84.3750),
+    (46.50090, -84.3850),
+    (46.49920, -84.3950),
+    (46.49665, -84.4100),
+    (46.49215, -84.4250),
+    (46.48435, -84.4400),
+    (46.47660, -84.4550),
+    (46.46340, -84.4700),
+    (46.45800, -84.4850),
+    (46.45400, -84.5050),
+    (46.44900, -84.5300),
+    (46.45740, -84.5600),
+    (46.48210, -84.5850),
+    (46.49975, -84.6050),
 ]
 SOO_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
     *SOO_EAST_CHANNEL_WAYPOINTS,
@@ -233,17 +246,82 @@ def find_water_bounds(
     )
 
 
-def postprocess_soo_grid(
+def stitch_adjacent_overlap(
     sub: np.ndarray,
     ul_lat: float,
     ul_lon: float,
     ydim: float,
     xdim: float,
     nodata: float,
-) -> np.ndarray:
-    """Datum-correct the Lower St. Marys River (+6.40 m relative to Superior datum)
-    and carve engineered approach canals / lock slot for Sault Ste. Marie."""
+    adj_dataset: str,
+    side: str,
+    target_lon: float,
+    min_lat: float,
+) -> tuple[np.ndarray, float]:
+    """Extend a lake grid west or east across a shared datum boundary using an adjacent raw NOAA grid."""
+    adj_hdr_path = RAW_DIR / f"{adj_dataset}_lld" / f"{adj_dataset}_lld.hdr"
+    adj_flt_path = RAW_DIR / f"{adj_dataset}_lld" / f"{adj_dataset}_lld.flt"
+    if not adj_hdr_path.exists() or not adj_flt_path.exists():
+        raise FileNotFoundError(f"Missing adjacent grid {adj_flt_path} required for {side} overlap")
+
+    adj_hdr = parse_hdr(adj_hdr_path)
+    adj_ncols = int(adj_hdr["NCOLS"])
+    adj_nrows = int(adj_hdr["NROWS"])
+    adj_ulx = float(adj_hdr["ULXMAP"])
+    adj_uly = float(adj_hdr["ULYMAP"])
+    adj_xdim = float(adj_hdr["XDIM"])
+    adj_ydim = float(adj_hdr["YDIM"])
+    adj_nodata = float(adj_hdr["NODATA"])
+    adj_dtype = "<f4" if adj_hdr.get("BYTEORDER", "I").upper() == "I" else ">f4"
+    adj_grid = np.memmap(adj_flt_path, dtype=adj_dtype, mode="r", shape=(adj_nrows, adj_ncols))
+
     rows, cols = sub.shape
+    lats = ul_lat - np.arange(rows, dtype=np.float64) * ydim
+
+    if side == "west":
+        extra_cols = max(0, int(round((ul_lon - target_lon) / xdim)))
+        if extra_cols == 0:
+            return sub, ul_lon
+        new_ul_lon = ul_lon - extra_cols * xdim
+        ext = np.full((rows, cols + extra_cols), OMITTED_ELEVATION, dtype=np.float32)
+        ext[:, extra_cols:] = sub
+        fill_slice = ext[:, :extra_cols]
+        fill_lons = new_ul_lon + np.arange(extra_cols, dtype=np.float64) * xdim
+    else:
+        current_east = ul_lon + (cols - 1) * xdim
+        extra_cols = max(0, int(round((target_lon - current_east) / xdim)))
+        if extra_cols == 0:
+            return sub, ul_lon
+        new_ul_lon = ul_lon
+        ext = np.full((rows, cols + extra_cols), OMITTED_ELEVATION, dtype=np.float32)
+        ext[:, :cols] = sub
+        fill_slice = ext[:, cols:]
+        fill_lons = current_east + (1 + np.arange(extra_cols, dtype=np.float64)) * xdim
+
+    adj_r = np.rint((adj_uly - lats) / adj_ydim).astype(np.int64)
+    adj_c = np.rint((fill_lons - adj_ulx) / adj_xdim).astype(np.int64)
+    row_ok = (lats >= min_lat) & (adj_r >= 0) & (adj_r < adj_nrows)
+    col_ok = (adj_c >= 0) & (adj_c < adj_ncols)
+    if row_ok.any() and col_ok.any():
+        r_idx = adj_r[row_ok][:, None]
+        c_idx = adj_c[col_ok][None, :]
+        sampled = np.asarray(adj_grid[r_idx, c_idx], dtype=np.float32)
+        sampled = np.where(sampled == adj_nodata, nodata, sampled)
+        block = fill_slice[row_ok, :]
+        block[:, col_ok] = sampled
+        fill_slice[row_ok, :] = block
+
+    return ext, new_ul_lon
+
+
+def _soo_lock_coords(
+    rows: int,
+    cols: int,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+) -> tuple[float, float, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     lat0, lon0 = 46.5026, -84.3490
     d2r = math.pi / 180.0
     r_earth = 6_371_000.0
@@ -258,87 +336,103 @@ def postprocess_soo_grid(
     north = (lats - lat0) * d2r * r_earth
     s = east * ax_e + north * ax_n
     t = east * st_e + north * st_n
+    return lat0, lon0, cos_lat0, lats, lons, east, north, s, t
+
+
+def postprocess_soo_datum(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+) -> np.ndarray:
+    """Shift coarse Superior-datum fallback cells east of the Soo Locks (+6.40 m) into Lower St. Marys datum."""
+    rows, cols = sub.shape
+    _, _, _, _, _, _, _, s, _ = _soo_lock_coords(rows, cols, ul_lat, ul_lon, ydim, xdim)
+    out = sub.copy()
+    east_valid = (out != nodata) & (s >= 0.0)
+    out[east_valid] = out[east_valid] + 6.40
+    return out
+
+
+def stamp_soo_lock_complex(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+) -> np.ndarray:
+    """Stamp the engineered 3D Soo Locks complex onto NOAA ENC water/land and restore dredged fairways cleanly."""
+    rows, cols = sub.shape
+    lat0, lon0, cos_lat0, lats, lons, east, north, s, t = _soo_lock_coords(rows, cols, ul_lat, ul_lon, ydim, xdim)
 
     out = sub.copy()
     valid = out != nodata
 
-    # 1. Lower St. Marys (east of spillway/locks, s >= 0): shift ALL valid cells (+6.40 m) from
-    # Lake Superior datum into Lower St. Marys datum without clamping below 0, naturally
-    # restoring downtown Sault Ste. Marie (MI/ON) and Whitefish Island as dry land.
-    east_valid = valid & (s >= 0.0)
-    out[east_valid] = out[east_valid] + 6.40
-
-    # 2. Carve navigable West & East Ship Approach Canals sized strictly for the lock approaches,
-    # meeting the curved Upper & Lower St. Marys River channels beyond the guide piers.
-    outer_w = np.clip((np.abs(s) - 650.0) / 500.0, 0.0, 1.0)
-    west_t_min = -68.0 - 52.0 * outer_w
-    west_t_max = 82.0 + 18.0 * outer_w
-    w_west = valid & (s >= -1250.0) & (s <= 0.0) & (t >= west_t_min) & (t <= west_t_max)
+    # Engineered West & East Ship Approach Canals (match LockMesh.ts piers & wings)
+    w_west = valid & (s >= -635.0) & (s <= -180.0) & (t >= -68.0) & (t <= 82.0)
     out[w_west] = np.minimum(out[w_west], -9.5)
 
-    east_t_min = -68.0 - 42.0 * outer_w
-    east_t_max = 82.0 + 38.0 * outer_w
-    w_east = valid & (s > 0.0) & (s <= 1150.0) & (t >= east_t_min) & (t <= east_t_max)
+    w_east = valid & (s >= 180.0) & (s <= 635.0) & (t >= -68.0) & (t <= 82.0)
     out[w_east] = np.minimum(out[w_east], -9.2)
 
-    # Carve full Seaway-depth Upper & Lower St. Marys River shipping channels
+    # Clear only the narrow Northwest Dike divider between Sabin North Canal and Poe South Canal west of the pier
+    nw_dike = valid & (lats >= 46.50255) & (lats <= 46.50338) & (lons >= -84.3693) & (lons <= -84.3550)
+    out[nw_dike] = np.minimum(out[nw_dike], -9.2)
+
+    # St. Marys Rapids channel open water between North Lock Island and Whitefish Island
+    rapids = valid & (s >= -450.0) & (s <= 450.0) & (t >= -232.0) & (t <= -148.0)
+    out[rapids] = np.minimum(out[rapids], -2.5)
+
+    # Non-destructive Seaway project-depth restoration strictly inside ENC water cells
+    water_valid = (out != nodata) & (out < 0.0)
     carve_channel_polyline(
         out,
-        valid,
+        water_valid,
         east,
         north,
         SOO_WEST_CHANNEL_WAYPOINTS,
-        half_width_m=145.0,
-        shoulder_m=95.0,
+        half_width_m=95.0,
+        shoulder_m=45.0,
         target_depth_m=9.6,
         lat0=lat0,
         lon0=lon0,
         cos_lat0=cos_lat0,
-        fill_nodata_core=True,
+        fill_nodata_core=False,
     )
     carve_channel_polyline(
         out,
-        valid,
+        water_valid,
         east,
         north,
         SOO_EAST_CHANNEL_WAYPOINTS,
-        half_width_m=115.0,
-        shoulder_m=85.0,
-        target_depth_m=9.4,
+        half_width_m=90.0,
+        shoulder_m=45.0,
+        target_depth_m=9.2,
         lat0=lat0,
         lon0=lon0,
         cos_lat0=cos_lat0,
+        fill_nodata_core=False,
     )
 
-    # 3. Engineered lock chambers & sill slot (-210 <= s <= 210, -24 <= t <= +74).
-    lock_slot = valid & (s >= -210.0) & (s <= 210.0) & (t >= -24.0) & (t <= 74.0)
-    out[lock_slot] = -9.75
+    # Engineered embankments flush with LockMesh.ts
+    mi_bank = valid & (s >= -565.0) & (s <= 545.0) & (t >= 74.0) & (t <= 165.0)
+    out[mi_bank] = np.maximum(out[mi_bank], 2.5)
 
-    # 4. Reinforce coarse 93m NOAA land banks bordering both sides of the Soo Locks:
-    # Michigan South Bank (t >= 95 in 93m grid -> covered up to t=74 by 3D Soo Locks Park seawall/embankment)
-    mi_blend = np.clip((s - (-1250.0)) / 200.0, 0.0, 1.0) * np.clip((880.0 - s) / 200.0, 0.0, 1.0)
-    mi_bank = valid & (t >= 95.0) & (t <= 950.0) & (mi_blend > 0.05)
-    out[mi_bank] = np.maximum(out[mi_bank], 5.0 * mi_blend[mi_bank] + (1.0 - mi_blend[mi_bank]) * out[mi_bank])
-
-    # North Lock Island (USACE headland flush behind Poe North Wall & flared wing walls;
-    # coarse grid land edge at -42m is bridged cleanly to t=-22m by 3D island embankment)
     wing_t_limit = -42.0 - 0.25 * np.maximum(np.abs(s) - 195.0, 0.0)
-    north_island = valid & (s >= -320.0) & (s <= 320.0) & (t >= -155.0) & (t <= wing_t_limit)
+    north_island = valid & (s >= -310.0) & (s <= 310.0) & (t >= -155.0) & (t <= wing_t_limit)
     out[north_island] = np.maximum(out[north_island], 2.8)
 
-    # Whitefish Island across St. Marys Rapids
-    whitefish = valid & (s >= -350.0) & (s <= 330.0) & (t >= -395.0) & (t <= -235.0)
-    out[whitefish] = np.maximum(out[whitefish], 4.2)
+    whitefish = valid & (s >= -330.0) & (s <= 310.0) & (t >= -375.0) & (t <= -240.0)
+    out[whitefish] = np.maximum(out[whitefish], 3.4)
 
-    # Ontario North Bank (Sault Ste. Marie, ON)
-    ontario_bank = valid & (s >= -1100.0) & (s <= 1500.0) & (t <= -465.0)
-    out[ontario_bank] = np.maximum(out[ontario_bank], 5.0)
+    ontario_bank = valid & (s >= -600.0) & (s <= 515.0) & (t >= -600.0) & (t <= -470.0)
+    out[ontario_bank] = np.maximum(out[ontario_bank], 4.0)
 
-    # Keep St. Marys Rapids channel open water between North Lock Island and Whitefish Island
-    rapids = valid & (s >= -450.0) & (s <= 450.0) & (t >= -232.0) & (t <= -148.0)
-    out[rapids] = np.minimum(out[rapids], -2.5)
-
-    # Re-stamp lock slot cleanly so no adjacent bank reinforcement leaks into chambers
+    # Engineered lock chambers & sill slot (-210 <= s <= 210, -24 <= t <= +74)
+    lock_slot = valid & (s >= -210.0) & (s <= 210.0) & (t >= -24.0) & (t <= 74.0)
     out[lock_slot] = -9.75
     return out
 
@@ -853,6 +947,33 @@ def build_lake(lake: str) -> None:
             extended[: sub.shape[0], :] = sub
             sub = extended
 
+    if "west_overlap_dataset" in spec:
+        sub, ul_lon = stitch_adjacent_overlap(
+            sub,
+            ul_lat,
+            ul_lon,
+            ydim,
+            xdim,
+            nodata,
+            str(spec["west_overlap_dataset"]),
+            "west",
+            float(spec["west_overlap_lon"]),
+            float(spec["west_overlap_min_lat"]),
+        )
+    if "east_overlap_dataset" in spec:
+        sub, ul_lon = stitch_adjacent_overlap(
+            sub,
+            ul_lat,
+            ul_lon,
+            ydim,
+            xdim,
+            nodata,
+            str(spec["east_overlap_dataset"]),
+            "east",
+            float(spec["east_overlap_lon"]),
+            float(spec["east_overlap_min_lat"]),
+        )
+
     if lake == "stclair":
         extra_rows = max(0, int(round((float(spec["north"]) - ul_lat) / ydim)))
         if extra_rows:
@@ -863,13 +984,19 @@ def build_lake(lake: str) -> None:
         sub = resample_grid_linear(sub, STCLAIR_GRID_FACTOR, nodata)
         ydim /= STCLAIR_GRID_FACTOR
         xdim /= STCLAIR_GRID_FACTOR
+    elif lake == "soo":
+        sub = resample_grid_linear(sub, SOO_GRID_FACTOR, nodata)
+        ydim /= SOO_GRID_FACTOR
+        xdim /= SOO_GRID_FACTOR
 
     rows, cols = sub.shape
 
     if spec.get("soo_postprocess"):
-        sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
+        sub = postprocess_soo_datum(sub, ul_lat, ul_lon, ydim, xdim, nodata)
     if lake in LAKE_ENC_CELLS:
         sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata, cells=LAKE_ENC_CELLS[lake])
+    if spec.get("soo_postprocess"):
+        sub = stamp_soo_lock_complex(sub, ul_lat, ul_lon, ydim, xdim, nodata)
     if lake == "erie":
         sub = postprocess_erie_maumee_channel(sub, ul_lat, ul_lon, ydim, xdim, nodata)
     sub = apply_copernicus_dem(sub, ul_lat, ul_lon, ydim, xdim, nodata, lake)

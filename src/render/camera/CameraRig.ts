@@ -96,6 +96,20 @@ export class CameraRig {
     this.needsOrbitSeat = true;
   }
 
+  /** Shifts camera & orbit target in world coordinates when re-anchoring between lake origins. */
+  shiftOrigin(dx: number, dz: number, dy = 0): void {
+    if (!this.hasTarget) return;
+    this.camera.position.x += dx;
+    this.camera.position.y += dy;
+    this.camera.position.z += dz;
+    this.controls.target.x += dx;
+    this.controls.target.y += dy;
+    this.controls.target.z += dz;
+    this.lastTarget.x += dx;
+    this.lastTarget.y += dy;
+    this.lastTarget.z += dz;
+  }
+
   setMode(m: CameraMode): void {
     this.mode = m;
     this.controls.enabled = m === 'orbit';

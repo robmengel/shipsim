@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import type { Geo } from '../../sim/world/Geo';
+import { applyOrganicGrain, type TerrainPoolSplit } from './Terrain';
 
 export interface ShorelinePolygon {
   outer: [number, number][];
@@ -15,11 +16,12 @@ export interface ShorelineData {
   coastalAprons?: ShorelinePolygon[];
   structures?: ShorelinePolygon[];
   mainlandWalls?: [number, number][][];
+  waterMask?: ShorelinePolygon[];
 }
 
-const DECK_TOP_M = 2.55; // Clears ENC LNDARE >= 1.80 m (+0.28 m datum / 2.48 m at -0.4 m Low Water).
+export const DECK_TOP_M = 2.55; // Clears ENC LNDARE >= 1.80 m (+0.28 m datum / 2.48 m at -0.4 m Low Water).
 const STRUCT_TOP_M = 2.6; // Concrete piers/breakwaters sit 5 cm above green deck to prevent z-fighting.
-const WALL_BOT_M = -1.4;
+const WALL_BOT_M = -2.0;
 
 function stripClosingPoint(ring: readonly [number, number][], geo: Geo): THREE.Vector2[] {
   const pts = ring.map(([lat, lon]) => {
@@ -36,12 +38,20 @@ function stripClosingPoint(ring: readonly [number, number][], geo: Geo): THREE.V
   return pts;
 }
 
+function poolLiftY(east: number, north: number, poolSplit?: TerrainPoolSplit): number {
+  if (!poolSplit) return 0;
+  const s = east * poolSplit.axisE + north * poolSplit.axisN;
+  const u = Math.max(0, Math.min(1, (25 - s) / 50));
+  return poolSplit.upperElevM * u * u * (3 - 2 * u);
+}
+
 function appendPolygonDeck(
   poly: ShorelinePolygon,
   geo: Geo,
   topY: number,
   pos: number[],
   idx: number[],
+  poolSplit?: TerrainPoolSplit,
 ): void {
   const contour = stripClosingPoint(poly.outer, geo);
   if (contour.length < 3) return;
@@ -54,7 +64,7 @@ function appendPolygonDeck(
   const allPts = contour.concat(...holes);
   const base = pos.length / 3;
   for (const p of allPts) {
-    pos.push(p.x, topY, -p.y);
+    pos.push(p.x, topY + poolLiftY(p.x, p.y, poolSplit), -p.y);
   }
   for (const tri of faces) {
     const i0 = tri[0]!;
@@ -79,6 +89,7 @@ function appendWallPolyline(
   topY: number,
   wallPos: number[],
   wallIdx: number[],
+  poolSplit?: TerrainPoolSplit,
 ): void {
   if (ring.length < 2) return;
   const localPts = ring.map(([lat, lon]) => geo.toLocal({ lat, lon }));
@@ -86,13 +97,28 @@ function appendWallPolyline(
     const [e0, n0] = localPts[i]!;
     const [e1, n1] = localPts[i + 1]!;
     if (Math.hypot(e1 - e0, n1 - n0) < 0.5) continue;
+    const l0 = poolLiftY(e0, n0, poolSplit);
+    const l1 = poolLiftY(e1, n1, poolSplit);
     const wb = wallPos.length / 3;
-    wallPos.push(e0, WALL_BOT_M, -n0, e1, WALL_BOT_M, -n1, e1, topY, -n1, e0, topY, -n0);
+    wallPos.push(
+      e0,
+      WALL_BOT_M + l0,
+      -n0,
+      e1,
+      WALL_BOT_M + l1,
+      -n1,
+      e1,
+      topY + l1,
+      -n1,
+      e0,
+      topY + l0,
+      -n0,
+    );
     wallIdx.push(wb, wb + 1, wb + 2, wb, wb + 2, wb + 3);
   }
 }
 
-export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group {
+export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: TerrainPoolSplit): THREE.Group {
   const group = new THREE.Group();
   const deckPos: number[] = [];
   const deckIdx: number[] = [];
@@ -102,27 +128,27 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group 
   const wallIdx: number[] = [];
 
   for (const island of data.islands ?? []) {
-    appendPolygonDeck(island, geo, DECK_TOP_M, deckPos, deckIdx);
-    appendWallPolyline(island.outer, geo, DECK_TOP_M, wallPos, wallIdx);
+    appendPolygonDeck(island, geo, DECK_TOP_M, deckPos, deckIdx, poolSplit);
+    appendWallPolyline(island.outer, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
     for (const hole of island.holes ?? []) {
-      appendWallPolyline(hole, geo, DECK_TOP_M, wallPos, wallIdx);
+      appendWallPolyline(hole, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
     }
   }
 
   for (const apron of data.coastalAprons ?? []) {
-    appendPolygonDeck(apron, geo, DECK_TOP_M, deckPos, deckIdx);
+    appendPolygonDeck(apron, geo, DECK_TOP_M, deckPos, deckIdx, poolSplit);
   }
 
   for (const structure of data.structures ?? []) {
-    appendPolygonDeck(structure, geo, STRUCT_TOP_M, structPos, structIdx);
-    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, wallPos, wallIdx);
+    appendPolygonDeck(structure, geo, STRUCT_TOP_M, structPos, structIdx, poolSplit);
+    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, wallPos, wallIdx, poolSplit);
     for (const hole of structure.holes ?? []) {
-      appendWallPolyline(hole, geo, STRUCT_TOP_M, wallPos, wallIdx);
+      appendWallPolyline(hole, geo, STRUCT_TOP_M, wallPos, wallIdx, poolSplit);
     }
   }
 
   for (const wall of data.mainlandWalls ?? []) {
-    appendWallPolyline(wall, geo, DECK_TOP_M, wallPos, wallIdx);
+    appendWallPolyline(wall, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
   }
 
   if (deckPos.length > 0 && deckIdx.length > 0) {
@@ -130,7 +156,7 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group 
     dGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
     dGeo.setIndex(deckIdx);
     dGeo.computeVertexNormals();
-    const dMat = new THREE.MeshStandardMaterial({ color: '#536d48', roughness: 0.92 });
+    const dMat = applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#536d48', roughness: 0.92 }), 0.09);
     const dMesh = new THREE.Mesh(dGeo, dMat);
     dMesh.receiveShadow = true;
     group.add(dMesh);
@@ -141,7 +167,7 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo): THREE.Group 
     sGeo.setAttribute('position', new THREE.Float32BufferAttribute(structPos, 3));
     sGeo.setIndex(structIdx);
     sGeo.computeVertexNormals();
-    const sMat = new THREE.MeshStandardMaterial({ color: '#959b97', roughness: 0.85 });
+    const sMat = applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#959b97', roughness: 0.85 }), 0.08);
     const sMesh = new THREE.Mesh(sGeo, sMat);
     sMesh.receiveShadow = true;
     group.add(sMesh);

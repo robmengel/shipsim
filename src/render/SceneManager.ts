@@ -13,10 +13,12 @@ import { buildLakeBridges } from './landmarks/Bridges';
 import { buildLakeBuildings } from './landmarks/Buildings';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
+import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
 import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
+import { buildShorelineClip, buildShorelineDeckMask, type PolygonMask, type ShorelineClip } from './terrain/ShorelineClip';
 import { buildShorelineGroup, type ShorelineData } from './terrain/ShorelineMesh';
-import { buildTerrainMesh } from './terrain/Terrain';
+import { buildTerrainMeshWithDraper } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import { Ocean } from './water/Ocean';
 
@@ -29,10 +31,13 @@ export class SceneManager {
   private readonly vessels = new Map<string, VesselMeshInfo>();
   private readonly defs = new Map<string, VesselDefinition>();
   private readonly buoyGroup = new THREE.Group();
+  private readonly shorelineSurfaces = new ShorelineSurfaceStreamer();
   private readonly shorelineBuildings = new ShorelineBuildingStreamer();
   private readonly shorelineRoads = new ShorelineRoadStreamer();
   private terrainMesh: THREE.Mesh | null = null;
   private shorelineGroup: THREE.Group | null = null;
+  private shorelineClip: ShorelineClip | null = null;
+  private shorelineDeckMask: PolygonMask | null = null;
   private bridgeGroup: THREE.Group | null = null;
   private buildingGroup: THREE.Group | null = null;
   private bridgesBuiltForLake: LakeId | null = null;
@@ -54,6 +59,7 @@ export class SceneManager {
     const fog = this.scene.fog as THREE.FogExp2;
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
     this.scene.add(this.buoyGroup);
+    this.scene.add(this.shorelineSurfaces.group);
     this.scene.add(this.shorelineRoads.group);
     this.scene.add(this.shorelineBuildings.group);
   }
@@ -67,8 +73,12 @@ export class SceneManager {
     this.geo = geo;
     this.waterLevelM = waterLevelM;
     this.bathyBounds = bounds;
+    this.shorelineSurfaces.setWaterLevel(waterLevelM);
     this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.shorelineRoads.setWaterLevel(waterLevelM);
+    if (this.shorelineGroup) {
+      this.shorelineGroup.position.y = -waterLevelM;
+    }
     this.rebuildBathymetryVisuals();
   }
 
@@ -93,10 +103,24 @@ export class SceneManager {
       this.disposeGroupResources(this.shorelineGroup);
       this.shorelineGroup = null;
     }
+    this.shorelineClip = data ? buildShorelineClip(data, geo) : null;
+    this.shorelineDeckMask = data ? buildShorelineDeckMask(data, geo) : null;
     if (data) {
-      this.shorelineGroup = buildShorelineGroup(data, geo);
+      const poolSplit =
+        this.lake === 'soo'
+          ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
+          : undefined;
+      this.shorelineGroup = buildShorelineGroup(data, geo, poolSplit);
+      this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
     }
+    if (this.depthField && this.geo) {
+      this.rebuildBathymetryVisuals();
+    }
+  }
+
+  setShorelineSurfacesUrl(lake: LakeId, baseUrl: string | null): void {
+    this.shorelineSurfaces.setLake(lake, new Geo(LAKE_ORIGINS[lake]), baseUrl);
   }
 
   setShorelineBuildingsUrl(lake: LakeId, baseUrl: string | null): void {
@@ -109,8 +133,12 @@ export class SceneManager {
 
   setWaterLevel(waterLevelM: number): void {
     this.waterLevelM = waterLevelM;
+    this.shorelineSurfaces.setWaterLevel(waterLevelM);
     this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.shorelineRoads.setWaterLevel(waterLevelM);
+    if (this.shorelineGroup) {
+      this.shorelineGroup.position.y = -waterLevelM;
+    }
     this.rebuildBathymetryVisuals();
   }
 
@@ -177,7 +205,11 @@ export class SceneManager {
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const stride =
       this.lake === 'soo'
-        ? 0.5
+        ? this.depthField.manifest.dLat < 0.0005
+          ? isCoarse
+            ? 2
+            : 1
+          : 0.5
         : this.lake === 'stclair'
           ? isCoarse
             ? 2
@@ -185,15 +217,20 @@ export class SceneManager {
           : isCoarse
             ? 1.5
             : 1;
-    this.terrainMesh = buildTerrainMesh(
+    const { mesh, draper } = buildTerrainMeshWithDraper(
       this.depthField,
       this.geo,
       stride,
       this.waterLevelM,
       this.bathyBounds,
       poolSplit,
+      this.shorelineClip,
+      this.shorelineDeckMask,
     );
+    this.terrainMesh = mesh;
     this.scene.add(this.terrainMesh);
+    this.shorelineSurfaces.setTerrainDraper(draper);
+    this.shorelineRoads.setTerrainDraper(draper);
     this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds);
   }
 
@@ -353,6 +390,7 @@ export class SceneManager {
     }
 
     this.sooLocks?.update(locks, simTime);
+    this.shorelineSurfaces.updateCamera(camera);
     this.shorelineRoads.updateCamera(camera);
     this.shorelineBuildings.updateCamera(camera);
     this.updateHawserVisual(couplings);

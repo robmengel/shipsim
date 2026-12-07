@@ -172,6 +172,10 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US5MI7TS",
             "US5MI7TT",
             "US5MI7TU",
+            "US4MI2NS",
+            "US4MI2OS",
+            "US5MI51B",
+            "US5MI51M",
         )
     ),
     "michigan": _dedup_enc(
@@ -186,7 +190,9 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US4WI1DO",
             "US4WI1DP",
             "US4MI1ND",
+            "US4MI1NE",
             "US4MI1OD",
+            "US4MI1OE",
             "US4MI2NS",
             "US4MI2OS",
             "US5CHIFP",
@@ -210,8 +216,37 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US5MKEDD",
             "US5MKEEC",
             "US5MKEED",
+            "US5MI51A",
             "US5MI51B",
             "US5MI51M",
+        )
+    ),
+    "soo": _dedup_enc(
+        (
+            "US4MI1PD",
+            "US4MI1PE",
+            "US4MI1PF",
+            "US4MI2QT",
+            "US4MI2QU",
+            "US4MI2QV",
+            "US5MI7XH",
+            "US5MI7XI",
+            "US5MI7XM",
+            "US5MI7XN",
+            "US5MI7YH",
+            "US5MI7YI",
+            "US5MI7YJ",
+            "US5MI7YK",
+            "US5MI7YL",
+            "US5MI7YM",
+            "US5MI7YN",
+            "US5MI7ZH",
+            "US5MI7ZI",
+            "US5MI7ZJ",
+            "US5MI7ZK",
+            "US5MI7ZL",
+            "US5MI7ZM",
+            "US5MI7ZN",
         )
     ),
     "superior": _dedup_enc(
@@ -229,6 +264,7 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US4MI2QL",
             "US4MI2QS",
             "US4MI2QT",
+            "US4MI2QU",
             "US4MI2RS",
             "US4MI2RT",
             "US5DLHBD",
@@ -245,6 +281,10 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US5PSSDD",
             "US5PSSEC",
             "US5PSSED",
+            "US5MI7YH",
+            "US5MI7YI",
+            "US5MI7ZH",
+            "US5MI7ZI",
         )
     ),
     "ontario": _dedup_enc(
@@ -274,12 +314,15 @@ PORT_SHORELINE_BOXES: dict[str, tuple[dict[str, object], ...]] = {
     "huron": (
         {"id": "huron-port-huron", "source": "enc", "west": -82.52, "south": 42.90, "east": -82.28, "north": 43.18},
         {"id": "huron-detour", "source": "enc", "west": -84.08, "south": 45.84, "east": -83.68, "north": 46.12},
-        {"id": "huron-straits-east", "source": "enc", "west": -84.82, "south": 45.70, "east": -84.30, "north": 45.96},
+        {"id": "huron-straits-east", "source": "enc", "west": -85.08, "south": 45.68, "east": -84.30, "north": 45.96},
     ),
     "michigan": (
         {"id": "michigan-chicago-gary", "source": "enc", "west": -87.72, "south": 41.58, "east": -87.12, "north": 41.98},
         {"id": "michigan-milwaukee", "source": "enc", "west": -87.98, "south": 42.90, "east": -87.72, "north": 43.14},
-        {"id": "michigan-straits-west", "source": "enc", "west": -85.08, "south": 45.68, "east": -84.64, "north": 45.94},
+        {"id": "michigan-straits-west", "source": "enc", "west": -85.08, "south": 45.68, "east": -84.30, "north": 45.96},
+    ),
+    "soo": (
+        {"id": "soo-st-marys", "source": "enc", "west": -84.64, "south": 46.40, "east": -84.22, "north": 46.56},
     ),
     "superior": (
         {"id": "superior-duluth", "source": "enc", "west": -92.24, "south": 46.66, "east": -91.90, "north": 46.88},

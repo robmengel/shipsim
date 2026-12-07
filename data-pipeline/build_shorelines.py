@@ -24,7 +24,7 @@ OUT_DIR = ROOT / "public" / "data" / "shorelines"
 OSM_CACHE_PATH = Path(__file__).resolve().parent / "osm_canadian_ports.json"
 OSM_RAW_DIR = Path(__file__).resolve().parent / "raw" / "osm"
 
-LAKE_ORDER = ("stclair", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
 OSM_REL_URL = "https://api.openstreetmap.org/api/0.6/relation/{rel_id}/full.json"
 OSM_MAP_URL = "https://api.openstreetmap.org/api/0.6/map.json?bbox={w:.5f},{s:.5f},{e:.5f},{n:.5f}"
 
@@ -37,6 +37,8 @@ WALL_WATER_BUFFER_DEG = 0.00012
 STRUCT_HALF_WIDTH_DEG = 0.00007
 SIMPLIFY_TOL_DEG = 0.00005
 MIN_WALL_LEN_DEG = 0.00003
+WATER_MASK_DEG = 0.0014
+WATER_MASK_SIMPLIFY_DEG = 0.00007
 
 _REL_WAYS_CACHE: dict[int, list[LineString]] = {}
 
@@ -88,6 +90,7 @@ def _extract_shoreline_layers(
     water: object,
     structures: object,
     clip_box: Polygon,
+    water_mask_exclude: object | None = None,
 ) -> dict[str, object]:
     b = clip_box.bounds
     inner_box = box(b[0] + 0.001, b[1] + 0.001, b[2] - 0.001, b[3] - 0.001)
@@ -115,11 +118,19 @@ def _extract_shoreline_layers(
     wall_geom = apron_geom.boundary.intersection(water_touch).intersection(inner_box)
     mainland_walls = _collect_lines(wall_geom)
 
+    shore_all = unary_union([land, structures])
+    water_band = shore_all.buffer(WATER_MASK_DEG, quad_segs=1)
+    wm_geom = water.intersection(water_band)
+    if water_mask_exclude is not None:
+        wm_geom = wm_geom.difference(water_mask_exclude)
+    water_mask_polys = _collect_polygons(wm_geom.simplify(WATER_MASK_SIMPLIFY_DEG, preserve_topology=True))
+
     return {
         "islands": _serialize_polys(islands_simp),
         "coastalAprons": _serialize_polys(apron_polys),
         "structures": _serialize_polys(struct_polys),
         "mainlandWalls": [_ring_to_latlon(line.coords) for line in mainland_walls],
+        "waterMask": _serialize_polys(water_mask_polys),
     }
 
 
@@ -221,7 +232,28 @@ def _extract_enc_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
 
     # Avoid enclosing breakwaters twice inside water minus structures.
     water = water.difference(structures)
-    return _extract_shoreline_layers(land, water, structures, clip_box)
+    water_mask_exclude = None
+    if lake == "soo":
+        lat0, lon0 = 46.5026, -84.3490
+        d2r = math.pi / 180.0
+        r_earth = 6_371_000.0
+        cos_lat0 = math.cos(lat0 * d2r)
+        ax_e, ax_n = math.sin(95.0 * d2r), math.cos(95.0 * d2r)
+        st_e, st_n = math.cos(95.0 * d2r), -math.sin(95.0 * d2r)
+
+        def st_poly(s0: float, s1: float, t0: float, t1: float) -> Polygon:
+            pts = []
+            for s_val, t_val in ((s0, t0), (s1, t0), (s1, t1), (s0, t1)):
+                e = s_val * ax_e + t_val * st_e
+                n = s_val * ax_n + t_val * st_n
+                pts.append((lon0 + e / (d2r * r_earth * cos_lat0), lat0 + n / (d2r * r_earth)))
+            return Polygon(pts)
+
+        water_mask_exclude = st_poly(-645.0, 645.0, -475.0, 220.0)
+        soo_mask = unary_union([water_mask_exclude, box(-84.3693, 46.50255, -84.3550, 46.50338)])
+        land = land.difference(soo_mask)
+        structures = structures.difference(soo_mask)
+    return _extract_shoreline_layers(land, water, structures, clip_box, water_mask_exclude=water_mask_exclude)
 
 
 def _load_osm_relation_ways(rel_id: int) -> list[LineString]:
@@ -441,6 +473,7 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
     aprons: list[dict] = []
     structures: list[dict] = []
     walls: list[list[list[float]]] = []
+    water_masks: list[dict] = []
     cache_dirty = False
 
     west = min(float(b["west"]) for b in boxes)
@@ -465,6 +498,7 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
         aprons.extend(layers["coastalAprons"])
         structures.extend(layers["structures"])
         walls.extend(layers["mainlandWalls"])
+        water_masks.extend(layers.get("waterMask", []))
 
     sources_used = sorted({str(b["source"]) for b in boxes})
     source_desc = "NOAA S-57 ENCs + OpenStreetMap (ODbL)" if len(sources_used) > 1 else (
@@ -479,6 +513,7 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
         "coastalAprons": aprons,
         "structures": structures,
         "mainlandWalls": walls,
+        "waterMask": water_masks,
     }
 
     out_path = OUT_DIR / f"{lake}.json"

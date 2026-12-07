@@ -1,0 +1,132 @@
+{
+  "lake": "soo",
+  "version": 1,
+  "source": "Overture Maps 2026-11-18.0",
+  "chunkLatDeg": 0.025,
+  "chunkLonDeg": 0.035,
+  "minLat": 46.46,
+  "minLon": -84.45,
+  "totalPolygons": 782,
+  "classes": {
+    "urban": 0,
+    "residential": 0,
+    "commercial": 0,
+    "industrial": 0,
+    "brownfield": 0,
+    "railway": 0,
+    "wetland": 0,
+    "park": 0,
+    "forest": 464,
+    "beach": 1,
+    "pitch": 61,
+    "plaza": 28,
+    "parking": 228
+  },
+  "chunks": [
+    {
+      "key": "0_0",
+      "lat": 46.4725,
+      "lon": -84.432503,
+      "count": 43,
+      "bytes": 3100
+    },
+    {
+      "key": "0_1",
+      "lat": 46.4725,
+      "lon": -84.397499,
+      "count": 21,
+      "bytes": 958
+    },
+    {
+      "key": "0_2",
+      "lat": 46.4725,
+      "lon": -84.362503,
+      "count": 11,
+      "bytes": 684
+    },
+    {
+      "key": "0_3",
+      "lat": 46.4725,
+      "lon": -84.327499,
+      "count": 20,
+      "bytes": 1226
+    },
+    {
+      "key": "0_4",
+      "lat": 46.4725,
+      "lon": -84.292503,
+      "count": 51,
+      "bytes": 9660
+    },
+    {
+      "key": "1_0",
+      "lat": 46.497501,
+      "lon": -84.432503,
+      "count": 15,
+      "bytes": 2212
+    },
+    {
+      "key": "1_1",
+      "lat": 46.497501,
+      "lon": -84.397499,
+      "count": 34,
+      "bytes": 4292
+    },
+    {
+      "key": "1_2",
+      "lat": 46.497501,
+      "lon": -84.362503,
+      "count": 124,
+      "bytes": 10506
+    },
+    {
+      "key": "1_3",
+      "lat": 46.497501,
+      "lon": -84.327499,
+      "count": 109,
+      "bytes": 12722
+    },
+    {
+      "key": "1_4",
+      "lat": 46.497501,
+      "lon": -84.292503,
+      "count": 108,
+      "bytes": 12718
+    },
+    {
+      "key": "2_0",
+      "lat": 46.522499,
+      "lon": -84.432503,
+      "count": 29,
+      "bytes": 1926
+    },
+    {
+      "key": "2_1",
+      "lat": 46.522499,
+      "lon": -84.397499,
+      "count": 46,
+      "bytes": 2422
+    },
+    {
+      "key": "2_2",
+      "lat": 46.522499,
+      "lon": -84.362503,
+      "count": 81,
+      "bytes": 9618
+    },
+    {
+      "key": "2_3",
+      "lat": 46.522499,
+      "lon": -84.327499,
+      "count": 82,
+      "bytes": 6466
+    },
+    {
+      "key": "2_4",
+      "lat": 46.522499,
+      "lon": -84.292503,
+      "count": 8,
+      "bytes": 492
+    }
+  ]
+}

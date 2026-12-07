@@ -15,8 +15,9 @@ from shapely import LineString, from_wkb
 from build_buildings import (
     CHUNK_LAT_DEG,
     CHUNK_LON_DEG,
-    CORRIDOR_SPECS,
     FALLBACK_RELEASE,
+    LAKE_CORRIDORS,
+    M_LAT,
     ROOT,
     STAC_CATALOG_URL,
     _clamp_i16,
@@ -24,10 +25,14 @@ from build_buildings import (
     _curl_json,
     grid_flags,
     is_excluded,
+    lake_m_lon,
     load_bathy_corridor,
     load_shoreline_tree,
+    load_water_mask_tree,
     point_in_shore_land,
+    point_in_water_mask,
     sample_elev,
+    soo_pool_lift,
 )
 
 RAW_ROADS_DIR = Path(__file__).resolve().parent / "raw" / "roads"
@@ -63,7 +68,7 @@ def discover_overture_road_urls(bbox: dict[str, float]) -> tuple[str, list[str]]
     item_bboxes = col.get("extent", {}).get("spatial", {}).get("bbox", [])[1:]
 
     urls: list[str] = []
-    w, s, e, n = bbox["west"], bbox["south"], bbox["east"], bbox["north"]
+    w, s, e, n = float(bbox["west"]), float(bbox["south"]), float(bbox["east"]), float(bbox["north"])
     for i, item_bbox in enumerate(item_bboxes):
         if i >= len(links) or len(item_bbox) < 4:
             continue
@@ -189,28 +194,18 @@ def _run_length_m(run: list[tuple[float, float, float]]) -> float:
 
 def build_lake_roads(lake: str, refresh: bool) -> None:
     t0 = time.perf_counter()
-    bbox = CORRIDOR_SPECS[lake]
-    cache_path = RAW_ROADS_DIR / f"{lake}.parquet"
-    release = fetch_corridor_roads_parquet(lake, bbox, cache_path, refresh=refresh)
+    corridors = LAKE_CORRIDORS[lake]
+    min_lat = min(float(c["south"]) for c in corridors)
+    min_lon = min(float(c["west"]) for c in corridors)
+    world_m_lon = lake_m_lon(lake)
 
-    bathy = load_bathy_corridor(lake, bbox)
     shore_tree, shore_polys = load_shoreline_tree(lake)
-
-    con = duckdb.connect(":memory:")
-    cur = con.execute(
-        f"""
-        SELECT wkb, rclass, flags_str, min_level, xmin, ymin, xmax, ymax
-        FROM read_parquet('{str(cache_path).replace("'", "''")}')
-        """
-    )
-
-    m_lat = 111_320.0
-    min_lat = bbox["south"]
-    min_lon = bbox["west"]
+    mask_tree, mask_polys = load_water_mask_tree(lake)
 
     chunks: dict[tuple[int, int], list[tuple[int, list[tuple[float, float, float]]]]] = {}
     raw_count = 0
     kept_runs = 0
+    releases: set[str] = set()
 
     def emit_subrun(tier: int, sub_run: list[tuple[float, float, float]]) -> None:
         nonlocal kept_runs
@@ -220,93 +215,122 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
         mid_lon, mid_lat, _ = mid
         cr = int(math.floor((mid_lat - min_lat) / CHUNK_LAT_DEG))
         cc = int(math.floor((mid_lon - min_lon) / CHUNK_LON_DEG))
-        chunk_lat = min_lat + (cr + 0.5) * CHUNK_LAT_DEG
-        chunk_lon = min_lon + (cc + 0.5) * CHUNK_LON_DEG
-        chunk_m_lon = m_lat * max(math.cos(math.radians(chunk_lat)), 0.3)
+        chunk_lat = struct.unpack("<f", struct.pack("<f", min_lat + (cr + 0.5) * CHUNK_LAT_DEG))[0]
+        chunk_lon = struct.unpack("<f", struct.pack("<f", min_lon + (cc + 0.5) * CHUNK_LON_DEG))[0]
         local_verts = [
-            ((vlon - chunk_lon) * chunk_m_lon, (vlat - chunk_lat) * m_lat, vy)
+            ((vlon - chunk_lon) * world_m_lon, (vlat - chunk_lat) * M_LAT, vy)
             for vlon, vlat, vy in sub_run
         ]
         chunks.setdefault((cr, cc), []).append((tier, local_verts))
         kept_runs += 1
 
-    while True:
-        batch = cur.fetchmany(10_000)
-        if not batch:
-            break
-        for wkb, rclass, flags_str, min_level, xmin, ymin, xmax, ymax in batch:
-            raw_count += 1
-            if wkb is None or xmin is None or ymin is None or xmax is None or ymax is None:
-                continue
-            tier = TIER_BY_CLASS.get(str(rclass or "").strip().lower())
-            if tier is None:
-                continue
-            if "is_tunnel" in str(flags_str or "").lower():
-                continue
-            if min_level is not None and int(min_level) < 0:
-                continue
+    for corridor in corridors:
+        cid = str(corridor["id"])
+        bbox = {
+            "south": float(corridor["south"]),
+            "north": float(corridor["north"]),
+            "west": float(corridor["west"]),
+            "east": float(corridor["east"]),
+        }
+        cache_path = RAW_ROADS_DIR / f"{cid}.parquet"
+        rel = fetch_corridor_roads_parquet(cid, bbox, cache_path, refresh=refresh)
+        releases.add(rel)
 
-            geom = from_wkb(bytes(wkb))
-            for line in _extract_lines(geom):
-                simp = line.simplify(0.000015, preserve_topology=False)
-                if simp.is_empty or len(simp.coords) < 2:
+        bathy = load_bathy_corridor(lake, bbox)
+        con = duckdb.connect(":memory:")
+        cur = con.execute(
+            f"""
+            SELECT wkb, rclass, flags_str, min_level, xmin, ymin, xmax, ymax
+            FROM read_parquet('{str(cache_path).replace("'", "''")}')
+            """
+        )
+
+        while True:
+            batch = cur.fetchmany(10_000)
+            if not batch:
+                break
+            for wkb, rclass, flags_str, min_level, xmin, ymin, xmax, ymax in batch:
+                raw_count += 1
+                if wkb is None or xmin is None or ymin is None or xmax is None or ymax is None:
                     continue
-                dense = _densify_coords(list(simp.coords))
-                if len(dense) < 2:
+                tier = TIER_BY_CLASS.get(str(rclass or "").strip().lower())
+                if tier is None:
+                    continue
+                if "is_tunnel" in str(flags_str or "").lower():
+                    continue
+                if min_level is not None and int(min_level) < 0:
                     continue
 
-                runs: list[list[tuple[float, float, float]]] = []
-                cur_run: list[tuple[float, float, float]] = []
-
-                for lon, lat in dense:
-                    if not (bbox["south"] <= lat <= bbox["north"] and bbox["west"] <= lon <= bbox["east"]):
-                        if len(cur_run) >= 2:
-                            runs.append(cur_run)
-                        cur_run = []
+                geom = from_wkb(bytes(wkb))
+                for line in _extract_lines(geom):
+                    simp = line.simplify(0.000015, preserve_topology=False)
+                    if simp.is_empty or len(simp.coords) < 2:
+                        continue
+                    dense = _densify_coords(list(simp.coords))
+                    if len(dense) < 2:
                         continue
 
-                    in_band, is_apron = grid_flags(bathy, lat, lon)
-                    if not in_band or is_excluded(lake, lat, lon):
-                        if len(cur_run) >= 2:
-                            runs.append(cur_run)
-                        cur_run = []
-                        continue
+                    runs: list[list[tuple[float, float, float]]] = []
+                    cur_run: list[tuple[float, float, float]] = []
 
-                    elev = sample_elev(bathy, lat, lon)
-                    on_shore = point_in_shore_land(shore_tree, shore_polys, lon, lat)
-                    if not ((elev is not None and elev >= -0.15) or on_shore):
-                        if len(cur_run) >= 2:
-                            runs.append(cur_run)
-                        cur_run = []
-                        continue
-
-                    if cur_run:
-                        p_lon, p_lat, _ = cur_run[-1]
-                        mid_lon = 0.5 * (p_lon + lon)
-                        mid_lat = 0.5 * (p_lat + lat)
-                        mid_elev = sample_elev(bathy, mid_lat, mid_lon)
-                        mid_shore = point_in_shore_land(shore_tree, shore_polys, mid_lon, mid_lat)
-                        if (mid_elev is not None and mid_elev < -0.25) and not mid_shore:
+                    for lon, lat in dense:
+                        if not (bbox["south"] <= lat <= bbox["north"] and bbox["west"] <= lon <= bbox["east"]):
                             if len(cur_run) >= 2:
                                 runs.append(cur_run)
                             cur_run = []
+                            continue
 
-                    e_val = elev if elev is not None else 2.0
-                    base_y = max(e_val + 0.28, 2.55) if (is_apron or on_shore) else max(e_val + 0.28, 2.0)
-                    cur_run.append((lon, lat, base_y))
+                        in_band, is_apron = grid_flags(bathy, lat, lon)
+                        if not in_band or is_excluded(lake, lat, lon):
+                            if len(cur_run) >= 2:
+                                runs.append(cur_run)
+                            cur_run = []
+                            continue
 
-                if len(cur_run) >= 2:
-                    runs.append(cur_run)
+                        elev = sample_elev(bathy, lat, lon)
+                        on_shore = point_in_shore_land(shore_tree, shore_polys, lon, lat)
+                        if not ((elev is not None and elev >= -0.15) or on_shore):
+                            if len(cur_run) >= 2:
+                                runs.append(cur_run)
+                            cur_run = []
+                            continue
+                        if not on_shore and point_in_water_mask(mask_tree, mask_polys, lon, lat):
+                            if len(cur_run) >= 2:
+                                runs.append(cur_run)
+                            cur_run = []
+                            continue
 
-                for run in runs:
-                    if len(run) <= MAX_VERTS_PER_RUN:
-                        emit_subrun(tier, run)
-                    else:
-                        step = MAX_VERTS_PER_RUN - 1
-                        for start in range(0, len(run) - 1, step):
-                            emit_subrun(tier, run[start : start + MAX_VERTS_PER_RUN])
+                        if cur_run:
+                            p_lon, p_lat, _ = cur_run[-1]
+                            mid_lon = 0.5 * (p_lon + lon)
+                            mid_lat = 0.5 * (p_lat + lat)
+                            mid_elev = sample_elev(bathy, mid_lat, mid_lon)
+                            mid_shore = point_in_shore_land(shore_tree, shore_polys, mid_lon, mid_lat)
+                            if not mid_shore and (
+                                (mid_elev is not None and mid_elev < -0.25)
+                                or point_in_water_mask(mask_tree, mask_polys, mid_lon, mid_lat)
+                            ):
+                                if len(cur_run) >= 2:
+                                    runs.append(cur_run)
+                                cur_run = []
 
-    con.close()
+                        e_val = elev if elev is not None else 2.0
+                        base_elev = max(e_val + 0.28, 2.55) if (is_apron or on_shore) else max(e_val + 0.28, 2.0)
+                        base_y = base_elev + soo_pool_lift(lake, lat, lon)
+                        cur_run.append((lon, lat, base_y))
+
+                    if len(cur_run) >= 2:
+                        runs.append(cur_run)
+
+                    for run in runs:
+                        if len(run) <= MAX_VERTS_PER_RUN:
+                            emit_subrun(tier, run)
+                        else:
+                            step = MAX_VERTS_PER_RUN - 1
+                            for start in range(0, len(run) - 1, step):
+                                emit_subrun(tier, run[start : start + MAX_VERTS_PER_RUN])
+
+        con.close()
 
     out_dir = OUT_ROOT / lake
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -316,8 +340,8 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
     chunk_metas: list[dict[str, object]] = []
     total_bytes = 0
     for (cr, cc), items in sorted(chunks.items()):
-        center_lat = min_lat + (cr + 0.5) * CHUNK_LAT_DEG
-        center_lon = min_lon + (cc + 0.5) * CHUNK_LON_DEG
+        center_lat = struct.unpack("<f", struct.pack("<f", min_lat + (cr + 0.5) * CHUNK_LAT_DEG))[0]
+        center_lon = struct.unpack("<f", struct.pack("<f", min_lon + (cc + 0.5) * CHUNK_LON_DEG))[0]
         buf = bytearray()
         buf.extend(struct.pack("<IIff", MAGIC, len(items), center_lat, center_lon))
         for tier, verts in items:
@@ -340,6 +364,7 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
             }
         )
 
+    release = ", ".join(sorted(releases)) or FALLBACK_RELEASE
     manifest = {
         "lake": lake,
         "version": 1,
@@ -361,10 +386,10 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build streamed Overture shoreline road chunks for ShipSim.")
-    parser.add_argument("--lake", default="all", choices=["all", *CORRIDOR_SPECS.keys()])
+    parser.add_argument("--lake", default="all", choices=["all", *LAKE_CORRIDORS.keys()])
     parser.add_argument("--refresh", action="store_true", help="Re-query remote Overture GeoParquet files.")
     args = parser.parse_args()
-    lakes = tuple(CORRIDOR_SPECS.keys()) if args.lake == "all" else (args.lake,)
+    lakes = tuple(LAKE_CORRIDORS.keys()) if args.lake == "all" else (args.lake,)
     for lake in lakes:
         build_lake_roads(lake, refresh=args.refresh)
 

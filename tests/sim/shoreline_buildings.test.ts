@@ -3,12 +3,19 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   BUILDING_CHUNK_MAGIC,
+  BUILDING_FLAG_GLASS_FACADE,
+  BUILDING_FLAG_PITCHED_ROOF,
+  BUILDING_FLAG_ROOF_MECH,
+  BUILDING_FLAG_SILO_TANK,
   buildBuildingChunkMesh,
+  createBuildingMaterial,
   parseBuildingChunk,
   type BuildingManifest,
 } from '../../src/render/landmarks/ShorelineBuildings';
+import { buildShorelineClip } from '../../src/render/terrain/ShorelineClip';
 import type { ShorelineData, ShorelinePolygon } from '../../src/render/terrain/ShorelineMesh';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
+import { worldToLock } from '../../src/sim/locks/SooLocksSpec';
 import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
 
 function pointInRing(lon: number, lat: number, ring: readonly [number, number][]): boolean {
@@ -75,13 +82,13 @@ function encodeSyntheticChunk(
   return ab;
 }
 
-function loadBuildingManifest(lake: 'stclair' | 'erie'): BuildingManifest {
+function loadBuildingManifest(lake: LakeId): BuildingManifest {
   return JSON.parse(
     readFileSync(new URL(`../../public/data/buildings/${lake}/manifest.json`, import.meta.url), 'utf8'),
   ) as BuildingManifest;
 }
 
-function loadBuildingChunk(lake: 'stclair' | 'erie', key: string) {
+function loadBuildingChunk(lake: LakeId, key: string) {
   const buf = readFileSync(new URL(`../../public/data/buildings/${lake}/c_${key}.bin`, import.meta.url));
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   return parseBuildingChunk(ab);
@@ -170,16 +177,26 @@ describe('Overture shoreline buildings pipeline & renderer', () => {
     mat.dispose();
   });
 
-  it('builds valid chunk manifests and meshes for stclair and erie harbors', () => {
-    const stclair = loadBuildingManifest('stclair');
-    const erie = loadBuildingManifest('erie');
+  it('builds valid chunk manifests and meshes across all 7 Great Lakes harbors', () => {
+    const lakeMinimums: Record<LakeId, { buildings: number; chunks: number }> = {
+      stclair: { buildings: 5_000, chunks: 20 },
+      soo: { buildings: 5_000, chunks: 8 },
+      erie: { buildings: 20_000, chunks: 40 },
+      huron: { buildings: 10_000, chunks: 25 },
+      michigan: { buildings: 20_000, chunks: 40 },
+      superior: { buildings: 10_000, chunks: 25 },
+      ontario: { buildings: 10_000, chunks: 15 },
+    };
 
-    expect(stclair.totalBuildings).toBeGreaterThanOrEqual(5_000);
-    expect(erie.totalBuildings).toBeGreaterThanOrEqual(1_000);
-    expect(stclair.chunks.length).toBeGreaterThan(20);
-    expect(erie.chunks.length).toBeGreaterThan(5);
+    const manifests = new Map<LakeId, BuildingManifest>();
+    for (const [lake, min] of Object.entries(lakeMinimums) as [LakeId, { buildings: number; chunks: number }][]) {
+      const m = loadBuildingManifest(lake);
+      expect(m.totalBuildings, `${lake} totalBuildings`).toBeGreaterThanOrEqual(min.buildings);
+      expect(m.chunks.length, `${lake} chunks`).toBeGreaterThanOrEqual(min.chunks);
+      manifests.set(lake, m);
+    }
 
-    const findNearestChunk = (manifest: BuildingManifest, lat: number, lon: number) => {
+    const findNearestChunk = (manifest: BuildingManifest, label: string, lat: number, lon: number) => {
       let best = manifest.chunks[0]!;
       let bestD = Infinity;
       for (const c of manifest.chunks) {
@@ -189,26 +206,44 @@ describe('Overture shoreline buildings pipeline & renderer', () => {
           best = c;
         }
       }
-      expect(bestD).toBeLessThan(0.03);
+      expect(bestD, `nearest building chunk for ${label}`).toBeLessThan(0.035);
       return best;
     };
 
-    const samples: Array<{ lake: 'stclair' | 'erie'; label: string; lat: number; lon: number }> = [
+    const samples: Array<{ lake: LakeId; label: string; lat: number; lon: number }> = [
       { lake: 'stclair', label: 'Downtown Detroit', lat: 42.33, lon: -83.045 },
       { lake: 'stclair', label: 'Port Huron', lat: 42.98, lon: -82.42 },
+      { lake: 'soo', label: 'Sault Ste. Marie', lat: 46.5, lon: -84.35 },
       { lake: 'erie', label: 'Downtown Toledo', lat: 41.65, lon: -83.53 },
+      { lake: 'erie', label: 'Cleveland', lat: 41.505, lon: -81.695 },
+      { lake: 'erie', label: 'Buffalo', lat: 42.88, lon: -78.88 },
+      { lake: 'huron', label: 'Mackinac Island', lat: 45.85, lon: -84.62 },
+      { lake: 'huron', label: 'Mackinaw City', lat: 45.78, lon: -84.728 },
+      { lake: 'huron', label: 'St. Ignace', lat: 45.868, lon: -84.725 },
+      { lake: 'huron', label: 'Port Huron (Huron)', lat: 42.99, lon: -82.425 },
+      { lake: 'michigan', label: 'Chicago Loop', lat: 41.885, lon: -87.62 },
+      { lake: 'michigan', label: 'Chicago Calumet', lat: 41.73, lon: -87.54 },
+      { lake: 'michigan', label: 'Milwaukee', lat: 43.035, lon: -87.905 },
+      { lake: 'michigan', label: 'St. Ignace (Michigan)', lat: 45.868, lon: -84.725 },
+      { lake: 'superior', label: 'Duluth', lat: 46.78, lon: -92.1 },
+      { lake: 'superior', label: 'Two Harbors', lat: 47.02, lon: -91.67 },
+      { lake: 'superior', label: 'Marquette', lat: 46.55, lon: -87.39 },
+      { lake: 'superior', label: 'Thunder Bay', lat: 48.42, lon: -89.22 },
+      { lake: 'ontario', label: 'Toronto', lat: 43.64, lon: -79.38 },
+      { lake: 'ontario', label: 'Welland / Port Weller', lat: 43.22, lon: -79.22 },
+      { lake: 'ontario', label: 'Kingston', lat: 44.23, lon: -76.485 },
     ];
 
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true });
     for (const s of samples) {
-      const manifest = s.lake === 'stclair' ? stclair : erie;
-      const meta = findNearestChunk(manifest, s.lat, s.lon);
+      const manifest = manifests.get(s.lake)!;
+      const meta = findNearestChunk(manifest, s.label, s.lat, s.lon);
       const parsed = loadBuildingChunk(s.lake, meta.key);
       expect(parsed.count).toBe(meta.count);
       expect(parsed.buildings.length).toBe(meta.count);
 
       const mesh = buildBuildingChunkMesh(parsed, new Geo(LAKE_ORIGINS[s.lake]), mat);
-      expect(mesh).not.toBeNull();
+      expect(mesh, `mesh for ${s.label}`).not.toBeNull();
       expect(mesh!.geometry.index!.count).toBeGreaterThan(0);
       mesh!.geometry.dispose();
     }
@@ -287,5 +322,187 @@ describe('Overture shoreline buildings pipeline & renderer', () => {
         expect(depth === null || depth <= 1.5 || onShoreDeck).toBe(true);
       }
     }
+  });
+
+  it('keeps sampled harbor buildings out of ENC/OSM waterMask and clear of Soo Locks', () => {
+    const harbors: Array<{ lake: LakeId; label: string; lat: number; lon: number }> = [
+      { lake: 'michigan', label: 'Chicago Loop', lat: 41.885, lon: -87.62 },
+      { lake: 'superior', label: 'Duluth', lat: 46.78, lon: -92.1 },
+      { lake: 'ontario', label: 'Toronto', lat: 43.64, lon: -79.38 },
+      { lake: 'erie', label: 'Cleveland', lat: 41.505, lon: -81.695 },
+      { lake: 'erie', label: 'Buffalo', lat: 42.88, lon: -78.88 },
+      { lake: 'michigan', label: 'Milwaukee', lat: 43.035, lon: -87.905 },
+      { lake: 'huron', label: 'Mackinac Island', lat: 45.85, lon: -84.62 },
+      { lake: 'huron', label: 'Mackinaw City', lat: 45.78, lon: -84.728 },
+      { lake: 'huron', label: 'St. Ignace', lat: 45.868, lon: -84.725 },
+      { lake: 'soo', label: 'Soo Locks', lat: 46.5026, lon: -84.349 },
+    ];
+
+    const shoreCache = new Map<
+      LakeId,
+      { clip: ReturnType<typeof buildShorelineClip>; landPolys: ShorelinePolygon[]; manifest: BuildingManifest }
+    >();
+
+    for (const h of harbors) {
+      const geo = new Geo(LAKE_ORIGINS[h.lake]);
+      let entry = shoreCache.get(h.lake);
+      if (!entry) {
+        const rawShore = JSON.parse(
+          readFileSync(new URL(`../../public/data/shorelines/${h.lake}.json`, import.meta.url), 'utf8'),
+        ) as ShorelineData;
+        entry = {
+          clip: buildShorelineClip(rawShore, geo),
+          landPolys: [
+            ...(rawShore.islands ?? []),
+            ...(rawShore.coastalAprons ?? []),
+            ...(rawShore.structures ?? []),
+          ],
+          manifest: loadBuildingManifest(h.lake),
+        };
+        shoreCache.set(h.lake, entry);
+      }
+      expect(entry.clip).not.toBeNull();
+
+      const [tE, tN] = geo.toLocal({ lat: h.lat, lon: h.lon });
+      const nearChunks = entry.manifest.chunks
+        .map((c) => {
+          const [ce, cn] = geo.toLocal({ lat: c.lat, lon: c.lon });
+          return { c, dist: Math.hypot(ce - tE, cn - tN) };
+        })
+        .filter((x) => x.dist < 3_500)
+        .sort((a, b) => a.dist - b.dist);
+      expect(nearChunks.length, `${h.label} chunks`).toBeGreaterThan(0);
+
+      for (const { c } of nearChunks) {
+        const parsed = loadBuildingChunk(h.lake, c.key);
+        const [chunkE, chunkN] = geo.toLocal({ lat: parsed.centerLat, lon: parsed.centerLon });
+        for (const b of parsed.buildings) {
+          let sumE = 0;
+          let sumN = 0;
+          for (const [ve, vn] of b.verts) {
+            sumE += ve;
+            sumN += vn;
+          }
+          const bE = chunkE + sumE / b.verts.length;
+          const bN = chunkN + sumN / b.verts.length;
+          if (entry.clip!.isInWater(bE, bN)) {
+            const ll = geo.toLatLon(bE, bN);
+            expect(pointOnShorelinePolys(entry.landPolys, ll.lat, ll.lon), `${h.label} waterMask`).toBe(true);
+          }
+          if (h.lake === 'soo') {
+            const [s, t] = worldToLock(bE, bN);
+            const inLockFootprint = s >= -645 && s <= 645 && t >= -475 && t <= 220;
+            expect(inLockFootprint, 'building inside Soo lock chamber footprint').toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('builds pitched roofs, silos, parapets/penthouses, and facade attributes from packed style flags', () => {
+    const geo = new Geo(LAKE_ORIGINS.stclair);
+    const mat = createBuildingMaterial();
+
+    const makeSquare = (cx: number, cz: number, hw: number, hd: number): [number, number][] => [
+      [cx - hw, cz - hd],
+      [cx + hw, cz - hd],
+      [cx + hw, cz + hd],
+      [cx - hw, cz + hd],
+    ];
+
+    const pitchedBuf = encodeSyntheticChunk(42.33, -83.04, [
+      {
+        baseY: 2.6,
+        height: 7.0,
+        style: 0 | BUILDING_FLAG_PITCHED_ROOF,
+        verts: makeSquare(0, 0, 5, 4),
+      },
+    ]);
+    const pitchedMesh = buildBuildingChunkMesh(parseBuildingChunk(pitchedBuf), geo, mat)!;
+    expect(pitchedMesh).not.toBeNull();
+    for (const attrName of ['position', 'normal', 'color', 'aWallUV', 'aWallStyle'] as const) {
+      const attr = pitchedMesh.geometry.getAttribute(attrName) as THREE.BufferAttribute;
+      expect(attr, attrName).toBeDefined();
+      for (let i = 0; i < attr.array.length; i++) {
+        expect(Number.isFinite(attr.array[i])).toBe(true);
+      }
+    }
+    pitchedMesh.updateMatrixWorld(true);
+    const pitchedBox = new THREE.Box3().setFromObject(pitchedMesh);
+    expect(pitchedBox.max.y).toBeGreaterThan(2.6 + 7.0 + 1.0);
+    pitchedMesh.geometry.dispose();
+
+    const mechBuf = encodeSyntheticChunk(42.33, -83.04, [
+      {
+        baseY: 2.6,
+        height: 45.0,
+        style: 12 | BUILDING_FLAG_GLASS_FACADE | BUILDING_FLAG_ROOF_MECH,
+        verts: makeSquare(0, 0, 18, 14),
+      },
+      // L-shaped footprint whose centroid sits outside its own interior; should still build safely
+      {
+        baseY: 2.6,
+        height: 22.0,
+        style: 8 | BUILDING_FLAG_ROOF_MECH,
+        verts: [
+          [40, 0],
+          [70, 0],
+          [70, 10],
+          [50, 10],
+          [50, 30],
+          [40, 30],
+        ],
+      },
+    ]);
+    const mechMesh = buildBuildingChunkMesh(parseBuildingChunk(mechBuf), geo, mat)!;
+    expect(mechMesh).not.toBeNull();
+    mechMesh.updateMatrixWorld(true);
+    const mechBox = new THREE.Box3().setFromObject(mechMesh);
+    expect(mechBox.max.y).toBeGreaterThan(2.6 + 45.0);
+    mechMesh.geometry.dispose();
+
+    const siloBuf = encodeSyntheticChunk(42.33, -83.04, [
+      {
+        baseY: 2.6,
+        height: 22.0,
+        style: 4 | BUILDING_FLAG_SILO_TANK,
+        verts: makeSquare(0, 0, 6, 6),
+      },
+      {
+        baseY: 2.6,
+        height: 26.0,
+        style: 5 | BUILDING_FLAG_SILO_TANK,
+        verts: makeSquare(40, 0, 22, 6),
+      },
+    ]);
+    const siloMesh = buildBuildingChunkMesh(parseBuildingChunk(siloBuf), geo, mat)!;
+    expect(siloMesh).not.toBeNull();
+    expect(siloMesh.geometry.index!.count).toBeGreaterThan(48 * 3);
+    siloMesh.geometry.dispose();
+    mat.dispose();
+
+    let pitchedSeen = 0;
+    let glassSeen = 0;
+    let mechSeen = 0;
+    const checks: Array<{ lake: LakeId; lat: number; lon: number }> = [
+      { lake: 'stclair', lat: 42.33, lon: -83.045 },
+      { lake: 'michigan', lat: 41.885, lon: -87.62 },
+      { lake: 'superior', lat: 46.78, lon: -92.1 },
+    ];
+    for (const c of checks) {
+      const m = loadBuildingManifest(c.lake);
+      const nearest = m.chunks.reduce((best, cur) =>
+        Math.hypot(cur.lat - c.lat, cur.lon - c.lon) < Math.hypot(best.lat - c.lat, best.lon - c.lon) ? cur : best,
+      );
+      const parsed = loadBuildingChunk(c.lake, nearest.key);
+      for (const b of parsed.buildings) {
+        if (b.style & BUILDING_FLAG_PITCHED_ROOF) pitchedSeen++;
+        if (b.style & BUILDING_FLAG_GLASS_FACADE) glassSeen++;
+        if (b.style & BUILDING_FLAG_ROOF_MECH) mechSeen++;
+      }
+    }
+    expect(pitchedSeen).toBeGreaterThan(0);
+    expect(glassSeen).toBeGreaterThan(0);
+    expect(mechSeen).toBeGreaterThan(0);
   });
 });

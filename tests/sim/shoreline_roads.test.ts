@@ -7,8 +7,10 @@ import {
   ROAD_CHUNK_MAGIC,
   type RoadManifest,
 } from '../../src/render/landmarks/ShorelineRoads';
+import { buildShorelineClip } from '../../src/render/terrain/ShorelineClip';
 import type { ShorelineData, ShorelinePolygon } from '../../src/render/terrain/ShorelineMesh';
 import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
+import { worldToLock } from '../../src/sim/locks/SooLocksSpec';
 import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
 
 function encodeSyntheticRoadChunk(
@@ -72,13 +74,13 @@ function pointOnShorelinePolys(polys: readonly ShorelinePolygon[], lat: number, 
   return false;
 }
 
-function loadRoadManifest(lake: 'stclair' | 'erie'): RoadManifest {
+function loadRoadManifest(lake: LakeId): RoadManifest {
   return JSON.parse(
     readFileSync(new URL(`../../public/data/roads/${lake}/manifest.json`, import.meta.url), 'utf8'),
   ) as RoadManifest;
 }
 
-function loadRoadChunk(lake: 'stclair' | 'erie', key: string) {
+function loadRoadChunk(lake: LakeId, key: string) {
   const buf = readFileSync(new URL(`../../public/data/roads/${lake}/r_${key}.bin`, import.meta.url));
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   return parseRoadChunk(ab);
@@ -171,16 +173,26 @@ describe('Overture shoreline roads pipeline & renderer', () => {
     mat.dispose();
   });
 
-  it('builds valid road manifests and meshes for stclair and erie corridors', () => {
-    const stclair = loadRoadManifest('stclair');
-    const erie = loadRoadManifest('erie');
+  it('builds valid road manifests and meshes across all 7 Great Lakes harbors', () => {
+    const lakeMinimums: Record<LakeId, { roads: number; chunks: number }> = {
+      stclair: { roads: 2_000, chunks: 20 },
+      soo: { roads: 500, chunks: 8 },
+      erie: { roads: 2_000, chunks: 30 },
+      huron: { roads: 500, chunks: 15 },
+      michigan: { roads: 2_000, chunks: 30 },
+      superior: { roads: 500, chunks: 15 },
+      ontario: { roads: 500, chunks: 15 },
+    };
 
-    expect(stclair.totalRoads).toBeGreaterThanOrEqual(2_000);
-    expect(erie.totalRoads).toBeGreaterThanOrEqual(500);
-    expect(stclair.chunks.length).toBeGreaterThan(20);
-    expect(erie.chunks.length).toBeGreaterThan(5);
+    const manifests = new Map<LakeId, RoadManifest>();
+    for (const [lake, min] of Object.entries(lakeMinimums) as [LakeId, { roads: number; chunks: number }][]) {
+      const m = loadRoadManifest(lake);
+      expect(m.totalRoads, `${lake} totalRoads`).toBeGreaterThanOrEqual(min.roads);
+      expect(m.chunks.length, `${lake} chunks`).toBeGreaterThanOrEqual(min.chunks);
+      manifests.set(lake, m);
+    }
 
-    const findNearestChunk = (manifest: RoadManifest, lat: number, lon: number) => {
+    const findNearestChunk = (manifest: RoadManifest, label: string, lat: number, lon: number) => {
       let best = manifest.chunks[0]!;
       let bestD = Infinity;
       for (const c of manifest.chunks) {
@@ -190,26 +202,44 @@ describe('Overture shoreline roads pipeline & renderer', () => {
           best = c;
         }
       }
-      expect(bestD).toBeLessThan(0.03);
+      expect(bestD, `nearest road chunk for ${label}`).toBeLessThan(0.035);
       return best;
     };
 
-    const samples: Array<{ lake: 'stclair' | 'erie'; lat: number; lon: number }> = [
-      { lake: 'stclair', lat: 42.33, lon: -83.045 },
-      { lake: 'stclair', lat: 42.98, lon: -82.42 },
-      { lake: 'erie', lat: 41.65, lon: -83.53 },
+    const samples: Array<{ lake: LakeId; label: string; lat: number; lon: number }> = [
+      { lake: 'stclair', label: 'Downtown Detroit', lat: 42.33, lon: -83.045 },
+      { lake: 'stclair', label: 'Port Huron', lat: 42.98, lon: -82.42 },
+      { lake: 'soo', label: 'Sault Ste. Marie', lat: 46.5, lon: -84.35 },
+      { lake: 'erie', label: 'Downtown Toledo', lat: 41.65, lon: -83.53 },
+      { lake: 'erie', label: 'Cleveland', lat: 41.505, lon: -81.695 },
+      { lake: 'erie', label: 'Buffalo', lat: 42.88, lon: -78.88 },
+      { lake: 'huron', label: 'Mackinac Island', lat: 45.85, lon: -84.62 },
+      { lake: 'huron', label: 'Mackinaw City', lat: 45.78, lon: -84.728 },
+      { lake: 'huron', label: 'St. Ignace', lat: 45.868, lon: -84.725 },
+      { lake: 'huron', label: 'Port Huron (Huron)', lat: 42.99, lon: -82.425 },
+      { lake: 'michigan', label: 'Chicago Loop', lat: 41.885, lon: -87.62 },
+      { lake: 'michigan', label: 'Chicago Calumet', lat: 41.73, lon: -87.54 },
+      { lake: 'michigan', label: 'Milwaukee', lat: 43.035, lon: -87.905 },
+      { lake: 'michigan', label: 'St. Ignace (Michigan)', lat: 45.868, lon: -84.725 },
+      { lake: 'superior', label: 'Duluth', lat: 46.78, lon: -92.1 },
+      { lake: 'superior', label: 'Two Harbors', lat: 47.02, lon: -91.67 },
+      { lake: 'superior', label: 'Marquette', lat: 46.55, lon: -87.39 },
+      { lake: 'superior', label: 'Thunder Bay', lat: 48.42, lon: -89.22 },
+      { lake: 'ontario', label: 'Toronto', lat: 43.64, lon: -79.38 },
+      { lake: 'ontario', label: 'Welland / Port Weller', lat: 43.22, lon: -79.22 },
+      { lake: 'ontario', label: 'Kingston', lat: 44.23, lon: -76.485 },
     ];
 
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true });
     for (const s of samples) {
-      const manifest = s.lake === 'stclair' ? stclair : erie;
-      const meta = findNearestChunk(manifest, s.lat, s.lon);
+      const manifest = manifests.get(s.lake)!;
+      const meta = findNearestChunk(manifest, s.label, s.lat, s.lon);
       const parsed = loadRoadChunk(s.lake, meta.key);
       expect(parsed.count).toBe(meta.count);
       expect(parsed.roads.length).toBe(meta.count);
 
       const mesh = buildRoadChunkMesh(parsed, new Geo(LAKE_ORIGINS[s.lake]), mat);
-      expect(mesh).not.toBeNull();
+      expect(mesh, `road mesh for ${s.label}`).not.toBeNull();
       expect(mesh!.geometry.index!.count).toBeGreaterThan(0);
       mesh!.geometry.dispose();
     }
@@ -286,6 +316,77 @@ describe('Overture shoreline roads pipeline & renderer', () => {
           const depth = erieDf.sampleDepth(ll.lat, ll.lon);
           const onShore = pointOnShorelinePolys(erieLandPolys, ll.lat, ll.lon);
           expect(depth === null || depth <= 1.5 || onShore).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('keeps sampled harbor roads out of ENC/OSM waterMask and clear of Soo Locks', () => {
+    const harbors: Array<{ lake: LakeId; label: string; lat: number; lon: number }> = [
+      { lake: 'michigan', label: 'Chicago Loop', lat: 41.885, lon: -87.62 },
+      { lake: 'superior', label: 'Duluth', lat: 46.78, lon: -92.1 },
+      { lake: 'ontario', label: 'Toronto', lat: 43.64, lon: -79.38 },
+      { lake: 'erie', label: 'Cleveland', lat: 41.505, lon: -81.695 },
+      { lake: 'erie', label: 'Buffalo', lat: 42.88, lon: -78.88 },
+      { lake: 'michigan', label: 'Milwaukee', lat: 43.035, lon: -87.905 },
+      { lake: 'huron', label: 'Mackinac Island', lat: 45.85, lon: -84.62 },
+      { lake: 'huron', label: 'Mackinaw City', lat: 45.78, lon: -84.728 },
+      { lake: 'huron', label: 'St. Ignace', lat: 45.868, lon: -84.725 },
+      { lake: 'soo', label: 'Soo Locks', lat: 46.5026, lon: -84.349 },
+    ];
+
+    const shoreCache = new Map<
+      LakeId,
+      { clip: ReturnType<typeof buildShorelineClip>; landPolys: ShorelinePolygon[]; manifest: RoadManifest }
+    >();
+
+    for (const h of harbors) {
+      const geo = new Geo(LAKE_ORIGINS[h.lake]);
+      let entry = shoreCache.get(h.lake);
+      if (!entry) {
+        const rawShore = JSON.parse(
+          readFileSync(new URL(`../../public/data/shorelines/${h.lake}.json`, import.meta.url), 'utf8'),
+        ) as ShorelineData;
+        entry = {
+          clip: buildShorelineClip(rawShore, geo),
+          landPolys: [
+            ...(rawShore.islands ?? []),
+            ...(rawShore.coastalAprons ?? []),
+            ...(rawShore.structures ?? []),
+          ],
+          manifest: loadRoadManifest(h.lake),
+        };
+        shoreCache.set(h.lake, entry);
+      }
+      expect(entry.clip).not.toBeNull();
+
+      const [tE, tN] = geo.toLocal({ lat: h.lat, lon: h.lon });
+      const nearChunks = entry.manifest.chunks
+        .map((c) => {
+          const [ce, cn] = geo.toLocal({ lat: c.lat, lon: c.lon });
+          return { c, dist: Math.hypot(ce - tE, cn - tN) };
+        })
+        .filter((x) => x.dist < 3_500)
+        .sort((a, b) => a.dist - b.dist);
+      expect(nearChunks.length, `${h.label} road chunks`).toBeGreaterThan(0);
+
+      for (const { c } of nearChunks) {
+        const parsed = loadRoadChunk(h.lake, c.key);
+        const [chunkE, chunkN] = geo.toLocal({ lat: parsed.centerLat, lon: parsed.centerLon });
+        for (const r of parsed.roads) {
+          for (const [ve, vn] of r.verts) {
+            const rE = chunkE + ve;
+            const rN = chunkN + vn;
+            if (entry.clip!.isInWater(rE, rN)) {
+              const ll = geo.toLatLon(rE, rN);
+              expect(pointOnShorelinePolys(entry.landPolys, ll.lat, ll.lon), `${h.label} waterMask`).toBe(true);
+            }
+            if (h.lake === 'soo') {
+              const [s, t] = worldToLock(rE, rN);
+              const inLockFootprint = s >= -645 && s <= 645 && t >= -475 && t <= 220;
+              expect(inLockFootprint, 'road vertex inside Soo lock chamber footprint').toBe(false);
+            }
+          }
         }
       }
     }

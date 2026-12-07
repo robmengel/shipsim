@@ -151,4 +151,8 @@ export class Menu {
     });
     slot.appendChild(resetBtn);
   }
+
+  setSelectedSpawn(spawnId: string): void {
+    this.spawnSelect.value = spawnId;
+  }
 }
