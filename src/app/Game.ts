@@ -265,6 +265,10 @@ export class Game {
     if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
     this.scene.setShoreline(null, this.currentGeo);
+    this.scene.setShorelineBuildingsUrl(
+      spawn.lake,
+      spawn.lake === 'stclair' || spawn.lake === 'erie' ? assetUrl(`data/buildings/${spawn.lake}`) : null,
+    );
     if (spawn.lake !== 'soo') {
       void loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`))
         .then((data) => {

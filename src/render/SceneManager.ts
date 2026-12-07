@@ -10,6 +10,8 @@ import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser'
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from '../sim/world/Geo';
 import { buildLakeBridges } from './landmarks/Bridges';
+import { buildLakeBuildings } from './landmarks/Buildings';
+import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildShorelineGroup, type ShorelineData } from './terrain/ShorelineMesh';
@@ -26,9 +28,11 @@ export class SceneManager {
   private readonly vessels = new Map<string, VesselMeshInfo>();
   private readonly defs = new Map<string, VesselDefinition>();
   private readonly buoyGroup = new THREE.Group();
+  private readonly shorelineBuildings = new ShorelineBuildingStreamer();
   private terrainMesh: THREE.Mesh | null = null;
   private shorelineGroup: THREE.Group | null = null;
   private bridgeGroup: THREE.Group | null = null;
+  private buildingGroup: THREE.Group | null = null;
   private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
@@ -48,6 +52,7 @@ export class SceneManager {
     const fog = this.scene.fog as THREE.FogExp2;
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
     this.scene.add(this.buoyGroup);
+    this.scene.add(this.shorelineBuildings.group);
   }
 
   registerDefinition(def: VesselDefinition): void {
@@ -59,6 +64,7 @@ export class SceneManager {
     this.geo = geo;
     this.waterLevelM = waterLevelM;
     this.bathyBounds = bounds;
+    this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.rebuildBathymetryVisuals();
   }
 
@@ -89,8 +95,13 @@ export class SceneManager {
     }
   }
 
+  setShorelineBuildingsUrl(lake: LakeId, baseUrl: string | null): void {
+    this.shorelineBuildings.setLake(lake, new Geo(LAKE_ORIGINS[lake]), baseUrl);
+  }
+
   setWaterLevel(waterLevelM: number): void {
     this.waterLevelM = waterLevelM;
+    this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.rebuildBathymetryVisuals();
   }
 
@@ -119,14 +130,24 @@ export class SceneManager {
       this.ocean.setPoolSplit(null);
     }
     if (this.bridgesBuiltForLake !== lake) {
+      const lakeGeo = new Geo(LAKE_ORIGINS[lake]);
       if (this.bridgeGroup) {
         this.scene.remove(this.bridgeGroup);
         this.disposeGroupResources(this.bridgeGroup);
         this.bridgeGroup = null;
       }
-      this.bridgeGroup = buildLakeBridges(lake, new Geo(LAKE_ORIGINS[lake]));
+      this.bridgeGroup = buildLakeBridges(lake, lakeGeo);
       if (this.bridgeGroup) {
         this.scene.add(this.bridgeGroup);
+      }
+      if (this.buildingGroup) {
+        this.scene.remove(this.buildingGroup);
+        this.disposeGroupResources(this.buildingGroup);
+        this.buildingGroup = null;
+      }
+      this.buildingGroup = buildLakeBuildings(lake, lakeGeo);
+      if (this.buildingGroup) {
+        this.scene.add(this.buildingGroup);
       }
       this.bridgesBuiltForLake = lake;
     }
@@ -325,6 +346,7 @@ export class SceneManager {
     }
 
     this.sooLocks?.update(locks, simTime);
+    this.shorelineBuildings.updateCamera(camera);
     this.updateHawserVisual(couplings);
     this.sky.follow(camera);
     this.ocean.update(simTime, camera);

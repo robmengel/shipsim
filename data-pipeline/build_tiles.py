@@ -87,6 +87,31 @@ SOO_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
     *SOO_WEST_CHANNEL_WAYPOINTS,
 ]
 
+# Port of Toledo Federal Navigation Channel (27-28 ft USACE project depth, traced from US5TOL* DRGARE MH polygons)
+MAUMEE_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
+    (41.76250, -83.32500),
+    (41.75090, -83.34951),
+    (41.73000, -83.39375),
+    (41.71500, -83.42550),
+    (41.70500, -83.44679),
+    (41.70000, -83.45832),
+    (41.69500, -83.46657),
+    (41.69000, -83.47272),
+    (41.68500, -83.47907),
+    (41.68000, -83.48502),
+    (41.67500, -83.48993),
+    (41.67000, -83.49635),
+    (41.66500, -83.50474),
+    (41.66136, -83.51198),  # Veterans' Glass City Skyway NW main channel opening
+    (41.66116, -83.51237),  # Craig Memorial Bridge bascule opening
+    (41.65500, -83.52436),
+    (41.65258, -83.52793),  # MLK Jr. Memorial / Cherry St bascule opening
+    (41.65000, -83.53020),
+    (41.64500, -83.53274),
+    (41.64106, -83.53348),  # Anthony Wayne Bridge main suspension span
+    (41.63500, -83.53177),
+]
+
 def carve_channel_polyline(
     out: np.ndarray,
     valid: np.ndarray,
@@ -313,6 +338,56 @@ def postprocess_soo_grid(
 
     # Re-stamp lock slot cleanly so no adjacent bank reinforcement leaks into chambers
     out[lock_slot] = -9.75
+    return out
+
+
+def postprocess_erie_maumee_channel(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+) -> np.ndarray:
+    """Restore Port of Toledo 27-28 ft dredged Maumee River channel depth through US5TOL* DRGARE shoal edges."""
+    rows, cols = sub.shape
+    r0 = max(0, int(math.floor((ul_lat - 41.78) / ydim)))
+    r1 = min(rows - 1, int(math.ceil((ul_lat - 41.62) / ydim)))
+    c0 = max(0, int(math.floor((-83.56 - ul_lon) / xdim)))
+    c1 = min(cols - 1, int(math.ceil((-83.30 - ul_lon) / xdim)))
+    if r1 < r0 or c1 < c0:
+        return sub
+
+    out = sub.copy()
+    patch = out[r0 : r1 + 1, c0 : c1 + 1]
+    lat0, lon0 = 41.68, -83.47
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    cos_lat0 = math.cos(lat0 * d2r)
+
+    p_rows, p_cols = patch.shape
+    lats = (ul_lat - r0 * ydim) - np.arange(p_rows, dtype=np.float64)[:, None] * ydim
+    lons = (ul_lon + c0 * xdim) + np.arange(p_cols, dtype=np.float64)[None, :] * xdim
+    east = (lons - lon0) * d2r * r_earth * cos_lat0
+    north = (lats - lat0) * d2r * r_earth
+
+    # Keep dry land / LNDARE riverbanks (>= 0.0) untouched; carve only within water cells.
+    water_valid = (patch != nodata) & (patch < 0.0)
+    carve_channel_polyline(
+        patch,
+        water_valid,
+        east,
+        north,
+        MAUMEE_CHANNEL_WAYPOINTS,
+        half_width_m=105.0,
+        shoulder_m=70.0,
+        target_depth_m=8.4,
+        lat0=lat0,
+        lon0=lon0,
+        cos_lat0=cos_lat0,
+        fill_nodata_core=False,
+    )
+    out[r0 : r1 + 1, c0 : c1 + 1] = patch
     return out
 
 
@@ -655,6 +730,8 @@ def build_lake(lake: str) -> None:
         sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
     if lake in LAKE_ENC_CELLS:
         sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata, cells=LAKE_ENC_CELLS[lake])
+    if lake == "erie":
+        sub = postprocess_erie_maumee_channel(sub, ul_lat, ul_lon, ydim, xdim, nodata)
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]

@@ -109,6 +109,15 @@
       "notes": "Approach depth ~8.5 m (28 ft)."
     },
     {
+      "id": "erie-maumee-river",
+      "name": "Toledo / Maumee River Entrance (28 ft)",
+      "lake": "erie",
+      "lat": 41.695,
+      "lon": -83.46583,
+      "headingDeg": 223,
+      "notes": "Approach depth ~8.4 m (28 ft)."
+    },
+    {
       "id": "erie-cleveland",
       "name": "Cleveland Harbor Approach (40 ft)",
       "lake": "erie",

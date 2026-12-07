@@ -3,7 +3,15 @@
 import * as THREE from 'three';
 import type { Geo, LakeId } from '../../sim/world/Geo';
 
-export type BridgeKind = 'vertical-lift' | 'suspension' | 'cable-stayed' | 'concrete-arch';
+export type BridgeKind =
+  | 'vertical-lift'
+  | 'suspension'
+  | 'cable-stayed'
+  | 'concrete-arch'
+  | 'cantilever-truss'
+  | 'tied-arch'
+  | 'single-pylon-stayed'
+  | 'bascule-open';
 
 export interface LatLon {
   lat: number;
@@ -53,11 +61,57 @@ export interface ConcreteArchBridgeSpec extends BridgeBaseSpec {
   archCount: number;
 }
 
+export interface CantileverTrussBridgeSpec extends BridgeBaseSpec {
+  kind: 'cantilever-truss';
+  mainSpanM: number;
+  anchorSpanM: number;
+  approachM: number;
+  steelColor: string;
+  concreteColor: string;
+  roadColor: string;
+}
+
+export interface TiedArchBridgeSpec extends BridgeBaseSpec {
+  kind: 'tied-arch';
+  mainSpanM: number;
+  approachM: number;
+  archColor: string;
+  concreteColor: string;
+  roadColor: string;
+}
+
+export interface SinglePylonStayedBridgeSpec extends BridgeBaseSpec {
+  kind: 'single-pylon-stayed';
+  mainSpanM: number;
+  approachM: number;
+  concreteColor: string;
+  cableColor: string;
+  roadColor: string;
+  spireGlassColor: string;
+}
+
+export interface BasculeOpenBridgeSpec extends BridgeBaseSpec {
+  kind: 'bascule-open';
+  totalLengthM: number;
+  openSpanM: number;
+  openCenterOffsetM: number;
+  leafLengthM: number;
+  openAngleDeg: number;
+  style: 'steel-girder' | 'concrete-arch';
+  steelColor: string;
+  concreteColor: string;
+  roadColor: string;
+}
+
 export type BridgeSpec =
   | VerticalLiftBridgeSpec
   | SuspensionBridgeSpec
   | CableStayedBridgeSpec
-  | ConcreteArchBridgeSpec;
+  | ConcreteArchBridgeSpec
+  | CantileverTrussBridgeSpec
+  | TiedArchBridgeSpec
+  | SinglePylonStayedBridgeSpec
+  | BasculeOpenBridgeSpec;
 
 export const GREAT_LAKES_BRIDGES: readonly BridgeSpec[] = [
   {
@@ -143,6 +197,116 @@ export const GREAT_LAKES_BRIDGES: readonly BridgeSpec[] = [
     trussColor: '#2f5f47',
     cableColor: '#d8d5cc',
     concreteColor: '#c2c0b8',
+    roadColor: '#3a3e42',
+  },
+  {
+    id: 'blue-water-north',
+    name: 'Blue Water Bridge (North Span, 1938)',
+    lakes: ['stclair', 'huron'],
+    kind: 'cantilever-truss',
+    endA: { lat: 42.999133, lon: -82.424993 },
+    endB: { lat: 42.998546, lon: -82.422029 },
+    deckWidthM: 14,
+    clearanceM: 41.1,
+    towerHeightM: 68,
+    mainSpanM: 265,
+    anchorSpanM: 100,
+    approachM: 420,
+    steelColor: '#7a8a98',
+    concreteColor: '#bebbb2',
+    roadColor: '#3a3e42',
+  },
+  {
+    id: 'blue-water-south',
+    name: 'Blue Water Bridge (South Span, 1997)',
+    lakes: ['stclair', 'huron'],
+    kind: 'tied-arch',
+    endA: { lat: 42.998745, lon: -82.425017 },
+    endB: { lat: 42.998178, lon: -82.422117 },
+    deckWidthM: 18,
+    clearanceM: 45.7,
+    towerHeightM: 86,
+    mainSpanM: 281,
+    approachM: 490,
+    archColor: '#8d9ca8',
+    concreteColor: '#c4c1b8',
+    roadColor: '#3a3e42',
+  },
+  {
+    id: 'toledo-veterans-skyway',
+    name: "Veterans' Glass City Skyway (I-280)",
+    lakes: ['erie'],
+    kind: 'single-pylon-stayed',
+    endA: { lat: 41.659345, lon: -83.510523 },
+    endB: { lat: 41.662116, lon: -83.512527 },
+    deckWidthM: 32,
+    clearanceM: 37.7,
+    towerHeightM: 122,
+    mainSpanM: 374,
+    approachM: 340,
+    concreteColor: '#ccc9bf',
+    cableColor: '#c8ccd0',
+    roadColor: '#3a3e42',
+    spireGlassColor: '#6ccae0',
+  },
+  {
+    id: 'toledo-craig-memorial',
+    name: 'Craig Memorial Bridge (Open)',
+    lakes: ['erie'],
+    kind: 'bascule-open',
+    endA: { lat: 41.659173, lon: -83.511017 },
+    endB: { lat: 41.661895, lon: -83.512878 },
+    deckWidthM: 18,
+    clearanceM: 11.5,
+    towerHeightM: 42,
+    totalLengthM: 380,
+    openSpanM: 62,
+    openCenterOffsetM: 78,
+    leafLengthM: 30,
+    openAngleDeg: 72,
+    style: 'steel-girder',
+    steelColor: '#4e6372',
+    concreteColor: '#bcb8ad',
+    roadColor: '#3a3e42',
+  },
+  {
+    id: 'toledo-mlk-bridge',
+    name: 'Martin Luther King Jr. Memorial Bridge (Open)',
+    lakes: ['erie'],
+    kind: 'bascule-open',
+    endA: { lat: 41.651227, lon: -83.52638 },
+    endB: { lat: 41.653327, lon: -83.528797 },
+    deckWidthM: 22,
+    clearanceM: 7.2,
+    towerHeightM: 36,
+    totalLengthM: 350,
+    openSpanM: 62,
+    openCenterOffsetM: 38,
+    leafLengthM: 30,
+    openAngleDeg: 72,
+    style: 'concrete-arch',
+    steelColor: '#5c6b73',
+    concreteColor: '#c8bfa8',
+    roadColor: '#3a3e42',
+  },
+  {
+    id: 'toledo-anthony-wayne',
+    name: 'Anthony Wayne Bridge',
+    lakes: ['erie'],
+    kind: 'suspension',
+    endA: { lat: 41.641204, lon: -83.534944 },
+    endB: { lat: 41.640936, lon: -83.532149 },
+    deckWidthM: 18,
+    clearanceM: 32.6,
+    towerHeightM: 66,
+    mainSpanM: 239,
+    sideSpanM: 71,
+    southApproachM: 120,
+    northApproachM: 120,
+    towerColor: '#7a9ab2',
+    trussColor: '#667a8a',
+    cableColor: '#b5bec6',
+    concreteColor: '#bebbb2',
     roadColor: '#3a3e42',
   },
 ];
@@ -309,6 +473,22 @@ export function bridgeSpanExtents(spec: BridgeSpec): [number, number] {
       return [-half, half];
     }
     case 'concrete-arch': {
+      const half = spec.totalLengthM * 0.5;
+      return [-half, half];
+    }
+    case 'cantilever-truss': {
+      const half = spec.mainSpanM * 0.5 + spec.anchorSpanM + spec.approachM;
+      return [-half, half];
+    }
+    case 'tied-arch': {
+      const half = spec.mainSpanM * 0.5 + spec.approachM;
+      return [-half, half];
+    }
+    case 'single-pylon-stayed': {
+      const half = spec.mainSpanM * 0.5 + spec.approachM;
+      return [-half, half];
+    }
+    case 'bascule-open': {
       const half = spec.totalLengthM * 0.5;
       return [-half, half];
     }
@@ -525,7 +705,24 @@ function buildSuspensionBridge(spec: SuspensionBridgeSpec): THREE.Group {
     concrete.addAxisBox(xA - anchLen, xA + anchLen, FOUNDATION_DEPTH_M, yA + 4.0, -(hz + 4.0), hz + 4.0);
 
     // Tapered twin-leg steel suspension tower with cross portals & X-bracing
-    const segs = isMackinac ? [pierTopY, 34, yTowerDeck - 2, 72, 106, 138, spec.towerHeightM] : [pierTopY, 26, yTowerDeck - 2, 68, 94, spec.towerHeightM];
+    const segs = isMackinac
+      ? [pierTopY, 34, yTowerDeck - 2, 72, 106, 138, spec.towerHeightM]
+      : spec.towerHeightM > 85
+        ? [
+            pierTopY,
+            Math.min(26, yTowerDeck - 4),
+            yTowerDeck - 2,
+            Math.round(yTowerDeck + 0.35 * (spec.towerHeightM - yTowerDeck)),
+            Math.round(yTowerDeck + 0.7 * (spec.towerHeightM - yTowerDeck)),
+            spec.towerHeightM,
+          ]
+        : [
+            pierTopY,
+            Math.min(24, yTowerDeck - 4),
+            yTowerDeck - 2,
+            Math.round(0.5 * (yTowerDeck - 2 + spec.towerHeightM)),
+            spec.towerHeightM,
+          ];
     const legHalfZ = hz + 1.8;
     const legColX0 = isMackinac ? 5.2 : 3.6;
     const legColX1 = isMackinac ? 2.4 : 1.9;
@@ -822,6 +1019,428 @@ function buildBelleIsleBridge(spec: ConcreteArchBridgeSpec): THREE.Group {
   return group;
 }
 
+function buildCantileverTrussBridge(spec: CantileverTrussBridgeSpec): THREE.Group {
+  const group = new THREE.Group();
+  const steel = new MeshBuf();
+  const concrete = new MeshBuf();
+  const road = new MeshBuf();
+  const redLights = new MeshBuf();
+  const greenLights = new MeshBuf();
+
+  const pierX = spec.mainSpanM * 0.5;
+  const anchorX = pierX + spec.anchorSpanM;
+  const totalHalf = anchorX + spec.approachM;
+  const hz = spec.deckWidthM * 0.5;
+  const trussHz = hz + 0.9;
+  const peakTopY = spec.towerHeightM;
+  const deckY0 = spec.clearanceM + 1.2;
+
+  const deckTopY = (x: number): number => {
+    const ax = Math.abs(x);
+    if (ax <= pierX) {
+      const u = ax / pierX;
+      return deckY0 + 1.4 - 1.4 * u * u;
+    }
+    const u = Math.min((ax - pierX) / (totalHalf - pierX), 1);
+    return deckY0 - 26.0 * u;
+  };
+
+  // Cantilever through-truss profile peaking at +-pierX, tapering to mid-span suspended truss & anchor piers.
+  const topChordY = (x: number): number => {
+    const ax = Math.abs(x);
+    const dy = deckTopY(x);
+    if (ax <= pierX) {
+      const u = ax / pierX;
+      return dy + 11.5 + (peakTopY - dy - 11.5) * u * u;
+    }
+    const u = Math.min((ax - pierX) / spec.anchorSpanM, 1);
+    return peakTopY * (1 - u) + (deckTopY(x) + 8.5) * u;
+  };
+
+  // Main channel piers & anchor piers extending cleanly to lakebed foundation
+  for (const sign of [-1, 1]) {
+    const xp = sign * pierX;
+    const yp = deckTopY(xp) - 1.5;
+    concrete.addAxisBox(xp - 6.5, xp + 6.5, FOUNDATION_DEPTH_M, 6.0, -(hz + 5.5), hz + 5.5);
+    for (const sz of [-1, 1]) {
+      concrete.addAxisBox(xp - 3.6, xp + 3.6, 6.0, yp, sz * (hz - 1.8) - 2.2, sz * (hz - 1.8) + 2.2);
+    }
+    concrete.addAxisBox(xp - 3.0, xp + 3.0, yp - 3.5, yp, -(hz + 1.5), hz + 1.5);
+
+    const xa = sign * anchorX;
+    const ya = deckTopY(xa) - 1.2;
+    concrete.addAxisBox(xa - 3.2, xa + 3.2, FOUNDATION_DEPTH_M, ya, -(hz + 1.5), hz + 1.5);
+
+    // Red FAA beacon above each cantilever peak tower
+    redLights.addAxisBox(xp - 0.8, xp + 0.8, peakTopY, peakTopY + 1.8, -0.8, 0.8);
+  }
+
+  // Through-cantilever Warren truss across [-anchorX, +anchorX]
+  const panels = 24;
+  for (let i = 0; i < panels; i++) {
+    const xa = -anchorX + (i / panels) * (2 * anchorX);
+    const xb = -anchorX + ((i + 1) / panels) * (2 * anchorX);
+    const xm = 0.5 * (xa + xb);
+    const yba = deckTopY(xa) - 0.8;
+    const ybb = deckTopY(xb) - 0.8;
+    const yta = topChordY(xa);
+    const ytb = topChordY(xb);
+    const ytm = topChordY(xm);
+
+    for (const sz of [-trussHz, trussHz]) {
+      steel.addStrut(xa, yba, sz, xb, ybb, sz, 0.45);
+      steel.addStrut(xa, yta, sz, xb, ytb, sz, 0.55);
+      steel.addStrut(xa, yba, sz, xm, ytm, sz, 0.36);
+      steel.addStrut(xm, ytm, sz, xb, ybb, sz, 0.36);
+      steel.addStrut(xa, yba, sz, xa, yta, sz, 0.42);
+    }
+    steel.addStrut(xa, yta, -trussHz, xa, yta, trussHz, 0.35);
+    steel.addStrut(xa, yta, -trussHz, xb, ytb, trussHz, 0.24);
+    steel.addStrut(xb, yta, -trussHz, xa, ytb, trussHz, 0.24);
+  }
+  for (const sz of [-trussHz, trussHz]) {
+    steel.addStrut(anchorX, deckTopY(anchorX) - 0.8, sz, anchorX, topChordY(anchorX), sz, 0.45);
+  }
+
+  // Continuous roadway deck & under-deck approach viaduct girders/piers
+  const deckSegs = 28;
+  for (let i = 0; i < deckSegs; i++) {
+    const xa = -totalHalf + (i / deckSegs) * (2 * totalHalf);
+    const xb = -totalHalf + ((i + 1) / deckSegs) * (2 * totalHalf);
+    const ya = deckTopY(xa);
+    const yb = deckTopY(xb);
+    road.addStrut(xa, ya + 0.15, 0, xb, yb + 0.15, 0, hz - 0.9, 0.35, hz - 0.9, 0.35);
+    steel.addStrut(xa, ya - 1.1, 0, xb, yb - 1.1, 0, hz, 0.9, hz, 0.9);
+  }
+
+  for (const sign of [-1, 1]) {
+    for (let d = anchorX + 60; d <= totalHalf - 15; d += 65) {
+      const px = sign * d;
+      const py = deckTopY(px) - 1.5;
+      for (const sz of [-(hz - 3.0), hz - 3.0]) {
+        concrete.addAxisBox(px - 1.6, px + 1.6, FOUNDATION_DEPTH_M, py, sz - 1.6, sz + 1.6);
+      }
+      concrete.addAxisBox(px - 1.8, px + 1.8, py - 1.8, py, -(hz - 1.2), hz - 1.2);
+    }
+  }
+
+  for (const sz of [-(hz + 0.4), hz + 0.4]) {
+    greenLights.addAxisBox(-1.4, 1.4, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
+  }
+
+  addPart(group, steel, new THREE.MeshStandardMaterial({ color: spec.steelColor, roughness: 0.56, metalness: 0.44 }));
+  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.82 }));
+  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
+  addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
+  return group;
+}
+
+function buildTiedArchBridge(spec: TiedArchBridgeSpec): THREE.Group {
+  const group = new THREE.Group();
+  const archSteel = new MeshBuf();
+  const concrete = new MeshBuf();
+  const road = new MeshBuf();
+  const redLights = new MeshBuf();
+  const greenLights = new MeshBuf();
+
+  const pierX = spec.mainSpanM * 0.5;
+  const totalHalf = pierX + spec.approachM;
+  const hz = spec.deckWidthM * 0.5;
+  const archHz = hz + 1.2;
+  const springY = 12.0;
+  const crownY = spec.towerHeightM;
+
+  const deckTopY = (x: number): number => {
+    const ax = Math.abs(x);
+    if (ax <= pierX) {
+      const u = ax / pierX;
+      return spec.clearanceM + 1.8 - 1.5 * u * u;
+    }
+    const u = Math.min((ax - pierX) / spec.approachM, 1);
+    return spec.clearanceM + 0.3 - 31.0 * u;
+  };
+
+  const archRibY = (x: number): number => {
+    const u = Math.min(Math.abs(x) / pierX, 1);
+    return crownY - (crownY - springY) * u * u;
+  };
+
+  // Massive concrete main river piers anchoring the arch ribs
+  for (const sign of [-1, 1]) {
+    const xp = sign * pierX;
+    concrete.addAxisBox(xp - 8.5, xp + 8.5, FOUNDATION_DEPTH_M, springY + 4.0, -(archHz + 3.5), archHz + 3.5);
+    const yp = deckTopY(xp);
+    concrete.addAxisBox(xp - 5.0, xp + 5.0, springY + 4.0, yp, -(archHz + 1.2), archHz + 1.2);
+  }
+
+  // Twin parabolic continuous steel arch ribs, overhead wind bracing, and vertical hangers
+  const archSegs = 28;
+  for (let i = 0; i < archSegs; i++) {
+    const xa = -pierX + (i / archSegs) * (2 * pierX);
+    const xb = -pierX + ((i + 1) / archSegs) * (2 * pierX);
+    const ya = archRibY(xa);
+    const yb = archRibY(xb);
+    for (const sz of [-archHz, archHz]) {
+      archSteel.addStrut(xa, ya, sz, xb, yb, sz, 1.05, 1.45, 1.05, 1.45);
+    }
+    // Wind bracing above deck clearance
+    if (ya > deckTopY(xa) + 6.5 && yb > deckTopY(xb) + 6.5) {
+      archSteel.addStrut(xa, ya, -archHz, xa, ya, archHz, 0.42);
+      archSteel.addStrut(xa, ya, -archHz, xb, yb, archHz, 0.26);
+      archSteel.addStrut(xb, yb, -archHz, xa, ya, archHz, 0.26);
+    }
+  }
+
+  // Vertical suspender cables where arch rises above deck + spandrel columns toward springs
+  const hangerCount = 18;
+  for (let i = 1; i < hangerCount; i++) {
+    const xh = -pierX + (i / hangerCount) * (2 * pierX);
+    const ya = archRibY(xh);
+    const yd = deckTopY(xh);
+    if (Math.abs(ya - yd) > 1.2) {
+      for (const sz of [-archHz, archHz]) {
+        archSteel.addStrut(xh, yd, sz, xh, ya, sz, ya > yd ? 0.18 : 0.45);
+      }
+    }
+  }
+
+  // Continuous deck & approach viaducts
+  const deckSegs = 28;
+  for (let i = 0; i < deckSegs; i++) {
+    const xa = -totalHalf + (i / deckSegs) * (2 * totalHalf);
+    const xb = -totalHalf + ((i + 1) / deckSegs) * (2 * totalHalf);
+    const ya = deckTopY(xa);
+    const yb = deckTopY(xb);
+    road.addStrut(xa, ya + 0.18, 0, xb, yb + 0.18, 0, hz - 0.9, 0.35, hz - 0.9, 0.35);
+    archSteel.addStrut(xa, ya - 1.2, 0, xb, yb - 1.2, 0, archHz, 1.1, archHz, 1.1);
+  }
+
+  for (const sign of [-1, 1]) {
+    for (let d = pierX + 65; d <= totalHalf - 15; d += 70) {
+      const px = sign * d;
+      const py = deckTopY(px) - 1.5;
+      for (const sz of [-(hz - 3.2), hz - 3.2]) {
+        concrete.addAxisBox(px - 1.8, px + 1.8, FOUNDATION_DEPTH_M, py, sz - 1.8, sz + 1.8);
+      }
+      concrete.addAxisBox(px - 2.0, px + 2.0, py - 2.0, py, -(hz - 1.0), hz - 1.0);
+    }
+  }
+
+  redLights.addAxisBox(-0.9, 0.9, crownY + 0.4, crownY + 2.0, -0.9, 0.9);
+  for (const sz of [-(hz + 0.5), hz + 0.5]) {
+    greenLights.addAxisBox(-1.4, 1.4, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
+  }
+
+  addPart(group, archSteel, new THREE.MeshStandardMaterial({ color: spec.archColor, roughness: 0.5, metalness: 0.45 }));
+  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.82 }));
+  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
+  addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
+  return group;
+}
+
+function buildSinglePylonCableStayed(spec: SinglePylonStayedBridgeSpec): THREE.Group {
+  const group = new THREE.Group();
+  const concrete = new MeshBuf();
+  const road = new MeshBuf();
+  const stays = new MeshBuf();
+  const glassSpire = new MeshBuf();
+  const redLights = new MeshBuf();
+  const greenLights = new MeshBuf();
+
+  const pierX = spec.mainSpanM * 0.5;
+  const totalHalf = pierX + spec.approachM;
+  const hz = spec.deckWidthM * 0.5; // 16 m wide twin-roadway deck
+
+  const deckTopY = (x: number): number => {
+    const ax = Math.abs(x);
+    if (ax <= pierX) {
+      const u = ax / pierX;
+      return spec.clearanceM + 2.4 - 2.4 * u * u;
+    }
+    const u = Math.min((ax - pierX) / spec.approachM, 1);
+    return spec.clearanceM - 24.0 * u;
+  };
+
+  // Single central tapered concrete pylon (x = 0, dividing twin roadways along z = 0)
+  // Leaves main shipping channel at x = +79 m completely wide open!
+  concrete.addAxisBox(-7.5, 7.5, FOUNDATION_DEPTH_M, 5.5, -14.0, 14.0);
+  concrete.addStrut(0, 5.5, 0, 0, deckTopY(0) - 2.0, 0, 4.2, 5.2, 3.6, 4.6);
+  // Central pylon mast rising through highway median up to cradle base (y=78)
+  concrete.addStrut(0, deckTopY(0) - 2.0, 0, 0, 78.0, 0, 3.2, 4.4, 2.4, 3.4);
+  // Illuminated 4-sided tapered cyan-blue glass spire (y=78..120) + cap
+  glassSpire.addStrut(0, 78.0, 0, 0, spec.towerHeightM - 2.0, 0, 2.6, 3.2, 0.7, 0.9);
+  concrete.addStrut(0, spec.towerHeightM - 2.0, 0, 0, spec.towerHeightM, 0, 0.7, 0.9, 0.25, 0.25);
+  redLights.addAxisBox(-0.7, 0.7, spec.towerHeightM, spec.towerHeightM + 1.8, -0.7, 0.7);
+
+  // Single central plane of 20 pairs of fanned cradle stay cables radiating down to median (z = 0)
+  const stayPairs = 20;
+  for (let k = 0; k < stayPairs; k++) {
+    const frac = k / (stayPairs - 1);
+    const yMast = 72.0 + frac * 39.0;
+    const xDist = 20.0 + k * 8.4;
+    for (const sign of [-1, 1]) {
+      const xDeck = sign * xDist;
+      stays.addStrut(0, yMast, 0, xDeck, deckTopY(xDeck) + 0.3, 0, 0.16);
+    }
+  }
+
+  // Twin precast box-girder decks with concrete median divider & approach piers
+  const segs = 28;
+  for (let i = 0; i < segs; i++) {
+    const xa = -totalHalf + (i / segs) * (2 * totalHalf);
+    const xb = -totalHalf + ((i + 1) / segs) * (2 * totalHalf);
+    const ya = deckTopY(xa);
+    const yb = deckTopY(xb);
+    road.addStrut(xa, ya + 0.2, 0, xb, yb + 0.2, 0, hz - 1.0, 0.35, hz - 1.0, 0.35);
+    concrete.addStrut(xa, ya - 1.8, 0, xb, yb - 1.8, 0, hz, 1.8, hz, 1.8);
+  }
+
+  // End-of-main-span piers (+-187 m) and approach piers ONLY for |x| >= pierX (channel clear!)
+  for (const sign of [-1, 1]) {
+    for (let d = pierX; d <= totalHalf - 15; d += 68) {
+      const px = sign * d;
+      const py = deckTopY(px) - 2.0;
+      for (const sz of [-10.0, 10.0]) {
+        concrete.addAxisBox(px - 2.2, px + 2.2, FOUNDATION_DEPTH_M, py, sz - 2.2, sz + 2.2);
+      }
+      concrete.addAxisBox(px - 2.4, px + 2.4, py - 2.4, py, -(hz - 2.0), hz - 2.0);
+    }
+  }
+
+  // Green channel clearance lights centered over the +79 m shipping channel
+  for (const sz of [-(hz + 0.4), hz + 0.4]) {
+    greenLights.addAxisBox(77.5, 80.5, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
+  }
+
+  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.8 }));
+  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(group, stays, new THREE.MeshStandardMaterial({ color: spec.cableColor, roughness: 0.38, metalness: 0.5 }));
+  addPart(
+    group,
+    glassSpire,
+    new THREE.MeshStandardMaterial({
+      color: spec.spireGlassColor,
+      emissive: '#2b7b94',
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+      metalness: 0.3,
+    }),
+  );
+  addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
+  addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
+  return group;
+}
+
+function buildBasculeBridge(spec: BasculeOpenBridgeSpec): THREE.Group {
+  const group = new THREE.Group();
+  const steel = new MeshBuf();
+  const concrete = new MeshBuf();
+  const road = new MeshBuf();
+  const redLights = new MeshBuf();
+  const greenLights = new MeshBuf();
+
+  const halfLen = spec.totalLengthM * 0.5;
+  const hz = spec.deckWidthM * 0.5;
+  const deckY = spec.clearanceM + 1.0;
+  const cx = spec.openCenterOffsetM;
+  const gapLeft = cx - spec.openSpanM * 0.5;
+  const gapRight = cx + spec.openSpanM * 0.5;
+
+  // Massive concrete trunnion & counterweight bascule piers flanking the open channel gap
+  const leftPierA = gapLeft - 14;
+  const leftPierB = gapLeft;
+  const rightPierA = gapRight;
+  const rightPierB = gapRight + 14;
+
+  concrete.addAxisBox(leftPierA, leftPierB, FOUNDATION_DEPTH_M, deckY + 0.5, -(hz + 3.5), hz + 3.5);
+  concrete.addAxisBox(rightPierA, rightPierB, FOUNDATION_DEPTH_M, deckY + 0.5, -(hz + 3.5), hz + 3.5);
+  // Operator control house on the left counterweight pier outside the roadway edge
+  concrete.addAxisBox(leftPierA + 2, leftPierB - 2, deckY + 0.5, deckY + 11.5, -(hz + 5.5), -(hz + 0.5));
+
+  // Twin raised steel bascule leaves fixed in OPEN state (tilted upward 72 deg outward from channel)
+  const rad = (spec.openAngleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const leaves: Array<{ x0: number; dir: -1 | 1 }> = [
+    { x0: gapLeft - 1.5, dir: -1 },
+    { x0: gapRight + 1.5, dir: 1 },
+  ];
+  for (const leaf of leaves) {
+    const tipX = leaf.x0 + leaf.dir * spec.leafLengthM * cosA;
+    const tipY = deckY + spec.leafLengthM * sinA;
+    // Tilted roadway plate & twin heavy steel bascule edge girders
+    steel.addStrut(leaf.x0, deckY, 0, tipX, tipY, 0, hz - 0.6, 0.32, hz - 0.6, 0.32);
+    for (const sz of [-(hz - 0.3), hz - 0.3]) {
+      steel.addStrut(leaf.x0, deckY, sz, tipX, tipY, sz, 0.45, 0.9, 0.35, 0.55);
+    }
+    // Transverse deck floorbeams & red warning lights on raised leaf tips
+    for (let f = 0.25; f <= 0.95; f += 0.25) {
+      const fx = leaf.x0 + (tipX - leaf.x0) * f;
+      const fy = deckY + (tipY - deckY) * f;
+      steel.addStrut(fx, fy, -(hz - 0.3), fx, fy, hz - 0.3, 0.3);
+    }
+    redLights.addAxisBox(tipX - 0.7, tipX + 0.7, tipY, tipY + 1.4, -0.7, 0.7);
+  }
+
+  // Approach spans outside [leftPierA, rightPierB]
+  const approachSegments: Array<[number, number]> = [
+    [-halfLen, leftPierA],
+    [rightPierB, halfLen],
+  ];
+  for (const [xa, xb] of approachSegments) {
+    const spanLen = xb - xa;
+    if (spanLen < 4) continue;
+    const count = Math.max(2, Math.round(spanLen / 34));
+    const dx = spanLen / count;
+    const ya = deckY;
+    for (let i = 0; i < count; i++) {
+      const x0 = xa + i * dx;
+      const x1 = x0 + dx;
+      road.addAxisBox(x0, x1, ya - 0.4, ya + 0.2, -(hz - 0.8), hz - 0.8);
+      if (spec.style === 'concrete-arch') {
+        // Warm concrete barrel arch ribs & spandrel wall
+        concrete.addAxisBox(x0, x1, ya - 1.8, ya - 0.4, -hz, hz);
+        const archSteps = 6;
+        for (let k = 0; k < archSteps; k++) {
+          const u0 = -1 + (2 * k) / archSteps;
+          const u1 = -1 + (2 * (k + 1)) / archSteps;
+          const sx0 = x0 + (k / archSteps) * dx;
+          const sx1 = x0 + ((k + 1) / archSteps) * dx;
+          const ay0 = ya - 1.6 - 3.6 * u0 * u0;
+          const ay1 = ya - 1.6 - 3.6 * u1 * u1;
+          concrete.addStrut(sx0, ay0, 0, sx1, ay1, 0, hz - 0.4, 0.75, hz - 0.4, 0.75);
+        }
+      } else {
+        // Steel deck girder approach spans
+        steel.addAxisBox(x0, x1, ya - 2.0, ya - 0.4, -(hz - 0.5), hz - 0.5);
+      }
+      if (i > 0) {
+        concrete.addAxisBox(x0 - 1.6, x0 + 1.6, FOUNDATION_DEPTH_M, ya - 1.4, -(hz + 0.5), hz + 0.5);
+      }
+    }
+    // End abutments
+    for (const endX of [xa, xb]) {
+      concrete.addAxisBox(endX - 1.8, endX + 1.8, FOUNDATION_DEPTH_M, ya, -(hz + 0.8), hz + 0.8);
+    }
+  }
+
+  // Green navigational channel pier lights framing the open draw
+  for (const px of [leftPierB + 0.4, rightPierA - 0.4]) {
+    for (const sz of [-(hz + 3.6), hz + 3.6]) {
+      greenLights.addAxisBox(px - 0.5, px + 0.5, 4.0, 5.2, sz - 0.5, sz + 0.5);
+    }
+  }
+
+  addPart(group, steel, new THREE.MeshStandardMaterial({ color: spec.steelColor, roughness: 0.55, metalness: 0.45 }));
+  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.84 }));
+  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
+  addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
+  return group;
+}
+
 export function buildBridgeObject(spec: BridgeSpec, geo: Geo): THREE.Group {
   const [eA, nA] = geo.toLocal(spec.endA);
   const [eB, nB] = geo.toLocal(spec.endB);
@@ -839,6 +1458,18 @@ export function buildBridgeObject(spec: BridgeSpec, geo: Geo): THREE.Group {
       break;
     case 'concrete-arch':
       model = buildBelleIsleBridge(spec);
+      break;
+    case 'cantilever-truss':
+      model = buildCantileverTrussBridge(spec);
+      break;
+    case 'tied-arch':
+      model = buildTiedArchBridge(spec);
+      break;
+    case 'single-pylon-stayed':
+      model = buildSinglePylonCableStayed(spec);
+      break;
+    case 'bascule-open':
+      model = buildBasculeBridge(spec);
       break;
   }
 

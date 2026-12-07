@@ -214,6 +214,7 @@ def find_navigable_spawn(
     search_radius_deg: float = 0.06,
     min_depth_m: float = 9.5,
     clear_ahead_m: float = 1500.0,
+    lateral_clear_m: float = 120.0,
 ) -> tuple[float, float, float]:
     patch_radius = search_radius_deg + clear_ahead_m / 111_000.0 + 0.025
     r0, c0, patch = load_patch(tile_dir, manifest, lat, lon, patch_radius)
@@ -252,7 +253,7 @@ def find_navigable_spawn(
             continue
         ok = True
         for d in fwd_dists:
-            for off in (-120.0, 0.0, 120.0):
+            for off in (-lateral_clear_m, 0.0, lateral_clear_m):
                 de = float(d) * fwd_e + off * lat_e
                 dn = float(d) * fwd_n + off * lat_n
                 dp = patch_depth(manifest, r0, c0, patch, c_lat + dn / m_per_deg_lat, c_lon + de / m_per_deg_lon)
@@ -273,6 +274,17 @@ PORT_SPECS: dict[str, list[dict]] = {
     "erie": [
         {"id": "erie-detroit-river", "label": "Detroit River Light (Downbound)", "lat": 41.95, "lon": -83.11, "headingDeg": 150, "minDepthM": 8.2},
         {"id": "erie-toledo", "label": "Toledo / Maumee Bay Approach", "lat": 41.83, "lon": -83.11, "headingDeg": 60, "minDepthM": 8.2},
+        {
+            "id": "erie-maumee-river",
+            "label": "Toledo / Maumee River Entrance",
+            "lat": 41.6950,
+            "lon": -83.4666,
+            "headingDeg": 223,
+            "minDepthM": 8.1,
+            "searchRadiusDeg": 0.025,
+            "clearAheadM": 1200.0,
+            "lateralClearM": 35.0,
+        },
         {"id": "erie-cleveland", "label": "Cleveland Harbor Approach", "lat": 41.54, "lon": -81.72, "headingDeg": 330, "minDepthM": 9.5},
         {"id": "erie-buffalo", "label": "Buffalo / Eastern Lake Erie", "lat": 42.85, "lon": -78.92, "headingDeg": 245, "minDepthM": 9.5},
     ],
@@ -479,7 +491,10 @@ def main() -> None:
                 spec["lat"],
                 spec["lon"],
                 spec["headingDeg"],
+                search_radius_deg=spec.get("searchRadiusDeg", 0.06),
                 min_depth_m=spec["minDepthM"],
+                clear_ahead_m=spec.get("clearAheadM", 1500.0),
+                lateral_clear_m=spec.get("lateralClearM", 120.0),
             )
             depth_ft = int(round(p_depth / 0.3048))
             spawns.append(
