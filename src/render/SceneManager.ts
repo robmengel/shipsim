@@ -8,7 +8,8 @@ import type { WaveComponent } from '../sim/environment/Waves';
 import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
-import type { Geo, LakeId } from '../sim/world/Geo';
+import { Geo, LAKE_ORIGINS, type LakeId } from '../sim/world/Geo';
+import { buildLakeBridges } from './landmarks/Bridges';
 import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildShorelineGroup, type ShorelineData } from './terrain/ShorelineMesh';
@@ -27,6 +28,8 @@ export class SceneManager {
   private readonly buoyGroup = new THREE.Group();
   private terrainMesh: THREE.Mesh | null = null;
   private shorelineGroup: THREE.Group | null = null;
+  private bridgeGroup: THREE.Group | null = null;
+  private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
   private waterLevelM = 0;
@@ -66,21 +69,25 @@ export class SceneManager {
     this.rebuildBathymetryVisuals();
   }
 
+  private disposeGroupResources(group: THREE.Object3D): void {
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) geos.add(m.geometry);
+      if (m.material) {
+        if (Array.isArray(m.material)) m.material.forEach((mt) => mats.add(mt));
+        else mats.add(m.material);
+      }
+    });
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
+  }
+
   setShoreline(data: ShorelineData | null, geo: Geo): void {
     if (this.shorelineGroup) {
       this.scene.remove(this.shorelineGroup);
-      const geos = new Set<THREE.BufferGeometry>();
-      const mats = new Set<THREE.Material>();
-      this.shorelineGroup.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.geometry) geos.add(m.geometry);
-        if (m.material) {
-          if (Array.isArray(m.material)) m.material.forEach((mt) => mats.add(mt));
-          else mats.add(m.material);
-        }
-      });
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
+      this.disposeGroupResources(this.shorelineGroup);
       this.shorelineGroup = null;
     }
     if (data) {
@@ -96,7 +103,7 @@ export class SceneManager {
 
   setLake(lake: LakeId): void {
     const wantsSoo = lake === 'soo';
-    if (this.lake === lake && wantsSoo === Boolean(this.sooLocks)) return;
+    if (this.lake === lake && wantsSoo === Boolean(this.sooLocks) && this.bridgesBuiltForLake === lake) return;
     this.lake = lake;
     if (wantsSoo) {
       if (!this.sooLocks) {
@@ -117,6 +124,18 @@ export class SceneManager {
         this.sooLocks = null;
       }
       this.ocean.setPoolSplit(null);
+    }
+    if (this.bridgesBuiltForLake !== lake) {
+      if (this.bridgeGroup) {
+        this.scene.remove(this.bridgeGroup);
+        this.disposeGroupResources(this.bridgeGroup);
+        this.bridgeGroup = null;
+      }
+      this.bridgeGroup = buildLakeBridges(lake, new Geo(LAKE_ORIGINS[lake]));
+      if (this.bridgeGroup) {
+        this.scene.add(this.bridgeGroup);
+      }
+      this.bridgesBuiltForLake = lake;
     }
     this.rebuildBathymetryVisuals();
   }

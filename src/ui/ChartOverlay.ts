@@ -1,10 +1,53 @@
 // 2D nautical chart minimap with depth-contour shading, shipping channel, wake trail, and own-ship icon.
 
 import type { LockComplexSnapshot, VesselSnapshot, WorldSnapshot } from '../shared/types';
+import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
+import type { ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import { lockToWorld, SOO_LOCK_SPECS } from '../sim/locks/SooLocksSpec';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
-import type { Geo } from '../sim/world/Geo';
+import type { Geo, LakeId } from '../sim/world/Geo';
+
+interface ChartPolygon {
+  outer: [number, number][];
+  holes: [number, number][][];
+  stroke: boolean;
+  minE: number;
+  maxE: number;
+  minN: number;
+  maxN: number;
+}
+
+interface ChartPolyline {
+  pts: [number, number][];
+  minE: number;
+  maxE: number;
+  minN: number;
+  maxN: number;
+}
+
+function aabbOf(pts: readonly [number, number][]): { minE: number; maxE: number; minN: number; maxN: number } {
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let minN = Infinity;
+  let maxN = -Infinity;
+  for (const [e, n] of pts) {
+    if (e < minE) minE = e;
+    if (e > maxE) maxE = e;
+    if (n < minN) minN = n;
+    if (n > maxN) maxN = n;
+  }
+  return { minE, maxE, minN, maxN };
+}
+
+function toChartPolygon(poly: ShorelinePolygon, geo: Geo, stroke: boolean): ChartPolygon | null {
+  if (poly.outer.length < 4) return null;
+  const outer = poly.outer.map(([lat, lon]) => geo.toLocal({ lat, lon }));
+  const holes = (poly.holes ?? [])
+    .filter((ring) => ring.length >= 4)
+    .map((ring) => ring.map(([lat, lon]) => geo.toLocal({ lat, lon })));
+  return { outer, holes, stroke, ...aabbOf(outer) };
+}
 
 const RANGES_KM = [0.8, 2, 5, 12, 28];
 const SIZE_PX = 176;
@@ -19,7 +62,10 @@ export class ChartOverlay {
   private geo: Geo | null = null;
   private bathyBounds: GridBounds | undefined;
   private waterLevelM = 0;
-  private islandLocal: [number, number][][] = [];
+  private shorePolys: ChartPolygon[] = [];
+  private structPolys: ChartPolygon[] = [];
+  private shoreWalls: ChartPolyline[] = [];
+  private bridgeLines: { a: [number, number]; b: [number, number]; minE: number; maxE: number; minN: number; maxN: number }[] = [];
   private westE = 0;
   private eastE = 1;
   private northN = 1;
@@ -91,8 +137,42 @@ export class ChartOverlay {
     if (this.df && this.geo) this.rebuildChartBitmap();
   }
 
-  setIslands(islands: readonly [number, number][][], geo: Geo): void {
-    this.islandLocal = islands.map((ring) => ring.map(([lat, lon]) => geo.toLocal({ lat, lon })));
+  setShoreline(data: ShorelineData | null, geo: Geo): void {
+    this.shorePolys = [];
+    this.structPolys = [];
+    this.shoreWalls = [];
+    if (!data) return;
+    for (const apron of data.coastalAprons ?? []) {
+      const poly = toChartPolygon(apron, geo, false);
+      if (poly) this.shorePolys.push(poly);
+    }
+    for (const island of data.islands ?? []) {
+      const poly = toChartPolygon(island, geo, true);
+      if (poly) this.shorePolys.push(poly);
+    }
+    for (const structure of data.structures ?? []) {
+      const poly = toChartPolygon(structure, geo, true);
+      if (poly) this.structPolys.push(poly);
+    }
+    for (const wall of data.mainlandWalls ?? []) {
+      if (wall.length < 2) continue;
+      const pts = wall.map(([lat, lon]) => geo.toLocal({ lat, lon }));
+      this.shoreWalls.push({ pts, ...aabbOf(pts) });
+    }
+  }
+
+  setBridges(lake: LakeId, geo: Geo): void {
+    this.bridgeLines = GREAT_LAKES_BRIDGES.filter((b) => b.lakes.includes(lake)).map((b) => {
+      const [a, endB] = bridgeChartSegmentLocal(b, geo);
+      return {
+        a,
+        b: endB,
+        minE: Math.min(a[0], endB[0]),
+        maxE: Math.max(a[0], endB[0]),
+        minN: Math.min(a[1], endB[1]),
+        maxN: Math.max(a[1], endB[1]),
+      };
+    });
   }
 
   private rebuildChartBitmap(): void {
@@ -234,21 +314,82 @@ export class ChartOverlay {
       ctx.drawImage(this.chartBitmap, sx, sy, sw, sh, 0, 0, SIZE_PX, SIZE_PX);
     }
 
-    if (this.islandLocal.length > 0) {
-      ctx.save();
-      ctx.fillStyle = '#d8cfa8';
-      ctx.strokeStyle = '#746b4c';
-      ctx.lineWidth = 1;
-      for (const ring of this.islandLocal) {
-        if (ring.length < 4) continue;
-        ctx.beginPath();
+    if (
+      this.shorePolys.length > 0 ||
+      this.structPolys.length > 0 ||
+      this.shoreWalls.length > 0 ||
+      this.bridgeLines.length > 0
+    ) {
+      const viewMinE = v.east - halfM;
+      const viewMaxE = v.east + halfM;
+      const viewMinN = v.north - halfM;
+      const viewMaxN = v.north + halfM;
+      const traceRing = (ring: readonly [number, number][]) => {
         ring.forEach(([east, north], i) => {
           const [px, py] = toPx(east, north);
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
         ctx.closePath();
-        ctx.fill();
+      };
+
+      ctx.save();
+      ctx.fillStyle = '#d8cfa8';
+      ctx.strokeStyle = '#746b4c';
+      ctx.lineWidth = 1;
+      for (const poly of this.shorePolys) {
+        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) {
+          continue;
+        }
+        ctx.beginPath();
+        traceRing(poly.outer);
+        for (const hole of poly.holes) traceRing(hole);
+        ctx.fill('evenodd');
+        if (poly.stroke) ctx.stroke();
+      }
+      ctx.fillStyle = '#8d9490';
+      ctx.strokeStyle = '#505654';
+      for (const poly of this.structPolys) {
+        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) {
+          continue;
+        }
+        ctx.beginPath();
+        traceRing(poly.outer);
+        for (const hole of poly.holes) traceRing(hole);
+        ctx.fill('evenodd');
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#746b4c';
+      for (const wall of this.shoreWalls) {
+        if (wall.maxE < viewMinE || wall.minE > viewMaxE || wall.maxN < viewMinN || wall.minN > viewMaxN) {
+          continue;
+        }
+        ctx.beginPath();
+        wall.pts.forEach(([east, north], i) => {
+          const [px, py] = toPx(east, north);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      for (const br of this.bridgeLines) {
+        if (br.maxE < viewMinE || br.minE > viewMaxE || br.maxN < viewMinN || br.minN > viewMaxN) {
+          continue;
+        }
+        const [ax, ay] = toPx(br.a[0], br.a[1]);
+        const [bx, by] = toPx(br.b[0], br.b[1]);
+        ctx.lineCap = 'butt';
+        ctx.strokeStyle = '#2b3137';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.strokeStyle = '#ced5da';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
         ctx.stroke();
       }
       ctx.restore();

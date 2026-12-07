@@ -26,13 +26,19 @@ def load_stclair_elevation() -> tuple[dict, np.ndarray]:
     manifest = json.loads((TILE_DIR / "manifest.json").read_text(encoding="utf-8"))
     rows, cols = manifest["rows"], manifest["cols"]
     ts = manifest["tileSize"]
+    tile_cols = manifest["tileCols"]
+    tile_mask = manifest.get("tileMask")
+    omitted_elev = float(manifest.get("omittedElevation", 15.0))
     grid = np.full((rows, cols), np.nan, dtype=np.float32)
     for tr in range(manifest["tileRows"]):
         rs = tr * ts
         re = min(rows, rs + ts)
-        for tc in range(manifest["tileCols"]):
+        for tc in range(tile_cols):
             cs = tc * ts
             ce = min(cols, cs + ts)
+            if tile_mask and tile_mask[tr * tile_cols + tc] == "0":
+                grid[rs:re, cs:ce] = omitted_elev
+                continue
             raw = np.fromfile(TILE_DIR / f"t_{tr}_{tc}.bin", dtype="<i2").reshape((re - rs, ce - cs))
             valid = raw != manifest["nodata"]
             block = np.where(valid, raw.astype(np.float32) * manifest["elevationScale"], np.nan)
@@ -296,6 +302,25 @@ PORT_SPECS: dict[str, list[dict]] = {
 }
 
 
+def fairway_spawn_pose(
+    waypoints: list[dict[str, float]],
+    target_lat: float,
+    upbound: bool = True,
+) -> tuple[float, float, int]:
+    """Select the closest fairway waypoint and heading along its local channel segment."""
+    idx = min(range(len(waypoints)), key=lambda i: abs(waypoints[i]["lat"] - target_lat))
+    pt = waypoints[idx]
+    prev_pt = waypoints[max(0, idx - 1)]
+    next_pt = waypoints[min(len(waypoints) - 1, idx + 1)]
+    cos_lat = math.cos(math.radians(pt["lat"]))
+    de = (next_pt["lon"] - prev_pt["lon"]) * cos_lat
+    dn = next_pt["lat"] - prev_pt["lat"]
+    if not upbound:
+        de, dn = -de, -dn
+    heading_deg = int(round((math.degrees(math.atan2(de, dn)) + 360.0) % 360.0))
+    return pt["lat"], pt["lon"], heading_deg
+
+
 def main() -> None:
     spawns: list[dict] = []
     channels: list[dict] = []
@@ -308,14 +333,25 @@ def main() -> None:
 
         if lake == "stclair":
             manifest, elev = load_stclair_elevation()
+            river_waypoints, river_width = trace_enc_fairway()
+            ld_lat, ld_lon, ld_depth = find_navigable_spawn(
+                tile_dir, manifest, 42.215, -83.131, 9, search_radius_deg=0.025, min_depth_m=8.2, clear_ahead_m=1200.0
+            )
+            dt_lat, dt_lon, dt_depth = find_navigable_spawn(
+                tile_dir, manifest, 42.316, -83.062, 62, search_radius_deg=0.025, min_depth_m=9.0, clear_ahead_m=1200.0
+            )
             w_lat, w_lon = 42.354266, -82.931856  # US5DETHG Fleming Channel project-depth area
             w_depth = sample_depth(manifest, elev, w_lat, w_lon)
-            m_lat, m_lon, m_depth = snap_deepest(manifest, elev, 42.440, -82.7892, 0.004)
-            c_lat, c_lon, c_depth = snap_deepest(manifest, elev, 42.525, -82.6745, 0.004)
+            m_lat, m_lon, m_hdg = fairway_spawn_pose(river_waypoints, 42.442, upbound=True)
+            m_depth = sample_depth(manifest, elev, m_lat, m_lon)
+            c_lat, c_lon, c_hdg = fairway_spawn_pose(river_waypoints, 42.525, upbound=False)
+            c_depth = sample_depth(manifest, elev, c_lat, c_lon)
+            ph_lat, ph_lon, ph_depth = find_navigable_spawn(
+                tile_dir, manifest, 42.992, -82.424, 184, search_radius_deg=0.025, min_depth_m=8.5, clear_ahead_m=1200.0
+            )
             a_lat, a_lon = 42.615, -82.750
             a_depth = sample_depth(manifest, elev, a_lat, a_lon)
 
-            river_waypoints, river_width = trace_enc_fairway()
             channels.append(
                 {
                     "id": "stclair-main-channel",
@@ -326,6 +362,24 @@ def main() -> None:
             )
             spawns.extend(
                 [
+                    {
+                        "id": "stclair-lower-detroit",
+                        "name": f"Lower Detroit River / Fighting Island & Grosse Ile (Upbound, {round(ld_depth / 0.3048)} ft)",
+                        "lake": "stclair",
+                        "lat": ld_lat,
+                        "lon": ld_lon,
+                        "headingDeg": 9,
+                        "notes": f"Channel depth ~{ld_depth:.1f} m ({ld_depth / 0.3048:.0f} ft).",
+                    },
+                    {
+                        "id": "stclair-detroit-riverfront",
+                        "name": f"Downtown Detroit / Ambassador Bridge (Upbound, {round(dt_depth / 0.3048)} ft)",
+                        "lake": "stclair",
+                        "lat": dt_lat,
+                        "lon": dt_lon,
+                        "headingDeg": 62,
+                        "notes": f"Channel depth ~{dt_depth:.1f} m ({dt_depth / 0.3048:.0f} ft).",
+                    },
                     {
                         "id": "stclair-windmill-pt",
                         "name": "Windmill Pt / Peche Island (Upbound, 26 ft)",
@@ -341,7 +395,7 @@ def main() -> None:
                         "lake": "stclair",
                         "lat": m_lat,
                         "lon": m_lon,
-                        "headingDeg": 41,
+                        "headingDeg": m_hdg,
                         "notes": f"Channel depth ~{m_depth:.1f} m ({m_depth / 0.3048:.0f} ft).",
                     },
                     {
@@ -350,8 +404,17 @@ def main() -> None:
                         "lake": "stclair",
                         "lat": c_lat,
                         "lon": c_lon,
-                        "headingDeg": 221,
+                        "headingDeg": c_hdg,
                         "notes": f"Channel depth ~{c_depth:.1f} m ({c_depth / 0.3048:.0f} ft).",
+                    },
+                    {
+                        "id": "stclair-port-huron",
+                        "name": f"St. Clair River / Port Huron & Sarnia (Downbound, {round(ph_depth / 0.3048)} ft)",
+                        "lake": "stclair",
+                        "lat": ph_lat,
+                        "lon": ph_lon,
+                        "headingDeg": 184,
+                        "notes": f"Channel depth ~{ph_depth:.1f} m ({ph_depth / 0.3048:.0f} ft).",
                     },
                     {
                         "id": "stclair-anchor-bay",

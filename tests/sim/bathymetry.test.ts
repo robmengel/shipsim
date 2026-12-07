@@ -50,6 +50,7 @@ function loadStClairDepthField(): DepthField {
   const df = new DepthField(manifest);
   for (let tr = 0; tr < manifest.tileRows; tr++) {
     for (let tc = 0; tc < manifest.tileCols; tc++) {
+      if (df.isTileOmitted(tr, tc)) continue;
       const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
       const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       df.setTile(tr, tc, new Int16Array(aligned));
@@ -101,10 +102,13 @@ const DT = 1 / 60;
 describe('Lake St. Clair NOAA bathymetry & ports', () => {
   const df = loadStClairDepthField();
 
-  it('loads all tiles and resolves expected depths at all 4 spawns', () => {
+  it('loads all tiles and resolves expected depths at all stclair spawns', () => {
     expect(df.manifest.dLat).toBeCloseTo(1 / 3600, 10);
     expect(df.manifest.dLon).toBeCloseTo(1 / 3600, 10);
-    expect(df.loadedTileCount).toBe(df.manifest.tileRows * df.manifest.tileCols);
+    const expectedTiles = df.manifest.tileMask
+      ? df.manifest.tileMask.split('').filter((bit) => bit === '1').length
+      : df.manifest.tileRows * df.manifest.tileCols;
+    expect(df.loadedTileCount).toBe(expectedTiles);
     for (const s of ports.spawns.filter((sp) => sp.lake === 'stclair')) {
       const h = df.sampleDepth(s.lat, s.lon);
       expect(h).not.toBeNull();
@@ -182,6 +186,92 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
     const mouthDepth = df.sampleDepth(43.00323, -82.4202);
     expect(mouthDepth).not.toBeNull();
     expect(mouthDepth!).toBeGreaterThanOrEqual(9.0);
+  });
+
+  it('keeps ENC recreational canals contiguous instead of fragmenting into tiny ponds', () => {
+    const countWaterComponents = (latMin: number, latMax: number, lonMin: number, lonMax: number): number => {
+      const m = df.manifest;
+      const r0 = Math.max(0, Math.round((m.ulLat - latMax) / m.dLat));
+      const r1 = Math.min(m.rows - 1, Math.round((m.ulLat - latMin) / m.dLat));
+      const c0 = Math.max(0, Math.round((lonMin - m.ulLon) / m.dLon));
+      const c1 = Math.min(m.cols - 1, Math.round((lonMax - m.ulLon) / m.dLon));
+      const h = r1 - r0 + 1;
+      const w = c1 - c0 + 1;
+      const vis = new Uint8Array(h * w);
+      const isWater = (r: number, c: number) => {
+        const elev = df.sampleGrid(r0 + r, c0 + c);
+        return elev !== null && elev < 0;
+      };
+      let comps = 0;
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+          const start = r * w + c;
+          if (vis[start] || !isWater(r, c)) continue;
+          comps++;
+          vis[start] = 1;
+          const queue: [number, number][] = [[r, c]];
+          for (let head = 0; head < queue.length; head++) {
+            const [cr, cc] = queue[head]!;
+            for (const [dr, dc] of [
+              [-1, 0],
+              [1, 0],
+              [0, -1],
+              [0, 1],
+            ]) {
+              const nr = cr + dr;
+              const nc = cc + dc;
+              if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+              const ni = nr * w + nc;
+              if (!vis[ni] && isWater(nr, nc)) {
+                vis[ni] = 1;
+                queue.push([nr, nc]);
+              }
+            }
+          }
+        }
+      }
+      return comps;
+    };
+
+    expect(countWaterComponents(42.356, 42.37, -82.95, -82.928)).toBeLessThanOrEqual(6);
+    expect(countWaterComponents(42.47, 42.482, -82.89, -82.872)).toBeLessThanOrEqual(4);
+  });
+
+  it('covers the full Detroit River down to Lake Erie and exports co-registered ENC vector shorelines', () => {
+    const downtown = df.sampleDepth(42.316, -83.06);
+    const fightingIsland = df.sampleDepth(42.21, -83.133);
+    const livingstone = df.sampleDepth(42.105, -83.1275);
+    const amherstburg = df.sampleDepth(42.105, -83.117);
+    const riverMouth = df.sampleDepth(42.03333, -83.13611);
+    const grosseIle = df.sampleDepth(42.13, -83.15);
+
+    expect(downtown).not.toBeNull();
+    expect(fightingIsland).not.toBeNull();
+    expect(livingstone).not.toBeNull();
+    expect(amherstburg).not.toBeNull();
+    expect(riverMouth).not.toBeNull();
+    expect(grosseIle).not.toBeNull();
+
+    expect(downtown!).toBeGreaterThanOrEqual(8.0);
+    expect(fightingIsland!).toBeGreaterThanOrEqual(8.0);
+    expect(livingstone!).toBeGreaterThanOrEqual(8.0);
+    expect(amherstburg!).toBeGreaterThanOrEqual(8.0);
+    expect(riverMouth!).toBeGreaterThanOrEqual(8.0);
+    expect(grosseIle!).toBeLessThanOrEqual(0);
+
+    const shoreline = JSON.parse(
+      readFileSync(new URL('../../public/data/shorelines/stclair.json', import.meta.url), 'utf8'),
+    ) as {
+      islands: { outer: [number, number][] }[];
+      coastalAprons: { outer: [number, number][] }[];
+      mainlandWalls: [number, number][][];
+    };
+    expect(shoreline.islands.length).toBeGreaterThan(20);
+    expect(shoreline.coastalAprons.length).toBeGreaterThan(0);
+    expect(shoreline.mainlandWalls.length).toBeGreaterThan(0);
+    const lats = shoreline.islands.flatMap((p) => p.outer.map((pt) => pt[0]));
+    expect(Math.min(...lats)).toBeLessThan(42.12);
+    expect(Math.max(...lats)).toBeGreaterThan(42.9);
   });
 });
 
@@ -307,15 +397,13 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
         continue;
       }
       expect(h!).toBeGreaterThanOrEqual(8.0);
-      if (s.lake !== 'stclair') {
-        const geo = new Geo(LAKE_ORIGINS[s.lake]);
-        const [e0, n0] = geo.toLocal({ lat: s.lat, lon: s.lon });
-        const hdgRad = s.headingDeg * DEG;
-        const ahead = geo.toLatLon(e0 + 1000 * Math.sin(hdgRad), n0 + 1000 * Math.cos(hdgRad));
-        const aheadDepth = df.sampleDepth(ahead.lat, ahead.lon);
-        expect(aheadDepth).not.toBeNull();
-        expect(aheadDepth!).toBeGreaterThanOrEqual(7.0);
-      }
+      const geo = new Geo(LAKE_ORIGINS[s.lake]);
+      const [e0, n0] = geo.toLocal({ lat: s.lat, lon: s.lon });
+      const hdgRad = s.headingDeg * DEG;
+      const ahead = geo.toLatLon(e0 + 1000 * Math.sin(hdgRad), n0 + 1000 * Math.cos(hdgRad));
+      const aheadDepth = df.sampleDepth(ahead.lat, ahead.lon);
+      expect(aheadDepth).not.toBeNull();
+      expect(aheadDepth!).toBeGreaterThanOrEqual(7.0);
     }
   });
 
@@ -364,7 +452,7 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
     const stcDf = loadStClairDepthField();
     const stcBounds = stcDf.getWindowBounds(42.45, -82.7);
     expect(stcBounds.r0).toBeGreaterThan(0);
-    expect(stcBounds.r1).toBe(stcDf.manifest.rows - 1);
+    expect(stcBounds.r1).toBeLessThan(stcDf.manifest.rows - 1);
     expect((stcBounds.r1 - stcBounds.r0 + 1) * (stcBounds.c1 - stcBounds.c0 + 1)).toBeLessThan(
       stcDf.manifest.rows * stcDf.manifest.cols,
     );
@@ -386,6 +474,38 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
       for (let i = 0; i < Math.round(30 / DT); i++) world.step(DT);
       expect(v.damage.isGrounded).toBe(false);
       expect(v.state.u).toBeGreaterThan(4);
+    }
+  });
+
+  it('provides vector shorelines & concrete breakwaters covering every spawn lake and offline OSM cache', () => {
+    for (const lake of ALL_LAKES) {
+      const shorelineUrl = new URL(`../../public/data/shorelines/${lake}.json`, import.meta.url);
+      expect(existsSync(shorelineUrl)).toBe(true);
+      const data = JSON.parse(readFileSync(shorelineUrl, 'utf8')) as {
+        lake: string;
+        bounds: { north: number; south: number; west: number; east: number };
+        coastalAprons?: unknown[];
+        structures?: unknown[];
+        mainlandWalls?: unknown[];
+      };
+      expect(data.lake).toBe(lake);
+      expect(data.coastalAprons?.length ?? 0).toBeGreaterThan(0);
+      expect(data.mainlandWalls?.length ?? 0).toBeGreaterThan(0);
+      expect(data.structures?.length ?? 0).toBeGreaterThan(0);
+
+      for (const s of ports.spawns.filter((sp) => sp.lake === lake)) {
+        expect(s.lat).toBeGreaterThanOrEqual(data.bounds.south);
+        expect(s.lat).toBeLessThanOrEqual(data.bounds.north);
+        expect(s.lon).toBeGreaterThanOrEqual(data.bounds.west);
+        expect(s.lon).toBeLessThanOrEqual(data.bounds.east);
+      }
+    }
+
+    const osmCacheUrl = new URL('../../data-pipeline/osm_canadian_ports.json', import.meta.url);
+    expect(existsSync(osmCacheUrl)).toBe(true);
+    const osmCache = JSON.parse(readFileSync(osmCacheUrl, 'utf8')) as Record<string, unknown>;
+    for (const key of ['superior-thunder-bay', 'ontario-toronto', 'ontario-welland', 'ontario-kingston']) {
+      expect(osmCache[key]).toBeDefined();
     }
   });
 });

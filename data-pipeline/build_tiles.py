@@ -11,7 +11,7 @@ import numpy as np
 import pyogrio
 from shapely import contains_xy, from_wkb
 
-from enc_config import ENC_CELLS, ENC_ROOT
+from enc_config import ENC_CELLS, ENC_ROOT, LAKE_ENC_CELLS
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = Path(__file__).resolve().parent / "raw"
@@ -22,10 +22,9 @@ LAKE_SPECS: dict[str, dict] = {
     "stclair": {
         "dataset": "erie",
         "north": 43.20,
-        "south": 42.26,
-        "west": -83.10,
+        "south": 41.90,
+        "west": -83.24,
         "east": -82.38,
-        "keep_all_tiles": True,
     },
     "soo": {
         "dataset": "superior",
@@ -317,6 +316,81 @@ def postprocess_soo_grid(
     return out
 
 
+def _erode_3x3(mask: np.ndarray) -> np.ndarray:
+    """Binary 3x3 erosion treating out-of-bounds as True."""
+    p = np.pad(mask, 1, constant_values=True)
+    return (
+        p[:-2, :-2] & p[:-2, 1:-1] & p[:-2, 2:]
+        & p[1:-1, :-2] & p[1:-1, 1:-1] & p[1:-1, 2:]
+        & p[2:, :-2] & p[2:, 1:-1] & p[2:, 2:]
+    )
+
+
+def _dilate_3x3(mask: np.ndarray) -> np.ndarray:
+    """Binary 3x3 dilation treating out-of-bounds as False."""
+    p = np.pad(mask, 1, constant_values=False)
+    return (
+        p[:-2, :-2] | p[:-2, 1:-1] | p[:-2, 2:]
+        | p[1:-1, :-2] | p[1:-1, 1:-1] | p[1:-1, 2:]
+        | p[2:, :-2] | p[2:, 1:-1] | p[2:, 2:]
+    )
+
+
+def _morph_opening(mask: np.ndarray, iters: int) -> np.ndarray:
+    """Morphological opening that removes features narrower than ~2*iters pixels."""
+    out = mask
+    for _ in range(iters):
+        out = _erode_3x3(out)
+    for _ in range(iters):
+        out = _dilate_3x3(out)
+    return out
+
+
+def _gaussian_blur_2d(arr: np.ndarray, sigma: float) -> np.ndarray:
+    """Separable zero-padded 2D Gaussian blur in pure NumPy."""
+    radius = max(2, int(math.ceil(3.0 * sigma)))
+    x = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-0.5 * (x / sigma) ** 2)
+    kernel /= kernel.sum()
+    h, w = arr.shape
+
+    padded_rows = np.pad(arr, ((radius, radius), (0, 0)), mode="constant", constant_values=0.0)
+    blur_v = np.zeros_like(arr, dtype=np.float32)
+    for idx, weight in enumerate(kernel):
+        blur_v += weight * padded_rows[idx : idx + h, :]
+
+    padded_cols = np.pad(blur_v, ((0, 0), (radius, radius)), mode="constant", constant_values=0.0)
+    out = np.zeros_like(arr, dtype=np.float32)
+    for idx, weight in enumerate(kernel):
+        out += weight * padded_cols[:, idx : idx + w]
+    return out
+
+
+def _bridge_canal_diagonals(
+    combined: np.ndarray,
+    canal_touch: np.ndarray,
+    frac: np.ndarray,
+) -> np.ndarray:
+    """Close 4-connected diagonal pinches along narrow canals using highest sub-pixel water coverage."""
+    bridged = combined.copy()
+    has_canal = canal_touch[:-1, :-1] | canal_touch[:-1, 1:] | canal_touch[1:, :-1] | canal_touch[1:, 1:]
+
+    p1 = combined[:-1, :-1] & combined[1:, 1:] & (~combined[:-1, 1:]) & (~combined[1:, :-1]) & has_canal
+    for r, c in zip(*np.nonzero(p1)):
+        if frac[r, c + 1] >= frac[r + 1, c]:
+            bridged[r, c + 1] = True
+        else:
+            bridged[r + 1, c] = True
+
+    p2 = combined[:-1, 1:] & combined[1:, :-1] & (~combined[:-1, :-1]) & (~combined[1:, 1:]) & has_canal
+    for r, c in zip(*np.nonzero(p2)):
+        if frac[r, c] >= frac[r + 1, c + 1]:
+            bridged[r, c] = True
+        else:
+            bridged[r + 1, c + 1] = True
+    return bridged
+
+
 def apply_enc_chart_data(
     sub: np.ndarray,
     ul_lat: float,
@@ -324,92 +398,200 @@ def apply_enc_chart_data(
     ydim: float,
     xdim: float,
     nodata: float,
+    cells: tuple[str, ...] = ENC_CELLS,
 ) -> np.ndarray:
-    """Apply official ENC land, dredged-depth, and sounding features to St. Clair tiles."""
+    """Apply official ENC land, dredged-depth, and sounding features to lake bathymetry."""
     rows, cols = sub.shape
     out = sub.copy()
     south = ul_lat - (rows - 1) * ydim
     east = ul_lon + (cols - 1) * xdim
     raster_bounds = (ul_lon, south, east, ul_lat)
-    layers: dict[str, list[tuple[str, object, dict[str, object]]]] = {
-        "DEPARE": [],
-        "LNDARE": [],
-        "DRGARE": [],
-        "SOUNDG": [],
-    }
 
-    for cell in ENC_CELLS:
-        path = ENC_ROOT / cell / f"{cell}.000"
-        if not path.exists():
-            raise FileNotFoundError(f"Missing NOAA ENC {path}. Run fetch_bathymetry.py --lake stclair first.")
-        available = {str(row[0]) for row in pyogrio.list_layers(path)}
-        for layer in layers:
-            if layer not in available:
-                continue
-            meta, _, geometries, columns = pyogrio.raw.read(path, layer=layer, bbox=raster_bounds)
-            fields = list(meta["fields"])
-            for feature_idx, geometry_wkb in enumerate(geometries):
-                if geometry_wkb is None:
-                    continue
-                geometry = from_wkb(geometry_wkb)
-                if geometry.is_empty:
-                    continue
-                properties = {name: values[feature_idx] for name, values in zip(fields, columns)}
-                layers[layer].append((cell, geometry, properties))
+    drval1_grid = np.zeros((rows, cols), dtype=np.float32)
+    drgare_mask = np.zeros((rows, cols), dtype=bool)
+    lnd_mask = np.zeros((rows, cols), dtype=bool)
+    soundg_grid = np.zeros((rows, cols), dtype=np.float32)
 
-    def cells_for(geometry: object) -> tuple[int, int, int, int, np.ndarray] | None:
+    # Preserve narrow recreational boat canals on fine 1-arc-sec grids via 3x3 sub-sampling (~10 m).
+    preserve_canals = ydim <= 0.0004
+    sub_n = 3
+    s_rows, s_cols = rows * sub_n, cols * sub_n
+    s_ydim, s_xdim = ydim / sub_n, xdim / sub_n
+    # Offset upper-left by one sub-cell so index (r*3 + 1, c*3 + 1) lands on exact cell center (r, c).
+    s_ul_lat = ul_lat + s_ydim
+    s_ul_lon = ul_lon - s_xdim
+    sub_state = np.zeros((s_rows, s_cols), dtype=np.int8) if preserve_canals else None
+
+    def cells_for(
+        geometry: object,
+        g_rows: int,
+        g_cols: int,
+        g_ul_lat: float,
+        g_ul_lon: float,
+        g_ydim: float,
+        g_xdim: float,
+    ) -> tuple[int, int, int, int, np.ndarray] | None:
         min_lon, min_lat, max_lon, max_lat = geometry.bounds
-        c0 = max(0, int(math.floor((min_lon - ul_lon) / xdim)))
-        c1 = min(cols - 1, int(math.ceil((max_lon - ul_lon) / xdim)))
-        r0 = max(0, int(math.floor((ul_lat - max_lat) / ydim)))
-        r1 = min(rows - 1, int(math.ceil((ul_lat - min_lat) / ydim)))
+        c0 = max(0, int(math.floor((min_lon - g_ul_lon) / g_xdim)))
+        c1 = min(g_cols - 1, int(math.ceil((max_lon - g_ul_lon) / g_xdim)))
+        r0 = max(0, int(math.floor((g_ul_lat - max_lat) / g_ydim)))
+        r1 = min(g_rows - 1, int(math.ceil((g_ul_lat - min_lat) / g_ydim)))
         if r1 < r0 or c1 < c0:
             return None
-        lon_grid = ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * xdim
-        lat_grid = ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * ydim
+        lon_grid = g_ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * g_xdim
+        lat_grid = g_ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * g_ydim
         return r0, r1, c0, c1, contains_xy(geometry, lon_grid, lat_grid)
 
-    # DRVAL1 is the charted minimum for the depth area; later US5 cells override general cells.
-    for _, geometry, properties in layers["DEPARE"]:
-        depth = properties.get("DRVAL1")
-        if depth is None or not math.isfinite(float(depth)):
-            continue
-        raster_cells = cells_for(geometry)
-        if raster_cells is None:
-            continue
-        r0, r1, c0, c1, mask = raster_cells
-        patch = out[r0 : r1 + 1, c0 : c1 + 1]
-        patch[mask] = -max(float(depth), 0.1)
-
-    for _, geometry, properties in layers["DRGARE"]:
-        depth = properties.get("DRVAL1")
-        if depth is None or not math.isfinite(float(depth)):
-            continue
-        raster_cells = cells_for(geometry)
-        if raster_cells is None:
-            continue
-        r0, r1, c0, c1, mask = raster_cells
-        patch = out[r0 : r1 + 1, c0 : c1 + 1]
-        patch[mask] = -float(depth)
-
-    for _, geometry, _ in layers["SOUNDG"]:
-        points = geometry.geoms if hasattr(geometry, "geoms") else (geometry,)
-        for point in points:
-            if not point.has_z or not math.isfinite(float(point.z)):
+    # Process coarse US4 cells completely before detailed US5 harbor cells so US4 LNDARE
+    # cannot overwrite narrow US5 canals/coves while LNDARE stays authoritative within each scale.
+    for scale_prefix in ("US4", "US5"):
+        layers: dict[str, list[tuple[object, dict[str, object]]]] = {
+            "DEPARE": [],
+            "LNDARE": [],
+            "SLCONS": [],
+            "DRGARE": [],
+            "SOUNDG": [],
+        }
+        for cell in cells:
+            if not cell.startswith(scale_prefix):
                 continue
-            row = int(round((ul_lat - point.y) / ydim))
-            col = int(round((point.x - ul_lon) / xdim))
-            if 0 <= row < rows and 0 <= col < cols:
-                out[row, col] = -float(point.z)
+            path = ENC_ROOT / cell / f"{cell}.000"
+            if not path.exists():
+                raise FileNotFoundError(f"Missing NOAA ENC {path}. Run fetch_bathymetry.py --lake stclair first.")
+            available = {str(row[0]) for row in pyogrio.list_layers(path)}
+            for layer in layers:
+                if layer not in available:
+                    continue
+                meta, _, geometries, columns = pyogrio.raw.read(path, layer=layer, bbox=raster_bounds)
+                fields = list(meta["fields"])
+                for feature_idx, geometry_wkb in enumerate(geometries):
+                    if geometry_wkb is None:
+                        continue
+                    geometry = from_wkb(geometry_wkb)
+                    if geometry.is_empty:
+                        continue
+                    if layer == "SLCONS" and geometry.geom_type not in ("Polygon", "MultiPolygon"):
+                        continue
+                    properties = {name: values[feature_idx] for name, values in zip(fields, columns)}
+                    layers[layer].append((geometry, properties))
 
-    # Land is authoritative over generalized depths, dredged polygons, and soundings.
-    for _, geometry, _ in layers["LNDARE"]:
-        raster_cells = cells_for(geometry)
-        if raster_cells is None:
-            continue
-        r0, r1, c0, c1, mask = raster_cells
-        patch = out[r0 : r1 + 1, c0 : c1 + 1]
-        patch[mask] = np.maximum(patch[mask], 1.8)
+        # DRVAL1 is the charted minimum for the depth area.
+        for geometry, properties in layers["DEPARE"]:
+            depth = properties.get("DRVAL1")
+            if depth is None or not math.isfinite(float(depth)):
+                continue
+            safe_depth = max(float(depth), 0.1)
+            raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
+            if raster_cells is not None:
+                r0, r1, c0, c1, mask = raster_cells
+                out[r0 : r1 + 1, c0 : c1 + 1][mask] = -safe_depth
+                drval1_grid[r0 : r1 + 1, c0 : c1 + 1][mask] = safe_depth
+                drgare_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = False
+                lnd_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = False
+                soundg_grid[r0 : r1 + 1, c0 : c1 + 1][mask] = 0.0
+            if sub_state is not None:
+                sub_cells = cells_for(geometry, s_rows, s_cols, s_ul_lat, s_ul_lon, s_ydim, s_xdim)
+                if sub_cells is not None:
+                    sr0, sr1, sc0, sc1, smask = sub_cells
+                    sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
+
+        for geometry, properties in layers["DRGARE"]:
+            depth = properties.get("DRVAL1")
+            if depth is None or not math.isfinite(float(depth)):
+                continue
+            raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
+            if raster_cells is not None:
+                r0, r1, c0, c1, mask = raster_cells
+                out[r0 : r1 + 1, c0 : c1 + 1][mask] = -float(depth)
+                drgare_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = True
+                lnd_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = False
+            if sub_state is not None:
+                sub_cells = cells_for(geometry, s_rows, s_cols, s_ul_lat, s_ul_lon, s_ydim, s_xdim)
+                if sub_cells is not None:
+                    sr0, sr1, sc0, sc1, smask = sub_cells
+                    sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
+
+        for geometry, _ in layers["SOUNDG"]:
+            points = geometry.geoms if hasattr(geometry, "geoms") else (geometry,)
+            for point in points:
+                if not point.has_z or not math.isfinite(float(point.z)):
+                    continue
+                row = int(round((ul_lat - point.y) / ydim))
+                col = int(round((point.x - ul_lon) / xdim))
+                if 0 <= row < rows and 0 <= col < cols:
+                    z = float(point.z)
+                    soundg_grid[row, col] = z
+                    if not drgare_mask[row, col]:
+                        out[row, col] = -z
+
+        # Solid shoreline structures (breakwaters, dikes, piers) stay clear of dredged channels;
+        # LNDARE remains authoritative within this scale band.
+        for geometry, _ in layers["SLCONS"]:
+            raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
+            if raster_cells is not None:
+                r0, r1, c0, c1, mask = raster_cells
+                safe_mask = mask & (~drgare_mask[r0 : r1 + 1, c0 : c1 + 1])
+                patch = out[r0 : r1 + 1, c0 : c1 + 1]
+                patch[safe_mask] = np.maximum(patch[safe_mask], 1.8)
+                lnd_mask[r0 : r1 + 1, c0 : c1 + 1][safe_mask] = True
+            if sub_state is not None:
+                sub_cells = cells_for(geometry, s_rows, s_cols, s_ul_lat, s_ul_lon, s_ydim, s_xdim)
+                if sub_cells is not None:
+                    sr0, sr1, sc0, sc1, smask = sub_cells
+                    sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 2
+
+        for geometry, _ in layers["LNDARE"]:
+            raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
+            if raster_cells is not None:
+                r0, r1, c0, c1, mask = raster_cells
+                patch = out[r0 : r1 + 1, c0 : c1 + 1]
+                patch[mask] = np.maximum(patch[mask], 1.8)
+                lnd_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = True
+            if sub_state is not None:
+                sub_cells = cells_for(geometry, s_rows, s_cols, s_ul_lat, s_ul_lon, s_ydim, s_xdim)
+                if sub_cells is not None:
+                    sr0, sr1, sc0, sc1, smask = sub_cells
+                    sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 2
+
+    # Smoothly reconstruct deep natural river channels from charted SOUNDG points (e.g., Downtown Detroit
+    # where DEPARE DRVAL1 is 5.4 m over a 10-15 m natural fairway) without altering DRGARE or shoals.
+    deep_natural = (drval1_grid >= 5.0) & (~drgare_mask) & (~lnd_mask)
+    deep_snd = (soundg_grid >= 5.0) & (~lnd_mask)
+    if deep_natural.any() and deep_snd.any():
+        sigma_cells = max(1.5, 135.0 / (ydim * 111_320.0))
+        radius = max(2, int(math.ceil(3.0 * sigma_cells)))
+        dn_rows, dn_cols = np.nonzero(deep_natural)
+        br0 = max(0, int(dn_rows.min()) - radius)
+        br1 = min(rows, int(dn_rows.max()) + radius + 1)
+        bc0 = max(0, int(dn_cols.min()) - radius)
+        bc1 = min(cols, int(dn_cols.max()) + radius + 1)
+        snd_patch = np.where(deep_snd[br0:br1, bc0:bc1], soundg_grid[br0:br1, bc0:bc1], 0.0).astype(np.float32)
+        den_patch = deep_snd[br0:br1, bc0:bc1].astype(np.float32)
+        num = _gaussian_blur_2d(snd_patch, sigma_cells)
+        den = _gaussian_blur_2d(den_patch, sigma_cells)
+        dn_sub = deep_natural[br0:br1, bc0:bc1]
+        valid_sub = dn_sub & (den > 1e-4)
+        interp_depth = np.maximum(num[valid_sub] / den[valid_sub], drval1_grid[br0:br1, bc0:bc1][valid_sub])
+        out_patch = out[br0:br1, bc0:bc1]
+        out_patch[valid_sub] = np.minimum(out_patch[valid_sub], -interp_depth)
+        exact_sub = dn_sub & deep_snd[br0:br1, bc0:bc1]
+        out_patch[exact_sub] = np.minimum(out_patch[exact_sub], -soundg_grid[br0:br1, bc0:bc1][exact_sub])
+
+    if sub_state is not None:
+        water_sub = sub_state == 1
+        wide_sub = _morph_opening(water_sub, iters=3)
+        narrow_sub = water_sub & (~wide_sub)
+
+        water_3d = water_sub.reshape(rows, sub_n, cols, sub_n)
+        narrow_3d = narrow_sub.reshape(rows, sub_n, cols, sub_n)
+        center_water = water_3d[:, 1, :, 1]
+        canal_touch = narrow_3d.any(axis=(1, 3))
+        frac = water_3d.mean(axis=(1, 3))
+
+        bridged = _bridge_canal_diagonals(center_water | canal_touch, canal_touch, frac)
+        canal_carve = (bridged & (~center_water)) | (canal_touch & (out > -1.2) & (out < 0))
+        out[canal_carve] = -1.2
+
     return out
 
 
@@ -471,8 +653,8 @@ def build_lake(lake: str) -> None:
 
     if spec.get("soo_postprocess"):
         sub = postprocess_soo_grid(sub, ul_lat, ul_lon, ydim, xdim, nodata)
-    if lake in ("stclair", "huron"):
-        sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata)
+    if lake in LAKE_ENC_CELLS:
+        sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata, cells=LAKE_ENC_CELLS[lake])
 
     valid_mask = sub != nodata
     valid_vals = sub[valid_mask]
@@ -497,6 +679,7 @@ def build_lake(lake: str) -> None:
 
     tile_rows = math.ceil(rows / TILE_SIZE)
     tile_cols = math.ceil(cols / TILE_SIZE)
+    coast_margin = max(COAST_MARGIN_CELLS, int(round(COAST_MARGIN_CELLS * (0.0008333333 / ydim))))
     out_dir = OUT_ROOT / lake
     out_dir.mkdir(parents=True, exist_ok=True)
     for old_tile in out_dir.glob("t_*.bin"):
@@ -508,14 +691,14 @@ def build_lake(lake: str) -> None:
     for tr in range(tile_rows):
         rs = tr * TILE_SIZE
         re = min(rows, rs + TILE_SIZE)
-        wr0 = max(0, rs - COAST_MARGIN_CELLS)
-        wr1 = min(rows, re + COAST_MARGIN_CELLS)
+        wr0 = max(0, rs - coast_margin)
+        wr1 = min(rows, re + coast_margin)
         for tc in range(tile_cols):
             cs = tc * TILE_SIZE
             ce = min(cols, cs + TILE_SIZE)
             if not keep_all:
-                wc0 = max(0, cs - COAST_MARGIN_CELLS)
-                wc1 = min(cols, ce + COAST_MARGIN_CELLS)
+                wc0 = max(0, cs - coast_margin)
+                wc1 = min(cols, ce + coast_margin)
                 if not water_mask[wr0:wr1, wc0:wc1].any():
                     mask_bits.append("0")
                     continue

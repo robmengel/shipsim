@@ -5,6 +5,7 @@ import { Environment } from '../../src/sim/environment/Environment';
 import { WEATHER_IDS, WEATHER_PRESETS } from '../../src/sim/environment/Weather';
 import { buildWaveComponents, sampleWave, shoreWaveAttenuation } from '../../src/sim/environment/Waves';
 import { Vessel } from '../../src/sim/vessel/Vessel';
+import { applyLoadCondition } from '../../src/sim/vessel/Loading';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
 
@@ -205,5 +206,45 @@ describe('seakeeping & hull-girder breakup', () => {
     expect(huronChannel.rmsPitchDeg).toBeLessThan(0.4);
     expect(huronBeam.rmsRollDeg).toBeLessThan(0.8);
     expect(clairBeam.rmsRollDeg).toBeGreaterThan(huronBeam.rmsRollDeg * 2);
+  });
+
+  it('200-ft MV Clair Runner rides full ahead into Moderate (3.6 ft) and Rough (8 ft) head seas without breaking up or sinking', () => {
+    const runHeadSeas = (weatherId: 'moderate' | 'rough', vesselDef: VesselDefinition) => {
+      const env = new Environment(weatherId, 515);
+      const headDeg = env.preset.windFromDeg;
+      const v = new Vessel(`clair-${weatherId}`, vesselDef, {
+        east: 0,
+        north: 0,
+        psi: headDeg * DEG,
+        u: 9.5 * KNOT,
+        v: 0,
+        r: 0,
+      });
+      v.setInput({ throttle: 1, rudder: 0, thruster: 0 });
+      let peakStress = 0;
+      for (let i = 0; i < 180 / DT; i++) {
+        v.step(DT, geo, null, env, i * DT);
+        if (v.damage.girderStress > peakStress) peakStress = v.damage.girderStress;
+      }
+      return {
+        peakStress,
+        fatigue: v.damage.structuralFatigue,
+        hullIntegrity: v.damage.hullIntegrity,
+        isBroken: v.damage.isBroken,
+        isSunk: v.damage.isSunk,
+      };
+    };
+
+    const modLoaded = runHeadSeas('moderate', clairDef);
+    const modBallast = runHeadSeas('moderate', applyLoadCondition(clairDef, 'ballast'));
+    const roughLoaded = runHeadSeas('rough', clairDef);
+
+    for (const res of [modLoaded, modBallast, roughLoaded]) {
+      expect(res.isBroken).toBe(false);
+      expect(res.isSunk).toBe(false);
+      expect(res.fatigue).toBe(0);
+      expect(res.hullIntegrity).toBe(100);
+      expect(res.peakStress).toBeLessThan(0.85);
+    }
   });
 });

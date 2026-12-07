@@ -143,13 +143,26 @@ export function buildTerrainMesh(
       const b = a + 1;
       const c = a + nc;
       const d = c + 1;
-      // CCW winding from +Y: (a, c, b) and (b, c, d).
-      indices[k++] = a;
-      indices[k++] = c;
-      indices[k++] = b;
-      indices[k++] = b;
-      indices[k++] = c;
-      indices[k++] = d;
+      const flipForWater =
+        positions[a * 3 + 1]! < 0 &&
+        positions[d * 3 + 1]! < 0 &&
+        (positions[b * 3 + 1]! >= 0 || positions[c * 3 + 1]! >= 0);
+      // CCW winding from +Y: (a, c, d)+(a, d, b) when flipping along a-d, else (a, c, b)+(b, c, d).
+      if (flipForWater) {
+        indices[k++] = a;
+        indices[k++] = c;
+        indices[k++] = d;
+        indices[k++] = a;
+        indices[k++] = d;
+        indices[k++] = b;
+      } else {
+        indices[k++] = a;
+        indices[k++] = c;
+        indices[k++] = b;
+        indices[k++] = b;
+        indices[k++] = c;
+        indices[k++] = d;
+      }
     }
   }
 

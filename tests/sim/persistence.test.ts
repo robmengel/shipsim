@@ -60,6 +60,7 @@ function loadLakeField(lake: LakeId): DepthField {
   const df = new DepthField(manifest);
   for (let tr = 0; tr < manifest.tileRows; tr++) {
     for (let tc = 0; tc < manifest.tileCols; tc++) {
+      if (df.isTileOmitted(tr, tc)) continue;
       const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
       df.setTile(tr, tc, new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)));
     }

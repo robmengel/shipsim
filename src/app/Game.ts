@@ -254,16 +254,17 @@ export class Game {
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
-    this.chart.setIslands([], this.currentGeo);
+    this.chart.setShoreline(null, this.currentGeo);
+    this.chart.setBridges(spawn.lake, this.currentGeo);
     if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
     this.scene.setShoreline(null, this.currentGeo);
-    if (spawn.lake === 'stclair') {
-      void loadJson<ShorelineData>(assetUrl('data/shorelines/detroit.json'))
+    if (spawn.lake !== 'soo') {
+      void loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`))
         .then((data) => {
           if (gen === this.loadGen) {
             this.scene.setShoreline(data, this.currentGeo);
-            this.chart.setIslands(data.islands, this.currentGeo);
+            this.chart.setShoreline(data, this.currentGeo);
           }
         })
         .catch(() => {});
@@ -294,7 +295,7 @@ export class Game {
         this.currentWaterLevelM,
         restore?.world,
       ),
-      loader.init(tileCenter.lat, tileCenter.lon, VISUAL_RADIUS_DEG),
+      loader.init(tileCenter.lat, tileCenter.lon, spawn.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
     ]);
 
     if (gen !== this.loadGen) return;
@@ -306,10 +307,18 @@ export class Game {
     this.lastSaveMs = performance.now();
   }
 
+  private visualRadiusDeg(df: DepthField | null = this.depthField): number {
+    return df && df.manifest.dLat < 0.0005 ? 0.18 : VISUAL_RADIUS_DEG;
+  }
+
+  private recenterDistM(df: DepthField | null = this.depthField): number {
+    return df && df.manifest.dLat < 0.0005 ? 6_000 : RECENTER_DIST_M;
+  }
+
   private applyBathymetryWindow(lat: number, lon: number): void {
     if (!this.depthField) return;
     this.windowCenter = { lat, lon };
-    const bounds = this.depthField.getWindowBounds(lat, lon, VISUAL_RADIUS_DEG);
+    const bounds = this.depthField.getWindowBounds(lat, lon, this.visualRadiusDeg());
     this.scene.setBathymetry(this.depthField, this.currentGeo, this.currentWaterLevelM, bounds);
     this.chart.setBathymetry(this.depthField, this.currentGeo, this.currentWaterLevelM, bounds);
   }
@@ -374,9 +383,9 @@ export class Game {
     );
     if (this.depthField?.isWindowed()) {
       const distM = this.windowCenter ? this.approxDistM(this.windowCenter, spawn) : Infinity;
-      if (distM > 8_000) {
+      if (distM > Math.min(8_000, this.recenterDistM())) {
         const gen = this.loadGen;
-        await this.mainTileLoader?.loadAround(spawn.lat, spawn.lon, VISUAL_RADIUS_DEG);
+        await this.mainTileLoader?.loadAround(spawn.lat, spawn.lon, this.visualRadiusDeg());
         if (gen === this.loadGen) {
           this.applyBathymetryWindow(spawn.lat, spawn.lon);
         }
@@ -464,8 +473,8 @@ export class Game {
     const playerSnap = world?.vessels.find((v) => v.id === 'player');
     if (playerSnap && this.depthField?.isWindowed() && this.windowCenter) {
       const posLatLon = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
-      if (this.approxDistM(this.windowCenter, posLatLon) > RECENTER_DIST_M) {
-        this.mainTileLoader?.ensureAround(posLatLon.lat, posLatLon.lon, VISUAL_RADIUS_DEG);
+      if (this.approxDistM(this.windowCenter, posLatLon) > this.recenterDistM()) {
+        this.mainTileLoader?.ensureAround(posLatLon.lat, posLatLon.lon, this.visualRadiusDeg());
         this.applyBathymetryWindow(posLatLon.lat, posLatLon.lon);
       }
     }
@@ -487,9 +496,9 @@ export class Game {
     this.chart.clearTrail();
     this.bridge.reset();
     if (this.depthField?.isWindowed() && this.windowCenter) {
-      if (this.approxDistM(this.windowCenter, this.currentSpawn) > 8_000) {
+      if (this.approxDistM(this.windowCenter, this.currentSpawn) > Math.min(8_000, this.recenterDistM())) {
         const gen = this.loadGen;
-        void this.mainTileLoader?.loadAround(this.currentSpawn.lat, this.currentSpawn.lon, VISUAL_RADIUS_DEG).then(() => {
+        void this.mainTileLoader?.loadAround(this.currentSpawn.lat, this.currentSpawn.lon, this.visualRadiusDeg()).then(() => {
           if (gen === this.loadGen) this.applyBathymetryWindow(this.currentSpawn.lat, this.currentSpawn.lon);
         });
       }

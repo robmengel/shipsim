@@ -7,6 +7,8 @@ import type { DepthField, GridBounds } from '../../sim/bathymetry/DepthField';
 import { N_WAVE_COMPONENTS, type WaveComponent } from '../../sim/environment/Waves';
 import type { Geo } from '../../sim/world/Geo';
 
+const DEPTH_ENCODING_MAX_M = 12;
+
 const vert = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
@@ -33,7 +35,7 @@ void main() {
     vec2 buv = (baseWp.xz - uBathyBounds.xy) * uBathyBounds.zw;
     if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
       vec4 bathy = texture2D(uBathyTex, buv);
-      shoreAtten = smoothstep(0.3, 2.2, bathy.r * 10.0) * (1.0 - bathy.g);
+      shoreAtten = smoothstep(0.3, 2.2, bathy.r * 12.0) * (1.0 - bathy.g);
     }
   }
 
@@ -86,6 +88,8 @@ uniform float uHs;
 uniform vec4 uWaveA[MAX_WAVES];
 uniform vec4 uWaveB[MAX_WAVES];
 uniform vec3 uDeep;
+uniform vec3 uMidShoal;
+uniform vec3 uNearShore;
 uniform vec3 uHorizon;
 uniform vec3 uZenith;
 uniform vec3 uSunDir;
@@ -148,14 +152,12 @@ void main() {
     if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
       vec4 bathy = texture2D(uBathyTex, buv);
       if (bathy.g > 0.95) discard;
-      float depthM = bathy.r * 10.0;
+      float depthM = bathy.r * 12.0;
       shoreAtten = smoothstep(0.3, 2.2, depthM);
-      float shallowMask = 1.0 - smoothstep(1.0, 10.0, depthM);
-      float channelEdge = 1.0 - smoothstep(5.5, 10.5, depthM);
-      float shoal = max(shallowMask, channelEdge * 0.45);
-      vec3 midShoal = vec3(0.13, 0.32, 0.33);
-      vec3 nearShore = vec3(0.24, 0.38, 0.30);
-      vec3 shoalCol = mix(midShoal, nearShore, clamp((3.5 - depthM) / 2.2, 0.0, 1.0));
+      float shallowMask = 1.0 - smoothstep(0.8, 7.2, depthM);
+      float channelEdge = 1.0 - smoothstep(5.5, 9.2, depthM);
+      float shoal = max(shallowMask, channelEdge * 0.38);
+      vec3 shoalCol = mix(uMidShoal, uNearShore, 1.0 - smoothstep(0.8, 3.0, depthM));
       waterDeep = mix(uDeep, shoalCol, shoal);
     }
   }
@@ -301,7 +303,9 @@ export class Ocean {
       uHs: { value: 0 },
       uWaveA: { value: this.waveA },
       uWaveB: { value: this.waveB },
-      uDeep: { value: new THREE.Color('#0d2a36') },
+      uDeep: { value: new THREE.Color('#0d2d3b') },
+      uMidShoal: { value: new THREE.Color('#194a52') },
+      uNearShore: { value: new THREE.Color('#2f5c4e') },
       uHorizon: { value: new THREE.Color('#b8c8d4') },
       uZenith: { value: new THREE.Color('#4f7fa8') },
       uSunDir: { value: sunDir.clone() },
@@ -352,8 +356,8 @@ export class Ocean {
       for (let ic = 0; ic < cols; ic++) {
         const c = b.c0 + ic;
         const elev = df.sampleGrid(r, c);
-        const depth = elev === null ? 10 : Math.max(0, waterLevelM - elev);
-        const enc = Math.round(Math.min(Math.max(depth / 10, 0), 1) * 255);
+        const depth = elev === null ? DEPTH_ENCODING_MAX_M : Math.max(0, waterLevelM - elev);
+        const enc = Math.round(Math.min(Math.max(depth / DEPTH_ENCODING_MAX_M, 0), 1) * 255);
         const idx = (ir * cols + ic) * 4;
         pixels[idx] = enc;
         pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.55 ? 255 : 0;

@@ -66,17 +66,22 @@ export function evaluateHullGirder(
   }
 
   // Forefoot / bow-flare slamming adds dynamic whipping moment aligned with peak bending.
+  // Short, stiff hulls (L < 100 m) experience far less global 2-node whipping than long slender lakers.
   if (bowSlamSpeed > 1.8) {
     const slamFactor = Math.max(bowSlamSpeed - 1.8, 0) * (1 + Math.max(uMs, 0) / 3.2);
-    const mSlam = 0.022 * RHO_FRESH * G * B * L * L * Math.min(slamFactor, 3.6);
+    const whippingScale = clamp((L - 45) / 80, 0.25, 1.0);
+    const mSlam = 0.00225 * RHO_FRESH * G * B * L * L * D * whippingScale * Math.min(slamFactor, 3.6);
     mMid += (mMid >= 0 ? 1 : -1) * mSlam;
   }
 
   const ld = Math.max(L / Math.max(D, 1), 10);
+  // Structural girder capacity depends on moulded hull depth D (with a coastal scantling floor for
+  // shorter hulls), not variable cargo/ballast draft T.
+  const designDepth = Math.max(D, 6.2);
   const mAllow =
     def.structural?.designBendingMomentMNm !== undefined
       ? def.structural.designBendingMomentMNm * 1e6
-      : 0.0205 * RHO_FRESH * G * L * L * B * T * (12 / ld);
+      : 0.0115 * RHO_FRESH * G * L * L * B * designDepth * (12 / ld);
 
   const stressRatio = Math.abs(mMid) / Math.max(mAllow, 1);
   return {
