@@ -124,10 +124,25 @@ export interface WindageDef {
   lateralArea?: number;
 }
 
+export type HullRegime = 'displacement' | 'semi-displacement' | 'planing';
+
+export interface PlaningDef {
+  /** Hull hydrodynamic regime; defaults to 'displacement' unless specified. */
+  regime?: HullRegime;
+  /** Bottom deadrise angle at mid-to-aft planing surface (deg, default 14). */
+  deadriseDeg?: number;
+  /** Planing chine beam (m, defaults to dimensions.beam * 0.92). */
+  chineBeamM?: number;
+  /** Dynamic lift coefficient multiplier (default 1.0). */
+  liftFactor?: number;
+}
+
 export interface VesselDefinition {
   id: string;
   name: string;
   description?: string;
+  hullType?: HullRegime;
+  planing?: PlaningDef;
   dimensions: HullDimensions;
   /** Yaw radius of gyration as a fraction of length. */
   gyrationRadiusFrac: number;

@@ -65,9 +65,10 @@ export function stepSeakeeping(
   effectiveDraft: number,
   simTime: number,
   dt: number,
+  excludeWakeGroupId?: string,
 ): SeakeepingStepResult {
   const { length: L, beam: B } = def.dimensions;
-  if (env.waveComponents.length === 0) {
+  if (env.waveComponents.length === 0 && env.wakeSources.length === 0) {
     state.heave = 0;
     state.heaveVel = 0;
     state.pitch = 0;
@@ -117,8 +118,8 @@ export function stepSeakeeping(
 
     const hPort = depthField && geo ? depthField.sampleDepthLocal(geo, pe, pn) : null;
     const hStbd = depthField && geo ? depthField.sampleDepthLocal(geo, se, sn) : null;
-    const etaPort = env.sampleWave(pe, pn, simTime, hPort, smithDepth).eta;
-    const etaStbd = env.sampleWave(se, sn, simTime, hStbd, smithDepth).eta;
+    const etaPort = env.sampleWave(pe, pn, simTime, hPort, smithDepth, geo, excludeWakeGroupId).eta;
+    const etaStbd = env.sampleWave(se, sn, simTime, hStbd, smithDepth, geo, excludeWakeGroupId).eta;
     const etaCenter = 0.5 * (etaPort + etaStbd);
 
     stationEta[i] = etaCenter;
@@ -133,7 +134,7 @@ export function stepSeakeeping(
 
     if (i === SEAKEEPING_STATIONS - 2) {
       const hCenter = depthField && geo ? depthField.sampleDepthLocal(geo, cx, cy) : null;
-      const wSurf = env.sampleWave(cx, cy, simTime, hCenter, 0);
+      const wSurf = env.sampleWave(cx, cy, simTime, hCenter, 0, geo, excludeWakeGroupId);
       forefootSurfaceEta = wSurf.eta;
       forefootVelUp = wSurf.velUp;
       forefootSlopeLong = wSurf.slopeEast * sinH + wSurf.slopeNorth * cosH;
@@ -201,7 +202,7 @@ export function stepSeakeeping(
   // Added wave resistance opposing forward motion, stronger in head/bow seas.
   const waveComingFrom = wrapPi(env.waveDirTowardRad + Math.PI);
   const encounterAngle = wrapPi(waveComingFrom - heading);
-  const hs = env.preset.hsM;
+  const hs = env.localHsM(geo, east, north);
   const speedScale = Math.tanh(Math.abs(uMs) / 0.8) * Math.sign(uMs);
   const addedResistanceX =
     -0.35 *

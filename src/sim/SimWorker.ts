@@ -107,6 +107,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           type: 'ready',
           waveComponents: world!.env.waveComponents,
           hsM: world!.env.preset.hsM,
+          seed: world!.env.seed,
         });
         break;
       }
@@ -116,6 +117,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           if (msg.playerChoiceId !== undefined) initArgs.playerChoiceId = msg.playerChoiceId;
           if (msg.loadId !== undefined) initArgs.loadId = msg.loadId;
           if (msg.waterLevelM !== undefined) initArgs.waterLevelM = msg.waterLevelM;
+          if (msg.seed !== undefined) initArgs.seed = msg.seed;
           if (msg.tugBarge) {
             initArgs.tugBarge = msg.tugBarge;
             initArgs.vessel = undefined;
@@ -125,6 +127,12 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           }
           await tileLoader?.loadAround(msg.spawn.lat, msg.spawn.lon, TILE_RADIUS_DEG);
           build();
+          post({
+            type: 'waveField',
+            waveComponents: world!.env.waveComponents,
+            hsM: world!.env.preset.hsM,
+            seed: world!.env.seed,
+          });
         }
         break;
       }
@@ -164,11 +172,12 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         if (initArgs && world) {
           initArgs.weather = msg.weather;
           if (msg.seed !== undefined) initArgs.seed = msg.seed;
-          world.env.setWeather(initArgs.weather, initArgs.seed);
+          world.env.setWeather(initArgs.weather, initArgs.seed, world.lake);
           post({
             type: 'waveField',
             waveComponents: world.env.waveComponents,
             hsM: world.env.preset.hsM,
+            seed: world.env.seed,
           });
         }
         break;
@@ -202,8 +211,15 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
         break;
       case 'reset':
         if (initArgs) {
+          if (msg.seed !== undefined) initArgs.seed = msg.seed;
           await tileLoader?.loadAround(initArgs.spawn.lat, initArgs.spawn.lon, TILE_RADIUS_DEG);
           build();
+          post({
+            type: 'waveField',
+            waveComponents: world!.env.waveComponents,
+            hsM: world!.env.preset.hsM,
+            seed: world!.env.seed,
+          });
         }
         break;
     }

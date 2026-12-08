@@ -15,6 +15,7 @@ import { clamp } from './core/math';
 import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
+import { computeVesselWakeSource, type VesselWakeSource } from './hydro/WakePhysics';
 import { LockSystem, type LockVesselPose } from './locks/LockSystem';
 import { NpcManager, type NpcWorldHost } from './npc/NpcManager';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
@@ -69,7 +70,7 @@ export class World implements NpcWorldHost {
     this.loadId = loadId;
     this.depthField = depthField;
     if (this.depthField) this.depthField.waterLevel = waterLevelM;
-    this.env = new Environment(weather, seed);
+    this.env = new Environment(weather, seed, lake);
     this.lockSystem = lake === 'soo' ? new LockSystem() : null;
   }
 
@@ -129,7 +130,53 @@ export class World implements NpcWorldHost {
     this.refreshZeroStep();
   }
 
+  updateWakeSources(): void {
+    const suppressedBowIds = new Set<string>();
+    const unitMemberIds = new Set<string>();
+    for (const unit of this.units.values()) {
+      unitMemberIds.add(unit.tug.id);
+      unitMemberIds.add(unit.bargeId);
+      if (unit.isNotchCoupled) {
+        suppressedBowIds.add(unit.tug.id);
+        unit.tug.wakeGroupId = unit.id;
+        unit.barge.wakeGroupId = unit.id;
+      } else {
+        unit.tug.wakeGroupId = unit.tug.id;
+        unit.barge.wakeGroupId = unit.barge.id;
+      }
+    }
+
+    const sources: VesselWakeSource[] = [];
+    for (const v of this.vessels.values()) {
+      if (v.damage.isSunk) continue;
+      if (!unitMemberIds.has(v.id)) v.wakeGroupId = v.id;
+      const src = computeVesselWakeSource(
+        v.id,
+        v.wakeGroupId,
+        v.def,
+        v.state.east,
+        v.state.north,
+        v.state.psi,
+        v.state.u,
+        v.state.r,
+        v.act.rpm,
+        v.act.thruster,
+        v.depth,
+        suppressedBowIds.has(v.id),
+      );
+      if (
+        src.waveAmpM >= 0.005 ||
+        Math.abs(src.propWashSpeedMs) > 0.35 ||
+        Math.abs(src.thrusterJetVelMs) > 0.25
+      ) {
+        sources.push(src);
+      }
+    }
+    this.env.setWakeSources(sources);
+  }
+
   private refreshZeroStep(): void {
+    this.updateWakeSources();
     const unitVesselIds = new Set<string>();
     for (const unit of this.units.values()) {
       unitVesselIds.add(unit.tug.id);
@@ -406,6 +453,7 @@ export class World implements NpcWorldHost {
   step(dt: number): void {
     this.npcManager.update(dt, this);
     this.lockSystem?.step(dt, this.lockPoses());
+    this.updateWakeSources();
     const unitVesselIds = new Set<string>();
     const coupledPairs = new Set<string>();
     for (const unit of this.units.values()) {
@@ -425,12 +473,16 @@ export class World implements NpcWorldHost {
 
   snapshot(timeScale: number, paused: boolean): WorldSnapshot {
     const lockSnap = this.lockSystem ? this.lockSystem.snapshot(this.lockPoses()) : undefined;
+    const player = this.vessels.get('player');
+    const localHsM = player
+      ? this.env.localHsM(this.geo, player.state.east, player.state.north)
+      : this.env.preset.hsM;
     return {
       simTime: this.time,
       timeScale,
       paused,
       weatherId: this.env.preset.id,
-      hsM: this.env.preset.hsM,
+      hsM: localHsM,
       windKn: this.env.preset.windKn,
       windFromDeg: this.env.preset.windFromDeg,
       waterLevelM: this.waterLevelM,

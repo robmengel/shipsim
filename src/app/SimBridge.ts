@@ -30,6 +30,7 @@ interface Stamped {
 export interface WaveFieldInfo {
   waveComponents: WaveComponent[];
   hsM: number;
+  seed: number;
 }
 
 export class SimBridge {
@@ -57,6 +58,7 @@ export class SimBridge {
     playerChoiceId?: string,
     fleet?: NpcFleetEntry[],
     channelWaypoints?: { lat: number; lon: number }[],
+    seed?: number,
   ): Promise<WaveFieldInfo> {
     this.prev = this.curr = null;
     return new Promise((resolve) => {
@@ -73,6 +75,7 @@ export class SimBridge {
         weather,
         loadId,
         waterLevelM,
+        ...(seed !== undefined ? { seed } : {}),
         ...(restoreState ? { restoreState } : {}),
       });
     });
@@ -84,6 +87,7 @@ export class SimBridge {
     loadId?: LoadConditionId,
     waterLevelM?: number,
     playerChoiceId?: string,
+    seed?: number,
   ): void {
     this.prev = this.curr = null;
     this.send({
@@ -93,6 +97,7 @@ export class SimBridge {
       ...(target ? (isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }) : {}),
       loadId,
       waterLevelM,
+      ...(seed !== undefined ? { seed } : {}),
     });
   }
 
@@ -114,8 +119,8 @@ export class SimBridge {
     });
   }
 
-  setWeather(weather: WeatherId): void {
-    this.send({ type: 'setWeather', weather });
+  setWeather(weather: WeatherId, seed?: number): void {
+    this.send({ type: 'setWeather', weather, ...(seed !== undefined ? { seed } : {}) });
   }
 
   setLoad(loadId: LoadConditionId): void {
@@ -141,9 +146,9 @@ export class SimBridge {
   setPaused(paused: boolean): void {
     this.send({ type: 'setPaused', paused });
   }
-  reset(): void {
+  reset(seed?: number): void {
     this.prev = this.curr = null;
-    this.send({ type: 'reset' });
+    this.send({ type: 'reset', ...(seed !== undefined ? { seed } : {}) });
   }
 
   /** Latest raw snapshot (for HUD numbers). */
@@ -174,10 +179,14 @@ export class SimBridge {
         east: lerp(p.east, c.east, t),
         north: lerp(p.north, c.north, t),
         heading: lerpAngle(p.heading, c.heading, t),
+        u: lerp(p.u, c.u, t),
+        v: lerp(p.v, c.v, t),
+        r: lerp(p.r, c.r, t),
         heave: lerp(p.heave, c.heave, t),
         surfaceY: lerp(p.surfaceY, c.surfaceY, t),
         pitch: lerp(p.pitch, c.pitch, t),
         roll: lerp(p.roll, c.roll, t),
+        thruster: lerp(p.thruster, c.thruster, t),
         rudder: c.rudder.map((r, i) => lerp(p.rudder[i] ?? r, r, t)),
       };
     });
@@ -190,11 +199,11 @@ export class SimBridge {
   private onMessage(msg: WorkerToMain): void {
     switch (msg.type) {
       case 'ready':
-        this.readyResolve?.({ waveComponents: msg.waveComponents, hsM: msg.hsM });
+        this.readyResolve?.({ waveComponents: msg.waveComponents, hsM: msg.hsM, seed: msg.seed });
         this.readyResolve = null;
         break;
       case 'waveField':
-        this.onWaveField({ waveComponents: msg.waveComponents, hsM: msg.hsM });
+        this.onWaveField({ waveComponents: msg.waveComponents, hsM: msg.hsM, seed: msg.seed });
         break;
       case 'snapshot':
         this.prev = this.curr;

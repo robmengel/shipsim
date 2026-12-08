@@ -9,7 +9,7 @@ import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { DEG } from '../shared/units';
 import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
-import { WEATHER_IDS, WEATHER_PRESETS, type WeatherId } from '../sim/environment/Weather';
+import { WEATHER_MENU_IDS, WEATHER_PRESETS, type WeatherId } from '../sim/environment/Weather';
 import { SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
 import {
   LOAD_IDS,
@@ -81,6 +81,7 @@ export class Game {
   private currentSpawn!: PortSpawn;
   private currentGeo: Geo = new Geo(LAKE_ORIGINS[CONFIG.lake]);
   private currentWeatherId: WeatherId = CONFIG.defaultWeatherId;
+  private currentWeatherSeed: number = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
   private currentLoadId: LoadConditionId = CONFIG.defaultLoadId;
   private currentWaterLevelId: WaterLevelId = CONFIG.defaultWaterLevelId;
   private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
@@ -181,6 +182,9 @@ export class Game {
 
     if (restored) {
       this.currentWeatherId = restored.weatherId;
+      if (restored.weatherSeed !== undefined) {
+        this.currentWeatherSeed = restored.weatherSeed;
+      }
       this.currentLoadId = restored.loadId;
       this.currentWaterLevelId = restored.waterLevelId;
       this.currentWaterLevelM = WATER_LEVEL_BY_ID[restored.waterLevelId].offsetM;
@@ -201,7 +205,7 @@ export class Game {
     this.chart = new ChartOverlay(this.hud.root);
     if (window.innerWidth <= 600) this.chart.setVisible(false);
 
-    const weathers = WEATHER_IDS.map((id) => WEATHER_PRESETS[id]);
+    const weathers = WEATHER_MENU_IDS.map((id) => WEATHER_PRESETS[id]);
     const loads = LOAD_IDS.map((id) => LOAD_PRESETS[id]);
     this.menu = new Menu(
       this.hud.spawnSlot,
@@ -220,7 +224,8 @@ export class Game {
         onSelectSpawn: (s) => void this.respawn(s),
         onSelectWeather: (w) => {
           this.currentWeatherId = w.id;
-          this.bridge.setWeather(w.id);
+          const seed = this.rollWeatherSeed();
+          this.bridge.setWeather(w.id, seed);
           this.lastSaveMs = 0;
         },
         onSelectLoad: (l) => {
@@ -247,11 +252,17 @@ export class Game {
       if (document.visibilityState === 'hidden') this.saveSessionNow();
     });
 
-    this.bridge.onWaveField = (info) => this.scene.setWaveField(info.waveComponents, info.hsM);
+    this.bridge.onWaveField = (info) =>
+      this.scene.setWaveField(info.waveComponents, info.hsM, info.seed, this.currentSpawn.lake);
 
     await this.loadLake(spawn, restored ?? undefined);
 
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private rollWeatherSeed(): number {
+    this.currentWeatherSeed = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
+    return this.currentWeatherSeed;
   }
 
   private async loadLake(
@@ -317,6 +328,7 @@ export class Game {
         this.currentChoice.id,
         this.fleet,
         channel?.waypoints,
+        this.currentWeatherSeed,
       ),
       loader.init(tileCenter.lat, tileCenter.lon, spawn.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
       loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`)).catch(() => null),
@@ -326,7 +338,7 @@ export class Game {
 
     this.depthField = depthField;
     this.depthField.waterLevel = this.currentWaterLevelM;
-    this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM);
+    this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM, waveInfo.seed, spawn.lake);
     if (shorelineData) {
       this.scene.setShoreline(shorelineData, this.currentGeo);
       this.chart.setShoreline(shorelineData, this.currentGeo);
@@ -356,6 +368,7 @@ export class Game {
         spawnId: targetSpawn.id,
         lake: targetLake,
         weatherId: this.currentWeatherId,
+        weatherSeed: this.currentWeatherSeed,
         loadId: this.currentLoadId,
         waterLevelId: this.currentWaterLevelId,
         waterLevelM: this.currentWaterLevelM,
@@ -436,6 +449,7 @@ export class Game {
   private async respawn(spawn: PortSpawn): Promise<void> {
     clearPersistedSession();
     this.lastSaveMs = performance.now();
+    this.rollWeatherSeed();
     if (spawn.lake !== this.currentSpawn.lake) {
       await this.loadLake(spawn);
       return;
@@ -453,6 +467,7 @@ export class Game {
       this.currentLoadId,
       this.currentWaterLevelM,
       this.currentChoice.id,
+      this.currentWeatherSeed,
     );
     if (this.depthField?.isWindowed()) {
       const distM = this.windowCenter ? this.approxDistM(this.windowCenter, spawn) : Infinity;
@@ -576,7 +591,7 @@ export class Game {
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
-    this.bridge.reset();
+    this.bridge.reset(this.rollWeatherSeed());
     if (this.depthField?.isWindowed() && this.windowCenter) {
       if (this.approxDistM(this.windowCenter, this.currentSpawn) > Math.min(8_000, this.recenterDistM())) {
         const gen = this.loadGen;
@@ -597,6 +612,7 @@ export class Game {
       spawnId: this.currentSpawn.id,
       lake: this.currentSpawn.lake,
       weatherId: this.currentWeatherId,
+      weatherSeed: this.currentWeatherSeed,
       loadId: this.currentLoadId,
       waterLevelId: this.currentWaterLevelId,
       waterLevelM: this.currentWaterLevelM,

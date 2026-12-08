@@ -21,6 +21,7 @@ export interface PersistedSession {
   spawnId: string;
   lake: LakeId;
   weatherId: WeatherId;
+  weatherSeed?: number;
   loadId: LoadConditionId;
   waterLevelId: WaterLevelId;
   waterLevelM: number;
@@ -267,6 +268,11 @@ export function loadPersistedSession(
         .map(([e, n]) => [e, n]);
     }
 
+    const cleanWeatherSeed =
+      typeof parsed.weatherSeed === 'number' && Number.isFinite(parsed.weatherSeed)
+        ? (Math.floor(parsed.weatherSeed) >>> 0) || 1
+        : undefined;
+
     return {
       version: 1,
       savedAtMs: typeof parsed.savedAtMs === 'number' && Number.isFinite(parsed.savedAtMs) ? parsed.savedAtMs : 0,
@@ -274,6 +280,7 @@ export function loadPersistedSession(
       spawnId: parsed.spawnId!,
       lake: parsed.lake!,
       weatherId: parsed.weatherId,
+      ...(cleanWeatherSeed !== undefined ? { weatherSeed: cleanWeatherSeed } : {}),
       loadId: parsed.loadId,
       waterLevelId: parsed.waterLevelId,
       waterLevelM: WATER_LEVEL_BY_ID[parsed.waterLevelId].offsetM,

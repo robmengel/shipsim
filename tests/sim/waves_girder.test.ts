@@ -1,13 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEG, KNOT } from '../../src/shared/units';
+import { DEG, FOOT, KNOT, mToFt } from '../../src/shared/units';
 import { Environment } from '../../src/sim/environment/Environment';
-import { WEATHER_IDS, WEATHER_PRESETS } from '../../src/sim/environment/Weather';
+import {
+  computeLocalWaveHsM,
+  LAKE_MAX_HS_M,
+  SHELTERED_MAX_HS_M,
+  WEATHER_IDS,
+  WEATHER_MENU_IDS,
+  WEATHER_PRESETS,
+} from '../../src/sim/environment/Weather';
 import { buildWaveComponents, sampleWave, shoreWaveAttenuation } from '../../src/sim/environment/Waves';
+import {
+  computePlaningState,
+  computeVesselWakeSource,
+  computeWakeInteractionForces,
+  sampleSingleWake,
+} from '../../src/sim/hydro/WakePhysics';
 import { Vessel } from '../../src/sim/vessel/Vessel';
 import { applyLoadCondition } from '../../src/sim/vessel/Loading';
 import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
+import { World } from '../../src/sim/World';
+import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
 
 const huronDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
@@ -246,5 +260,307 @@ describe('seakeeping & hull-girder breakup', () => {
       expect(res.hullIntegrity).toBe(100);
       expect(res.peakStress).toBeLessThan(0.85);
     }
+  });
+});
+
+describe('smart lake weather & breakwall/river sheltering', () => {
+  it('never generates 20-footers in Lake St. Clair and enforces per-lake open-water wave height caps', () => {
+    const lakes = Object.keys(LAKE_MAX_HS_M) as LakeId[];
+    for (const lake of lakes) {
+      for (const id of WEATHER_MENU_IDS) {
+        for (let i = 0; i < 40; i++) {
+          const seed = 1000 + i * 7919;
+          const env = new Environment(id, seed, lake);
+          expect(env.preset.hsM).toBeGreaterThanOrEqual(0.08);
+          expect(env.preset.hsM).toBeLessThanOrEqual(LAKE_MAX_HS_M[lake] + 1e-9);
+        }
+      }
+    }
+
+    // Specifically sweep 200 smart-random seeds on Lake St. Clair (always <= 6.0 ft) vs Lake Superior storms.
+    let stcMinFt = Infinity;
+    let stcMaxFt = 0;
+    for (let i = 0; i < 200; i++) {
+      const seed = (i + 1) * 2654435761;
+      const stcAuto = new Environment('auto', seed, 'stclair');
+      const ft = stcAuto.preset.hsM / FOOT;
+      if (ft < stcMinFt) stcMinFt = ft;
+      if (ft > stcMaxFt) stcMaxFt = ft;
+      expect(ft).toBeLessThanOrEqual(6.05);
+    }
+    expect(stcMinFt).toBeLessThan(1.5);
+    expect(stcMaxFt).toBeGreaterThan(3.5);
+    expect(stcMaxFt).toBeLessThanOrEqual(6.05);
+
+    const supStorm = new Environment('storm', 909, 'superior');
+    expect(mToFt(supStorm.preset.hsM)).toBeGreaterThan(16);
+    expect(mToFt(supStorm.preset.hsM)).toBeLessThanOrEqual(20.05);
+
+    const sooStorm = new Environment('storm', 909, 'soo');
+    expect(mToFt(sooStorm.preset.hsM)).toBeLessThanOrEqual(4.05);
+  });
+
+  it('keeps rivers and behind-breakwall harbors randomized between 0 and 4 ft across all lakes', () => {
+    const shelteredPoints: { name: string; lake: LakeId; lat: number; lon: number }[] = [
+      { name: 'Downtown Detroit / Ambassador Bridge', lake: 'stclair', lat: 42.31611, lon: -83.06194 },
+      { name: 'Windmill Pt / Peche Island', lake: 'stclair', lat: 42.354266, lon: -82.931856 },
+      { name: 'St. Clair Cutoff', lake: 'stclair', lat: 42.525148, lon: -82.661555 },
+      { name: 'St. Clair River / Port Huron', lake: 'stclair', lat: 42.98167, lon: -82.41556 },
+      { name: 'Soo Locks', lake: 'soo', lat: 46.5026, lon: -84.349 },
+      { name: 'Toledo / Maumee River', lake: 'erie', lat: 41.695, lon: -83.46583 },
+      { name: 'Cleveland Harbor behind breakwall', lake: 'erie', lat: 41.508, lon: -81.708 },
+      { name: 'Buffalo Outer Harbor behind breakwall', lake: 'erie', lat: 42.868, lon: -78.888 },
+      { name: 'Mackinac Island harbor', lake: 'huron', lat: 45.847, lon: -84.618 },
+      { name: 'Chicago Harbor inside breakwall', lake: 'michigan', lat: 41.888, lon: -87.606 },
+      { name: 'Milwaukee Harbor inside breakwall', lake: 'michigan', lat: 43.025, lon: -87.892 },
+      { name: 'Duluth-Superior Harbor inside Minnesota Pt', lake: 'superior', lat: 46.768, lon: -92.1 },
+      { name: 'Toronto Inner Harbour', lake: 'ontario', lat: 43.635, lon: -79.375 },
+    ];
+
+    for (const pt of shelteredPoints) {
+      let minM = Infinity;
+      let maxM = 0;
+      const openHsM = LAKE_MAX_HS_M[pt.lake];
+      for (let i = 0; i < 100; i++) {
+        const seed = 4242 + i * 104729;
+        const localHs = computeLocalWaveHsM(pt.lake, pt.lat, pt.lon, openHsM, seed);
+        expect(localHs, pt.name).toBeGreaterThanOrEqual(0);
+        expect(localHs, pt.name).toBeLessThanOrEqual(SHELTERED_MAX_HS_M + 1e-6);
+        if (localHs < minM) minM = localHs;
+        if (localHs > maxM) maxM = localHs;
+      }
+      expect(maxM - minM, `${pt.name} random spread`).toBeGreaterThan(0.35);
+    }
+  });
+
+  it('transitions smoothly from sheltered river/harbor to open lake and attenuates World wave physics & HUD Hs', () => {
+    // Open Lake Erie outside Cleveland breakwall should carry full open-lake seas while inside stays <= 4 ft.
+    const world = new World('erie', null, 'storm', 5151);
+    const openHs = world.env.preset.hsM;
+    expect(openHs).toBeGreaterThan(3.5);
+    expect(openHs).toBeLessThanOrEqual(LAKE_MAX_HS_M.erie);
+
+    const inside = computeLocalWaveHsM('erie', 41.508, -81.708, openHs, world.env.seed);
+    const entrance = computeLocalWaveHsM('erie', 41.525, -81.712, openHs, world.env.seed);
+    const openErie = computeLocalWaveHsM('erie', 41.54, -81.72, openHs, world.env.seed);
+    expect(inside).toBeLessThanOrEqual(SHELTERED_MAX_HS_M + 1e-6);
+    expect(entrance).toBeGreaterThan(inside);
+    expect(openErie).toBeCloseTo(openHs, 4);
+
+    // Spawn player inside Cleveland Harbor behind breakwall: HUD hsM and physical sampleWave must be sheltered.
+    world.spawnVessel('player', huronDef, { lat: 41.508, lon: -81.708, headingDeg: 0 });
+    const snapIn = world.snapshot(1, false);
+    expect(snapIn.hsM).toBeLessThanOrEqual(SHELTERED_MAX_HS_M + 1e-6);
+
+    const [inE, inN] = world.geo.toLocal({ lat: 41.508, lon: -81.708 });
+    const [outE, outN] = world.geo.toLocal({ lat: 41.6, lon: -81.7 });
+    let inRms = 0;
+    let outRms = 0;
+    for (let i = 0; i < 120; i++) {
+      const t = i * 0.25;
+      const sIn = world.env.sampleWave(inE, inN, t, 12, 0, world.geo).eta;
+      const sOut = world.env.sampleWave(outE, outN, t, 12, 0, world.geo).eta;
+      inRms += sIn * sIn;
+      outRms += sOut * sOut;
+    }
+    inRms = Math.sqrt(inRms / 120);
+    outRms = Math.sqrt(outRms / 120);
+    expect(inRms).toBeLessThan(outRms * 0.4);
+  });
+});
+
+describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () => {
+  it('generates Kelvin V-arm wakes, transverse stern waves, and prop wash when underway and zero wake at rest', () => {
+    const restSrc = computeVesselWakeSource('rest', 'rest', huronDef, 0, 0, 0, 0, 0, [0], 0, 20);
+    expect(restSrc.waveAmpM).toBe(0);
+    expect(restSrc.propWashSpeedMs).toBe(0);
+    expect(restSrc.thrusterJetVelMs).toBe(0);
+    const restSample = sampleSingleWake(restSrc, 0, -90, 5);
+    expect(restSample.eta).toBe(0);
+    expect(restSample.foam).toBe(0);
+
+    // Moving North (heading = 0) at 14.5 kn (~7.46 m/s) with ahead RPM in deep water vs shoal water.
+    const u = 14.5 * KNOT;
+    const movingSrc = computeVesselWakeSource(
+      'huron',
+      'huron',
+      huronDef,
+      0,
+      0,
+      0,
+      u,
+      0,
+      [huronDef.driveUnits[0]!.propeller.maxRpm],
+      0,
+      300,
+    );
+    expect(movingSrc.waveAmpM).toBeGreaterThan(0.15);
+    expect(movingSrc.wakeAngleRad / DEG).toBeCloseTo(19.47, 0);
+    const shoalSrc = computeVesselWakeSource('huron-shoal', 'huron-shoal', huronDef, 0, 0, 0, u, 0, [0], 0, 11);
+    expect(shoalSrc.wakeAngleRad / DEG).toBeGreaterThan(23);
+    expect(movingSrc.transverseRatio).toBeGreaterThan(0.9);
+    expect(movingSrc.propWashSpeedMs).toBeGreaterThan(4.0);
+
+    // Sample on the starboard Kelvin cusp line ~150 m astern of the bow (y ≈ y0 + s*tan(alpha)).
+    const sBow = 150;
+    const northArm = 0.48 * huronDef.dimensions.length - sBow;
+    const eastArm = 0.36 * huronDef.dimensions.beam + sBow * Math.tan(movingSrc.wakeAngleRad);
+    const armSample = sampleSingleWake(movingSrc, eastArm, northArm, 10);
+    expect(Math.abs(armSample.eta) + Math.abs(armSample.slopeEast)).toBeGreaterThan(0.05);
+    expect(armSample.foam).toBeGreaterThan(0.1);
+
+    // Propeller slipstream directly astern pushes water southward (-north when heading 0).
+    const propSample = sampleSingleWake(movingSrc, 0, -0.55 * huronDef.dimensions.length - 15, 10);
+    expect(propSample.jetNorthMs).toBeLessThan(-1.0);
+    expect(propSample.foam).toBeGreaterThan(0.3);
+  });
+
+  it('generates Newton-3rd-law bow thruster lateral jet wakes, wave rings, and pushes nearby vessels', () => {
+    // Pushing bow to starboard (thrusterCmd = +1) ejects jet out the PORT (-east at heading 0) side.
+    const btX = huronDef.bowThruster!.x;
+    const srcPortJet = computeVesselWakeSource('bt', 'bt', huronDef, 0, 0, 0, 0, 0, [0], 1.0, 20);
+    expect(srcPortJet.thrusterJetVelMs).toBeLessThan(-2.0);
+
+    const onPort = sampleSingleWake(srcPortJet, -18, btX, 4.0);
+    const onStbd = sampleSingleWake(srcPortJet, 18, btX, 4.0);
+    expect(onPort.jetEastMs).toBeLessThan(-1.0);
+    expect(onPort.foam).toBeGreaterThan(0.25);
+    expect(Math.hypot(onPort.slopeEast, onPort.slopeNorth)).toBeGreaterThan(0.01);
+    expect(Math.abs(onStbd.jetEastMs)).toBeLessThan(0.05);
+
+    // Opposite thruster command (-1 -> push bow port) ejects jet to STARBOARD (+east).
+    const srcStbdJet = computeVesselWakeSource('bt2', 'bt2', huronDef, 0, 0, 0, 0, 0, [0], -1.0, 20);
+    expect(srcStbdJet.thrusterJetVelMs).toBeGreaterThan(2.0);
+    const onStbdOpposite = sampleSingleWake(srcStbdJet, 18, btX, 4.0);
+    expect(onStbdOpposite.jetEastMs).toBeGreaterThan(1.0);
+
+    // A small craft positioned off the port bow feels a lateral westward (-X / -east) push from the jet.
+    const forces = computeWakeInteractionForces(
+      clairDef.dimensions.length,
+      clairDef.dimensions.beam,
+      clairDef.dimensions.draft,
+      1_200_000,
+      -20,
+      btX,
+      0,
+      [srcPortJet],
+      4.0,
+      20,
+      'other',
+    );
+    expect(forces.Y).toBeLessThan(-500);
+  });
+
+  it('inter-vessel Kelvin wake rocks a nearby ship in World without self-waking itself', () => {
+    const world = new World('stclair', null, 'calm', 101);
+    // Clear wind/wave preset components to isolate pure wake-induced motion.
+    world.env.waveComponents = [];
+
+    const big = world.spawnVessel('player', fitzDef, {
+      lat: 42.442,
+      lon: -82.785,
+      headingDeg: 0,
+      speedKn: 14,
+    });
+    big.setInput({ throttle: 1, rudder: 0, thruster: 0 });
+    big.act.rpm[0] = fitzDef.driveUnits[0]!.propeller.maxRpm;
+
+    // Place small Clair Runner nearby in the starboard aft Kelvin wedge of Fitzgerald (~130 m astern, ~48 m stbd).
+    const smallLatLon = world.geo.toLatLon(big.state.east + 48, big.state.north - 130);
+    const small = world.spawnNpcVessel('npc:wake-target', clairDef, {
+      lat: smallLatLon.lat,
+      lon: smallLatLon.lon,
+      headingDeg: 0,
+      speedKn: 0,
+    });
+
+    let maxRollDeg = 0;
+    let maxHeaveM = 0;
+    for (let i = 0; i < Math.round(8 / DT); i++) {
+      world.step(DT);
+      maxRollDeg = Math.max(maxRollDeg, Math.abs(small.roll) / DEG);
+      maxHeaveM = Math.max(maxHeaveM, Math.abs(small.heave));
+    }
+
+    // Alone with no other vessels, self-wake exclusion must leave big ship completely level on calm water.
+    expect(Math.abs(big.roll)).toBeLessThan(1e-5);
+    expect(maxRollDeg).toBeGreaterThan(0.15);
+    expect(maxHeaveM).toBeGreaterThan(0.008);
+    expect(Math.hypot(small.state.u, small.state.v)).toBeGreaterThan(0.01);
+  });
+
+  it('transitions planing hulls onto plane with lift, bow-up trim, reduced drag, narrowed Mach wake, and suppressed transverse waves', () => {
+    const planingRunabout: VesselDefinition = {
+      ...clairDef,
+      id: 'planing-runabout',
+      name: 'Fast Patrol Planing Craft',
+      hullType: 'planing',
+      planing: {
+        regime: 'planing',
+        deadriseDeg: 16,
+        chineBeamM: 3.1,
+        liftFactor: 1.0,
+      },
+      dimensions: {
+        length: 11.0,
+        beam: 3.4,
+        draft: 0.75,
+        depth: 1.8,
+        blockCoefficient: 0.42,
+      },
+      resistance: {
+        wettedArea: 28,
+        Ct: 0.0042,
+        asternFactor: 1.8,
+      },
+      driveUnits: [
+        {
+          y: 0,
+          propeller: {
+            diameter: 0.55,
+            maxRpm: 2400,
+            rpmRate: 800,
+            kt: [0.52, -0.35, -0.12],
+            wakeFraction: 0.06,
+            thrustDeduction: 0.08,
+            asternFactor: 0.65,
+          },
+          rudder: clairDef.driveUnits[0]!.rudder,
+        },
+      ],
+    };
+
+    const dispState = computePlaningState(planingRunabout, 2.0, 0.75, 20);
+    expect(dispState.fnL).toBeLessThan(0.25);
+    expect(dispState.planingFactor).toBeLessThan(0.01);
+    expect(dispState.transverseRatio).toBe(1);
+    expect(dispState.wakeAngleRad / DEG).toBeCloseTo(19.47, 0);
+
+    // At 30 knots (~15.43 m/s) on an 11 m hull -> Fn_L ≈ 1.48 > 1.0 -> fully on plane.
+    const fastSpeed = 30 * KNOT;
+    const planeState = computePlaningState(planingRunabout, fastSpeed, 0.75, 20);
+    expect(planeState.fnL).toBeGreaterThan(1.0);
+    expect(planeState.planingFactor).toBeGreaterThan(0.8);
+    expect(planeState.dynamicLiftM).toBeGreaterThan(0.2);
+    expect(planeState.planingTrimRad / DEG).toBeGreaterThan(1.5);
+    expect(planeState.dragScale).toBeLessThan(0.75);
+    expect(planeState.wakeAngleRad / DEG).toBeLessThan(12.0);
+    expect(planeState.transverseRatio).toBeLessThan(0.15);
+    expect(planeState.roosterTailStrength).toBeGreaterThan(0.7);
+
+    // Step actual Vessel at planing speed and confirm positive upward heave lift and bow-up pitch.
+    const boat = new Vessel('fast-boat', planingRunabout, {
+      east: 0,
+      north: 0,
+      psi: 0,
+      u: fastSpeed,
+      v: 0,
+      r: 0,
+    });
+    boat.setInput({ throttle: 0.85, rudder: 0, thruster: 0 });
+    boat.act.rpm[0] = 2000;
+    boat.step(DT);
+    expect(boat.heave).toBeGreaterThan(0.2);
+    expect(boat.pitch / DEG).toBeGreaterThan(1.5);
   });
 });

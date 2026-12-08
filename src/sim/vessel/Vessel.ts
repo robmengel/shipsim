@@ -24,6 +24,11 @@ import {
 } from '../hydro/Seakeeping';
 import { DEEP_WATER_MULTIPLIERS, shallowWaterMultipliers, type ShallowMultipliers } from '../hydro/ShallowWater';
 import { computeSquat, ZERO_SQUAT } from '../hydro/Squat';
+import {
+  computePlaningState,
+  computeWakeInteractionForces,
+  type PlaningHydroState,
+} from '../hydro/WakePhysics';
 import { computePistonDragMultiplier } from '../locks/LockPhysics';
 import type { LockSystem } from '../locks/LockSystem';
 import type { Geo } from '../world/Geo';
@@ -62,6 +67,7 @@ export interface GroundingStepContext {
 export interface EnvStepContext {
   wind: WindSample;
   addedResistanceX: number;
+  wakeForces: Forces3;
 }
 
 export interface LockStepContext {
@@ -77,6 +83,7 @@ export interface StepContext {
   envCtx: EnvStepContext | null;
   lockCtx: LockStepContext | null;
   sea: SeakeepingStepResult | null;
+  planing: PlaningHydroState;
   girderStress: number;
   girderHogging: boolean;
   effectiveDraft: number;
@@ -99,6 +106,7 @@ export class Vessel {
   input: ControlInput = { ...NEUTRAL_INPUT };
   damage: DamageState = createDamageState();
   seakeeping: SeakeepingState = createSeakeepingState();
+  wakeGroupId: string;
 
   depth: number | null = null;
   ukc: number | null = null;
@@ -113,6 +121,7 @@ export class Vessel {
     readonly def: VesselDefinition,
     initial: VesselState,
   ) {
+    this.wakeGroupId = id;
     const { length: L, beam: B, draft: d, blockCoefficient: Cb } = def.dimensions;
     this.L = L;
     this.B = B;
@@ -178,6 +187,7 @@ export class Vessel {
 
     const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
     const effectiveDraft = designDraft + floodSinkage;
+    const planing = computePlaningState(this.def, st.u, effectiveDraft, this.depth);
 
     let waveHeave = 0;
     let wavePitch = 0;
@@ -186,6 +196,23 @@ export class Vessel {
     let envCtx: EnvStepContext | null = null;
     let girderStress = 0;
     let girderHogging = true;
+
+    const wakeForces =
+      env && dt > 0 && env.wakeSources.length > 0
+        ? computeWakeInteractionForces(
+            this.L,
+            this.B,
+            effectiveDraft,
+            this.mass,
+            st.east,
+            st.north,
+            st.psi,
+            env.wakeSources,
+            simTime,
+            this.depth,
+            this.wakeGroupId,
+          )
+        : { X: 0, Y: 0, N: 0 };
 
     const waveAtten = lockWater ? lockWater.waveAtten : 1;
     if (env && dt > 0 && waveAtten > 0.01) {
@@ -202,6 +229,7 @@ export class Vessel {
         effectiveDraft,
         simTime,
         dt,
+        this.wakeGroupId,
       );
       waveHeave = sea.heave * waveAtten;
       wavePitch = sea.pitch * waveAtten;
@@ -209,6 +237,7 @@ export class Vessel {
       envCtx = {
         wind: env.sampleWind(simTime),
         addedResistanceX: sea.addedResistanceX * waveAtten,
+        wakeForces,
       };
       const girder = evaluateHullGirder(
         this.def,
@@ -225,13 +254,14 @@ export class Vessel {
       envCtx = {
         wind: env.sampleWind(simTime),
         addedResistanceX: 0,
+        wakeForces,
       };
     }
 
     let shallow = DEEP_WATER_MULTIPLIERS;
     let groundingCtx: GroundingStepContext | null = null;
-    let heaveMotion = waveHeave;
-    this.pitch = wavePitch;
+    let heaveMotion = waveHeave + planing.dynamicLiftM;
+    this.pitch = wavePitch + planing.planingTrimRad;
     this.roll = waveRoll;
 
     if (depthField && geo) {
@@ -254,15 +284,15 @@ export class Vessel {
       }
 
       const sq = this.depth !== null ? computeSquat(st.u, this.depth, effectiveDraft, Cb, this.L) : ZERO_SQUAT;
-      this.squat = sq.maxBowSquat;
+      this.squat = Math.max(0, sq.maxBowSquat - planing.dynamicLiftM);
 
       if (this.depth !== null) {
-        shallow = shallowWaterMultipliers(this.depth / effectiveDraft);
+        shallow = shallowWaterMultipliers(this.depth / Math.max(effectiveDraft - planing.dynamicLiftM, 0.2));
       }
 
       const geom = computeGroundingGeometry(
         sample,
-        effectiveDraft,
+        Math.max(effectiveDraft - planing.dynamicLiftM, 0.15),
         sq.meanSquat,
         sq.trimRad,
         this.L,
@@ -273,13 +303,13 @@ export class Vessel {
       );
       this.ukc = geom.minUkc;
 
-      heaveMotion = waveHeave - sq.meanSquat + geom.groundLift;
-      this.pitch = wavePitch + sq.trimRad + geom.groundPitch;
+      heaveMotion = waveHeave + planing.dynamicLiftM - sq.meanSquat + geom.groundLift;
+      this.pitch = wavePitch + planing.planingTrimRad + sq.trimRad + geom.groundPitch;
       this.roll = waveRoll + geom.groundRoll;
 
       groundingCtx = {
         sample,
-        effectiveDraft,
+        effectiveDraft: Math.max(effectiveDraft - planing.dynamicLiftM, 0.15),
         heaveMotion,
         pitch: this.pitch,
         roll: this.roll,
@@ -311,6 +341,7 @@ export class Vessel {
       envCtx,
       lockCtx,
       sea,
+      planing,
       girderStress,
       girderHogging,
       effectiveDraft,
@@ -452,14 +483,15 @@ export class Vessel {
     envCtx: EnvStepContext | null,
     hullDragScale = 1,
     lockCtx: LockStepContext | null = null,
+    planingDragScale = 1,
   ): Forces3 {
     const pistonScale = lockCtx ? lockCtx.pistonSurgeScale : 1;
-    const f = this.forces(u, v, r, shallow, hullDragScale * pistonScale);
+    const f = this.forces(u, v, r, shallow, hullDragScale * pistonScale * planingDragScale);
     if (envCtx) {
       const wf = windForces(this.def, psi, u, v, envCtx.wind.eastMs, envCtx.wind.northMs);
-      f.X += wf.X + envCtx.addedResistanceX * hullDragScale;
-      f.Y += wf.Y;
-      f.N += wf.N;
+      f.X += wf.X + envCtx.addedResistanceX * hullDragScale + envCtx.wakeForces.X;
+      f.Y += wf.Y + envCtx.wakeForces.Y;
+      f.N += wf.N + envCtx.wakeForces.N;
     }
     if (groundingCtx) {
       const gf = computeGroundingForces(
@@ -507,6 +539,7 @@ export class Vessel {
       ctx.envCtx,
       hullDragScale,
       ctx.lockCtx,
+      ctx.planing.dragScale,
     );
     if (extForce) {
       f.X += extForce.X;

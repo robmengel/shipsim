@@ -58,6 +58,7 @@ export type MainToWorker =
       tugBarge?: TugBargeSpawnConfig;
       loadId?: LoadConditionId;
       waterLevelM?: number;
+      seed?: number;
     }
   | {
       type: 'switchVessel';
@@ -76,10 +77,10 @@ export type MainToWorker =
   | { type: 'lockAction'; action: 'request' | 'toggleMoor' | 'select'; lockId?: LockId }
   | { type: 'setTimeScale'; timeScale: number }
   | { type: 'setPaused'; paused: boolean }
-  | { type: 'reset' };
+  | { type: 'reset'; seed?: number };
 
 export type WorkerToMain =
-  | { type: 'ready'; waveComponents: WaveComponent[]; hsM: number }
-  | { type: 'waveField'; waveComponents: WaveComponent[]; hsM: number }
+  | { type: 'ready'; waveComponents: WaveComponent[]; hsM: number; seed: number }
+  | { type: 'waveField'; waveComponents: WaveComponent[]; hsM: number; seed: number }
   | { type: 'snapshot'; snapshot: WorldSnapshot }
   | { type: 'error'; message: string };

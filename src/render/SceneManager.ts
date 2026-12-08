@@ -6,6 +6,7 @@ import type { CouplingSnapshot, LockComplexSnapshot, VesselSnapshot } from '../s
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import type { WaveComponent } from '../sim/environment/Waves';
 import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
+import { buildWakeSourcesFromSnapshots } from '../sim/hydro/WakePhysics';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { VesselDefinition } from '../sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from '../sim/world/Geo';
@@ -145,6 +146,9 @@ export class SceneManager {
   setLake(lake: LakeId): void {
     const wantsSoo = lake === 'soo';
     if (this.lake === lake && wantsSoo === Boolean(this.sooLocks) && this.bridgesBuiltForLake === lake) return;
+    if (this.lake !== lake) {
+      this.ocean.clearBathymetryCache();
+    }
     this.lake = lake;
     if (wantsSoo) {
       if (!this.sooLocks) {
@@ -231,11 +235,11 @@ export class SceneManager {
     this.scene.add(this.terrainMesh);
     this.shorelineSurfaces.setTerrainDraper(draper);
     this.shorelineRoads.setTerrainDraper(draper);
-    this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds);
+    this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds, this.lake);
   }
 
-  setWaveField(components: readonly WaveComponent[], hsM: number): void {
-    this.ocean.setWaveComponents(components, hsM);
+  setWaveField(components: readonly WaveComponent[], hsM: number, seed?: number, lake?: LakeId): void {
+    this.ocean.setWaveComponents(components, hsM, seed, lake ?? this.lake);
   }
 
   /** Places instanced lighted red nun / green can buoys along a channel polyline in local ENU coords. */
@@ -390,6 +394,14 @@ export class SceneManager {
     }
 
     this.sooLocks?.update(locks, simTime);
+    const wakeSources = buildWakeSourcesFromSnapshots(
+      vessels,
+      couplings,
+      this.defs,
+      camera.position.x,
+      -camera.position.z,
+    );
+    this.ocean.setWakeSources(wakeSources);
     this.shorelineSurfaces.updateCamera(camera);
     this.shorelineRoads.updateCamera(camera);
     this.shorelineBuildings.updateCamera(camera);
