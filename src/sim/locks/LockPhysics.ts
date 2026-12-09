@@ -3,12 +3,10 @@
 import { G } from '../../shared/units';
 import { clamp } from '../core/math';
 import {
-  SOO_AXIS_E,
-  SOO_AXIS_N,
-  SOO_STBD_E,
-  SOO_STBD_N,
+  type LockFrame,
+  SOO_LOCK_CONFIG,
   type WallSegment,
-  worldToLock,
+  worldToLockWithFrame,
 } from './SooLocksSpec';
 
 export interface LockWallForceResult {
@@ -72,12 +70,19 @@ export function computeLockWallForces(
   L: number,
   B: number,
   walls: readonly WallSegment[],
+  frame: LockFrame = SOO_LOCK_CONFIG,
 ): LockWallForceResult {
-  const [cs, ct] = worldToLock(east, north);
+  const [cs, ct] = worldToLockWithFrame(east, north, frame);
   const maxReach = 0.5 * L + 60;
-  if (Math.abs(cs) > 650 + maxReach || ct < -480 - maxReach || ct > 180 + maxReach) {
+  if (
+    Math.abs(cs) > frame.boundsS + maxReach ||
+    ct < frame.boundsTMin - maxReach ||
+    ct > frame.boundsTMax + maxReach
+  ) {
     return ZERO_WALL_FORCE;
   }
+
+  const { axisE, axisN, stbdE, stbdN } = frame;
 
   const sinP = Math.sin(psi);
   const cosP = Math.cos(psi);
@@ -109,15 +114,15 @@ export function computeLockWallForces(
     const py = yf * B;
     const pe = east + px * sinP + py * cosP;
     const pn = north + px * cosP - py * sinP;
-    const [ps, pt] = worldToLock(pe, pn);
+    const [ps, pt] = worldToLockWithFrame(pe, pn, frame);
 
     // Body velocity at perimeter station in ENU -> lock (vs, vt)
     const vxBody = u - r * py;
     const vyBody = v + r * px;
     const ve = vxBody * sinP + vyBody * cosP;
     const vn = vxBody * cosP - vyBody * sinP;
-    const vs = ve * SOO_AXIS_E + vn * SOO_AXIS_N;
-    const vt = ve * SOO_STBD_E + vn * SOO_STBD_N;
+    const vs = ve * axisE + vn * axisN;
+    const vt = ve * stbdE + vn * stbdN;
 
     for (const seg of walls) {
       const ds = seg.s1 - seg.s0;
@@ -175,8 +180,8 @@ export function computeLockWallForces(
       const ft = rawFn * seg.nt + ftMag * tt;
 
       // Convert lock force (fs, ft) -> ENU -> vessel body (Fx, Fy)
-      const fe = fs * SOO_AXIS_E + ft * SOO_STBD_E;
-      const fn = fs * SOO_AXIS_N + ft * SOO_STBD_N;
+      const fe = fs * axisE + ft * stbdE;
+      const fn = fs * axisN + ft * stbdN;
       const fx = fe * sinP + fn * cosP;
       const fy = fe * cosP - fn * sinP;
       const nTorque = px * fy - py * fx;

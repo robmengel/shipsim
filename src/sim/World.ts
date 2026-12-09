@@ -16,7 +16,9 @@ import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { computeVesselWakeSource, type VesselWakeSource } from './hydro/WakePhysics';
+import { CHICAGO_LOCK_CONFIG } from './locks/ChicagoLockSpec';
 import { LockSystem, type LockVesselPose } from './locks/LockSystem';
+import { SOO_LOCK_CONFIG } from './locks/SooLocksSpec';
 import { NpcManager, type NpcWorldHost } from './npc/NpcManager';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { applyLoadCondition } from './vessel/Loading';
@@ -71,7 +73,12 @@ export class World implements NpcWorldHost {
     this.depthField = depthField;
     if (this.depthField) this.depthField.waterLevel = waterLevelM;
     this.env = new Environment(weather, seed, lake);
-    this.lockSystem = lake === 'soo' ? new LockSystem() : null;
+    this.lockSystem =
+      lake === 'soo'
+        ? new LockSystem(SOO_LOCK_CONFIG)
+        : lake === 'michigan'
+          ? new LockSystem(CHICAGO_LOCK_CONFIG)
+          : null;
   }
 
   setDepthField(df: DepthField | null): void {
@@ -220,7 +227,14 @@ export class World implements NpcWorldHost {
     if (action === 'select' && lockId) {
       this.lockSystem.selectLock(lockId, poses);
     } else if (action === 'request' && primary) {
-      this.lockSystem.requestLock(lockId ?? 'poe', primary.east, primary.north, primary.L, primary.B, primary.psi);
+      this.lockSystem.requestLock(
+        lockId ?? this.lockSystem.config.defaultLockId,
+        primary.east,
+        primary.north,
+        primary.L,
+        primary.B,
+        primary.psi,
+      );
     } else if (action === 'toggleMoor') {
       this.lockSystem.toggleMoor(poses);
     }

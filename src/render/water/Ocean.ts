@@ -29,6 +29,7 @@ uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds; // (xMin, zMin, invWidth, invDepth)
 uniform float uHasBathy;
 uniform float uPoolSplitActive;
+uniform vec2 uPoolOrigin;
 uniform vec4 uPoolAxis;   // (axisE, axisN, upperElevM, 0)
 uniform vec4 uPoeCutout;  // (sMin, sMax, tMin, tMax)
 uniform vec4 uMacCutout;  // (sMin, sMax, tMin, tMax)
@@ -169,12 +170,26 @@ void main() {
 
   vec2 enu = vec2(baseWp.x, -baseWp.z);
   if (uPoolSplitActive > 0.5) {
-    float s = dot(enu, uPoolAxis.xy);
-    float t = dot(enu, vec2(uPoolAxis.y, -uPoolAxis.x));
-    baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
-    if (abs(s) < 680.0 && t > -85.0 && t < 115.0) {
-      shoreAtten *= 0.12;
-      bedAtten *= 0.2;
+    vec2 rel = enu - uPoolOrigin;
+    float s = dot(rel, uPoolAxis.xy);
+    float t = dot(rel, vec2(uPoolAxis.y, -uPoolAxis.x));
+    if (uPoolSplitActive < 1.5) {
+      baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
+      if (abs(s) < 680.0 && t > -85.0 && t < 115.0) {
+        shoreAtten *= 0.12;
+        bedAtten *= 0.2;
+      }
+    } else {
+      bool inMouth = s < 0.0 && s >= -320.0 && t > -95.0 && t < 38.0;
+      bool inStem = s < -320.0 && s >= -2200.0 && t > -150.0 && t < 120.0;
+      bool inBranches = s < (-1800.0 + min(0.0, t) * 0.55) && s > -12000.0 && t > -5000.0 && t < 5000.0;
+      if (inMouth || inStem || inBranches) {
+        baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
+      }
+      if (abs(s) < 350.0 && abs(t) < 95.0) {
+        shoreAtten *= 0.12;
+        bedAtten *= 0.2;
+      }
     }
   }
 
@@ -240,6 +255,7 @@ uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds;
 uniform float uHasBathy;
 uniform float uPoolSplitActive;
+uniform vec2 uPoolOrigin;
 uniform vec4 uPoolAxis;
 uniform vec4 uPoeCutout;
 uniform vec4 uMacCutout;
@@ -429,7 +445,7 @@ float gridLine(vec2 p, float spacing) {
 
 void main() {
   if (uPoolSplitActive > 0.5) {
-    vec2 wEnu = vec2(vWorld.x, -vWorld.z);
+    vec2 wEnu = vec2(vWorld.x, -vWorld.z) - uPoolOrigin;
     float fs = dot(wEnu, uPoolAxis.xy);
     float ft = dot(wEnu, vec2(uPoolAxis.y, -uPoolAxis.x));
     bool inPoe = fs > uPoeCutout.x && fs < uPoeCutout.y && ft > uPoeCutout.z && ft < uPoeCutout.w;
@@ -654,6 +670,7 @@ export class Ocean {
       uBathyBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
       uHasBathy: { value: 0 },
       uPoolSplitActive: { value: 0 },
+      uPoolOrigin: { value: new THREE.Vector2(0, 0) },
       uPoolAxis: { value: new THREE.Vector4(1, 0, 0, 0) },
       uPoeCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
       uMacCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -787,6 +804,8 @@ export class Ocean {
 
   setPoolSplit(
     config: {
+      mode?: 1 | 2;
+      origin?: [number, number];
       axisE: number;
       axisN: number;
       upperElevM: number;
@@ -798,7 +817,8 @@ export class Ocean {
       this.uniforms['uPoolSplitActive']!.value = 0;
       return;
     }
-    this.uniforms['uPoolSplitActive']!.value = 1;
+    this.uniforms['uPoolSplitActive']!.value = config.mode ?? 1;
+    (this.uniforms['uPoolOrigin']!.value as THREE.Vector2).set(config.origin?.[0] ?? 0, config.origin?.[1] ?? 0);
     (this.uniforms['uPoolAxis']!.value as THREE.Vector4).set(config.axisE, config.axisN, config.upperElevM, 0);
     (this.uniforms['uPoeCutout']!.value as THREE.Vector4).set(...config.poeCutout);
     (this.uniforms['uMacCutout']!.value as THREE.Vector4).set(...config.macCutout);

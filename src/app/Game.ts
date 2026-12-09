@@ -10,6 +10,11 @@ import { DEG } from '../shared/units';
 import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
 import { WEATHER_MENU_IDS, WEATHER_PRESETS, type WeatherId } from '../sim/environment/Weather';
+import {
+  CHICAGO_RIVER_POOL_M,
+  isChicagoRiverPool,
+  worldToChicagoLock,
+} from '../sim/locks/ChicagoLockSpec';
 import { SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
 import {
   LOAD_IDS,
@@ -278,7 +283,12 @@ export class Game {
 
     if (seamless) {
       const [newE, newN] = this.currentGeo.toLocal(seamless.oldGeo.toLatLon(seamless.oldE, seamless.oldN));
-      const newSurfaceY = spawn.lake === 'soo' && worldToLock(newE, newN)[0] < 0 ? SOO_UPPER_POOL_M : 0;
+      const newSurfaceY =
+        spawn.lake === 'soo' && worldToLock(newE, newN)[0] < 0
+          ? SOO_UPPER_POOL_M
+          : spawn.lake === 'michigan' && isChicagoRiverPool(...worldToChicagoLock(newE, newN))
+            ? CHICAGO_RIVER_POOL_M
+            : 0;
       this.cameraRig.shiftOrigin(newE - seamless.oldE, seamless.oldN - newN, newSurfaceY - seamless.oldSurfaceY);
     } else {
       this.controls.reset();
@@ -492,6 +502,7 @@ export class Game {
       case 'lockAction': {
         const locks = this.bridge.latest?.locks;
         if (!locks) break;
+        if (locks.clearance && locks.clearance.distToLockM > locks.hudRevealDistM) break;
         const activeCh = locks.locks.find((l) => l.id === locks.activeLockId);
         if (locks.clearance?.canCastOff || locks.clearance?.canMoor || activeCh?.moored) {
           this.bridge.sendLockAction('toggleMoor');

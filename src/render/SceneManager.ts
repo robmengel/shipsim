@@ -5,6 +5,15 @@ import * as THREE from 'three';
 import type { CouplingSnapshot, LockComplexSnapshot, VesselSnapshot } from '../shared/types';
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import type { WaveComponent } from '../sim/environment/Waves';
+import {
+  CHICAGO_AXIS_E,
+  CHICAGO_AXIS_N,
+  CHICAGO_LOCK_ORIGIN_E,
+  CHICAGO_LOCK_ORIGIN_N,
+  CHICAGO_RIVER_POOL_M,
+  isChicagoRiverPool,
+  worldToChicagoLock,
+} from '../sim/locks/ChicagoLockSpec';
 import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M, worldToLock } from '../sim/locks/SooLocksSpec';
 import { buildWakeSourcesFromSnapshots } from '../sim/hydro/WakePhysics';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
@@ -15,7 +24,7 @@ import { buildLakeBuildings } from './landmarks/Buildings';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
 import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
-import { SooLocksVisual } from './locks/LockMesh';
+import { ChicagoLockVisual, type LockVisual, SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildShorelineClip, buildShorelineDeckMask, type PolygonMask, type ShorelineClip } from './terrain/ShorelineClip';
 import {
@@ -55,7 +64,8 @@ export class SceneManager {
   private encMarkers: EncNavMarker[] = [];
   private encMarkersGeo: Geo | null = null;
   private fallbackChannel: { waypointsLocal: [number, number][]; width: number; spacing: number } | null = null;
-  private sooLocks: SooLocksVisual | null = null;
+  private lockVisual: LockVisual | null = null;
+  private lockVisualLake: LakeId | null = null;
   private readonly hawserLines = new Map<
     string,
     { line: THREE.Line; mat: THREE.LineBasicMaterial; pos: Float32Array }
@@ -155,30 +165,47 @@ export class SceneManager {
   }
 
   setLake(lake: LakeId): void {
-    const wantsSoo = lake === 'soo';
-    if (this.lake === lake && wantsSoo === Boolean(this.sooLocks) && this.bridgesBuiltForLake === lake) return;
+    const wantLockLake: LakeId | null = lake === 'soo' || lake === 'michigan' ? lake : null;
+    if (this.lake === lake && this.lockVisualLake === wantLockLake && this.bridgesBuiltForLake === lake) return;
     if (this.lake !== lake) {
       this.ocean.clearBathymetryCache();
     }
     this.lake = lake;
-    if (wantsSoo) {
-      if (!this.sooLocks) {
-        this.sooLocks = new SooLocksVisual();
-        this.scene.add(this.sooLocks.group);
+    if (this.lockVisualLake !== wantLockLake) {
+      if (this.lockVisual) {
+        this.scene.remove(this.lockVisual.group);
+        this.lockVisual.dispose();
+        this.lockVisual = null;
       }
+      if (wantLockLake === 'soo') {
+        this.lockVisual = new SooLocksVisual();
+        this.scene.add(this.lockVisual.group);
+      } else if (wantLockLake === 'michigan') {
+        this.lockVisual = new ChicagoLockVisual();
+        this.scene.add(this.lockVisual.group);
+      }
+      this.lockVisualLake = wantLockLake;
+    }
+    if (lake === 'soo') {
       this.ocean.setPoolSplit({
+        mode: 1,
         axisE: SOO_AXIS_E,
         axisN: SOO_AXIS_N,
         upperElevM: SOO_UPPER_POOL_M,
         poeCutout: [-183.2, 183.2, -16.8, 16.8],
         macCutout: [-122.2, 122.2, 44.7, 69.2],
       });
+    } else if (lake === 'michigan') {
+      this.ocean.setPoolSplit({
+        mode: 2,
+        origin: [CHICAGO_LOCK_ORIGIN_E, CHICAGO_LOCK_ORIGIN_N],
+        axisE: CHICAGO_AXIS_E,
+        axisN: CHICAGO_AXIS_N,
+        upperElevM: CHICAGO_RIVER_POOL_M,
+        poeCutout: [-103.8, 103.8, -12.2, 12.2],
+        macCutout: [0, 0, 0, 0],
+      });
     } else {
-      if (this.sooLocks) {
-        this.scene.remove(this.sooLocks.group);
-        this.sooLocks.dispose();
-        this.sooLocks = null;
-      }
       this.ocean.setPoolSplit(null);
     }
     if (this.bridgesBuiltForLake !== lake) {
@@ -325,6 +352,10 @@ export class SceneManager {
           const [ls, lt] = worldToLock(e, n);
           if (m.kind === 'buoy' && Math.abs(ls) < 650 && lt > -85 && lt < 115) continue;
           if (ls < 0) poolLift = SOO_UPPER_POOL_M;
+        } else if (this.lake === 'michigan') {
+          const [ls, lt] = worldToChicagoLock(e, n);
+          if (m.kind === 'buoy' && Math.abs(ls) < 120 && Math.abs(lt) < 18) continue;
+          if (isChicagoRiverPool(ls, lt)) poolLift = CHICAGO_RIVER_POOL_M;
         }
 
         if (m.kind === 'buoy') {
@@ -596,7 +627,7 @@ export class SceneManager {
       g.updateMatrixWorld(true);
     }
 
-    this.sooLocks?.update(locks, simTime);
+    this.lockVisual?.update(locks, simTime);
     const wakeSources = buildWakeSourcesFromSnapshots(
       vessels,
       couplings,

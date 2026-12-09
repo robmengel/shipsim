@@ -518,6 +518,29 @@ def main() -> None:
                     "notes": f"Approach depth ~{p_depth:.1f} m ({depth_ft} ft).",
                 }
             )
+            if spec["id"] == "michigan-chicago":
+                spawns.extend(
+                    [
+                        {
+                            "id": "michigan-chicago-lock-lake",
+                            "name": "Chicago Harbor Lock — Lake Approach (21 ft)",
+                            "lake": "michigan",
+                            "lat": 41.88853,
+                            "lon": -87.6002,
+                            "headingDeg": 268.7,
+                            "notes": "Lake Michigan approach along South Guide Pier into the 600 x 80 ft Chicago Harbor Lock (21 ft depth).",
+                        },
+                        {
+                            "id": "michigan-chicago-river",
+                            "name": "Chicago River — Lock Approach (21 ft)",
+                            "lake": "michigan",
+                            "lat": 41.88834,
+                            "lon": -87.61153,
+                            "headingDeg": 88.7,
+                            "notes": "Chicago River inner channel (-3.0 ft river pool), lined up eastbound for Chicago Harbor Lock into Lake Michigan.",
+                        },
+                    ]
+                )
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(

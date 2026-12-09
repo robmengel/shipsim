@@ -25,6 +25,46 @@ export const SOO_TRANSFER_DURATION_S = 30;
 export const SOO_EMPTY_EQUALIZE_S = 12;
 export const SOO_GATE_DURATION_S = 6;
 
+export interface LockFrame {
+  originEast: number;
+  originNorth: number;
+  axisE: number;
+  axisN: number;
+  stbdE: number;
+  stbdN: number;
+  headingDeg: number;
+  boundsS: number;
+  boundsTMin: number;
+  boundsTMax: number;
+}
+
+export interface LockComplexConfig extends LockFrame {
+  complexId: 'soo' | 'chicago';
+  title: string;
+  irlNote: string;
+  westPoolM: number;
+  eastPoolM: number;
+  bollardY: number;
+  transferDurationS: number;
+  emptyEqualizeS: number;
+  gateDurationS: number;
+  hudRevealDistM: number;
+  posDirLabel: string;
+  negDirLabel: string;
+  lockIds: readonly LockId[];
+  defaultLockId: LockId;
+  specs: Partial<Record<LockId, LockChamberSpec>>;
+  buildStaticWalls: () => WallSegment[];
+  queryPoolSurfaceY: (s: number, t: number) => number;
+  queryApproachWater?: (
+    s: number,
+    t: number,
+    fallbackDepthM: number | null,
+    waterLevelM: number,
+    surfaceY: number,
+  ) => { waterDepthM: number | null; waveAtten: number } | null;
+}
+
 export interface LockChamberSpec {
   id: LockId;
   name: string;
@@ -37,7 +77,7 @@ export interface LockChamberSpec {
   maxVesselBeamM: number;
 }
 
-export const SOO_LOCK_SPECS: Record<LockId, LockChamberSpec> = {
+export const SOO_LOCK_SPECS: Record<'poe' | 'macarthur', LockChamberSpec> = {
   poe: {
     id: 'poe',
     name: 'Poe Lock',
@@ -63,6 +103,24 @@ export const SOO_LOCK_SPECS: Record<LockId, LockChamberSpec> = {
 };
 
 export const LOCK_IDS: readonly LockId[] = ['poe', 'macarthur'];
+
+/** Convert ENU (east, north) relative to a lock origin into lock-local [s, t]. */
+export function worldToLockWithFrame(east: number, north: number, frame: LockFrame): [number, number] {
+  const de = east - frame.originEast;
+  const dn = north - frame.originNorth;
+  return [
+    de * frame.axisE + dn * frame.axisN,
+    de * frame.stbdE + dn * frame.stbdN,
+  ];
+}
+
+/** Convert lock-local (s, t) back into ENU [east, north] for a lock frame. */
+export function lockToWorldWithFrame(s: number, t: number, frame: LockFrame): [number, number] {
+  return [
+    frame.originEast + s * frame.axisE + t * frame.stbdE,
+    frame.originNorth + s * frame.axisN + t * frame.stbdN,
+  ];
+}
 
 /** Convert ENU (east, north) relative to Soo origin into lock-local [s_downbound, t_south]. */
 export function worldToLock(east: number, north: number): [number, number] {
@@ -93,7 +151,7 @@ export interface WallSegment {
   side?: 'west' | 'east';
 }
 
-function makeSegment(
+export function makeSegment(
   s0: number,
   t0: number,
   s1: number,
@@ -165,18 +223,20 @@ export function buildStaticSooWalls(): WallSegment[] {
   return walls;
 }
 
-/** Closed/partially open miter gates act as double-sided barriers at +/- halfLen. */
-export function buildDynamicGateWalls(
-  gateOpenings: Record<LockId, { westGateOpen: number; eastGateOpen: number }>,
+/** Closed/partially open miter gates act as double-sided barriers at +/- halfLen for any lock complex. */
+export function buildDynamicGateWallsForConfig(
+  config: LockComplexConfig,
+  gateOpenings: Partial<Record<LockId, { westGateOpen: number; eastGateOpen: number }>>,
 ): WallSegment[] {
   const walls: WallSegment[] = [];
-  for (const id of LOCK_IDS) {
-    const spec = SOO_LOCK_SPECS[id];
+  for (const id of config.lockIds) {
+    const spec = config.specs[id];
+    const st = gateOpenings[id];
+    if (!spec || !st) continue;
     const hs = spec.lengthM / 2;
     const tA = spec.tCenterM - spec.widthM / 2;
     const tB = spec.tCenterM + spec.widthM / 2;
     const tc = spec.tCenterM;
-    const st = gateOpenings[id];
 
     if (st.westGateOpen < 0.85) {
       walls.push(
@@ -193,3 +253,53 @@ export function buildDynamicGateWalls(
   }
   return walls;
 }
+
+/** Closed/partially open miter gates act as double-sided barriers at +/- halfLen. */
+export function buildDynamicGateWalls(
+  gateOpenings: Record<'poe' | 'macarthur', { westGateOpen: number; eastGateOpen: number }>,
+): WallSegment[] {
+  return buildDynamicGateWallsForConfig(SOO_LOCK_CONFIG, gateOpenings);
+}
+
+export const SOO_LOCK_CONFIG: LockComplexConfig = {
+  complexId: 'soo',
+  title: 'Soo Locks Control',
+  irlNote: '30s sim · ~10–12 min IRL',
+  originEast: 0,
+  originNorth: 0,
+  axisE: SOO_AXIS_E,
+  axisN: SOO_AXIS_N,
+  stbdE: SOO_STBD_E,
+  stbdN: SOO_STBD_N,
+  headingDeg: SOO_HEADING_DEG,
+  boundsS: 650,
+  boundsTMin: -480,
+  boundsTMax: 180,
+  westPoolM: SOO_UPPER_POOL_M,
+  eastPoolM: SOO_LOWER_POOL_M,
+  bollardY: SOO_UPPER_POOL_M + 2.2,
+  transferDurationS: SOO_TRANSFER_DURATION_S,
+  emptyEqualizeS: SOO_EMPTY_EQUALIZE_S,
+  gateDurationS: SOO_GATE_DURATION_S,
+  hudRevealDistM: Number.POSITIVE_INFINITY,
+  posDirLabel: 'DOWNBOUND',
+  negDirLabel: 'UPBOUND',
+  lockIds: LOCK_IDS,
+  defaultLockId: 'poe',
+  specs: SOO_LOCK_SPECS,
+  buildStaticWalls: buildStaticSooWalls,
+  queryPoolSurfaceY: (s: number) => (s < 0 ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M),
+  queryApproachWater: (s, t, fallbackDepthM, waterLevelM) => {
+    if (Math.abs(s) <= 1250 && t >= -72 && t <= 88) {
+      const upperSide = s < 0;
+      const baseChannelDepth = upperSide ? 9.5 : 9.2;
+      const waterDepthM =
+        Math.abs(s) <= 650 || fallbackDepthM === null
+          ? baseChannelDepth + waterLevelM
+          : Math.max(fallbackDepthM, baseChannelDepth + waterLevelM);
+      const waveAtten = Math.abs(s) <= 650 ? 0.15 : 0.45;
+      return { waterDepthM, waveAtten };
+    }
+    return null;
+  },
+};

@@ -94,7 +94,7 @@ export interface CouplingSnapshot {
   hawserSpanM?: number;
 }
 
-export type LockId = 'poe' | 'macarthur';
+export type LockId = 'poe' | 'macarthur' | 'chicago';
 export type LockDirection = 'downbound' | 'upbound';
 export type LockSignal = 'red' | 'amber' | 'green';
 export type LockPhase =
@@ -114,6 +114,7 @@ export interface LockChamberSnapshot {
   widthM: number;
   sillDepthM: number;
   tCenterM: number;
+  stopMarginM: number;
   phase: LockPhase;
   direction: LockDirection;
   /** Chamber water surface elevation above lower pool (0..6.40 m). */
@@ -156,10 +157,20 @@ export interface LockClearanceSnapshot {
 }
 
 export interface LockComplexSnapshot {
+  complexId: 'soo' | 'chicago';
+  title: string;
+  irlNote: string;
+  originEast: number;
+  originNorth: number;
   originHeadingDeg: number;
+  westPoolM: number;
+  eastPoolM: number;
   upperPoolM: number;
   lowerPoolM: number;
-  /** Simulated full 21-ft transfer duration at 1x (30 s; ~10–12 min IRL). */
+  posDirLabel: string;
+  negDirLabel: string;
+  hudRevealDistM: number;
+  /** Simulated full transfer duration at 1x. */
   transferDurationS: number;
   activeLockId: LockId;
   locks: LockChamberSnapshot[];

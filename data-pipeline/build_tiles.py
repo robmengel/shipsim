@@ -521,6 +521,46 @@ def stamp_soo_lock_complex(
     return out
 
 
+def stamp_chicago_lock_slot(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+) -> np.ndarray:
+    """Stamp clean 22-ft water slot through Chicago Harbor Lock chamber & guide pier approach."""
+    rows, cols = sub.shape
+    if rows < 2 or cols < 2:
+        return sub
+    out = sub.copy()
+
+    # Exact Lake Michigan Geo origin (43.9N, -87.1W) and lock center (41.888428N, 87.606418W)
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    o_lat, o_lon = 43.9, -87.1
+    cos0 = math.cos(o_lat * d2r)
+    c_e = (-87.606418 - o_lon) * d2r * r_earth * cos0
+    c_n = (41.888428 - o_lat) * d2r * r_earth
+    bearing = 88.68 * d2r
+    ax_e, ax_n = math.sin(bearing), math.cos(bearing)
+    st_e, st_n = math.cos(bearing), -math.sin(bearing)
+
+    lats = ul_lat - np.arange(rows, dtype=np.float64)[:, None] * ydim
+    lons = ul_lon + np.arange(cols, dtype=np.float64)[None, :] * xdim
+    de = (lons - o_lon) * d2r * r_earth * cos0 - c_e
+    dn = (lats - o_lat) * d2r * r_earth - c_n
+    s = de * ax_e + dn * ax_n
+    t = de * st_e + dn * st_n
+
+    valid = out != nodata
+    chamber_slot = valid & (s >= -112.0) & (s <= 140.0) & (t >= -11.5) & (t <= 11.5)
+    east_approach = valid & (s > 140.0) & (s <= 320.0) & (t >= -18.0) & (t <= 11.5)
+    out[chamber_slot | east_approach] = np.minimum(out[chamber_slot | east_approach], -6.70)
+    out[chamber_slot] = -6.70
+    return out
+
+
 def postprocess_erie_maumee_channel(
     sub: np.ndarray,
     ul_lat: float,
@@ -1240,6 +1280,8 @@ def build_lake(lake: str) -> None:
             )
         if lake == "erie":
             in_sub = postprocess_erie_maumee_channel(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata)
+        if lake == "michigan" and inset_id == "chicago-river":
+            in_sub = stamp_chicago_lock_slot(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata)
         in_sub = apply_copernicus_dem(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata, lake)
         in_q, in_scale, in_min, in_max = _quantize_grid(in_sub, nodata)
         inset_file = f"inset_{inset_id}.bin"

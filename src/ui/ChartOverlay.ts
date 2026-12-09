@@ -4,7 +4,7 @@ import type { LockComplexSnapshot, VesselSnapshot, WorldSnapshot } from '../shar
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
 import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
-import { lockToWorld, SOO_LOCK_SPECS } from '../sim/locks/SooLocksSpec';
+import { DEG } from '../shared/units';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
 import type { Geo, LakeId } from '../sim/world/Geo';
 
@@ -561,10 +561,20 @@ export class ChartOverlay {
     locks: LockComplexSnapshot,
     toPx: (east: number, north: number) => [number, number],
   ): void {
+    const axRad = locks.originHeadingDeg * DEG;
+    const axE = Math.sin(axRad);
+    const axN = Math.cos(axRad);
+    const stE = Math.cos(axRad);
+    const stN = -Math.sin(axRad);
+    const toWorld = (s: number, t: number): [number, number] => [
+      locks.originEast + s * axE + t * stE,
+      locks.originNorth + s * axN + t * stN,
+    ];
+
     const poly = (pts: [number, number][], fill?: string, stroke?: string, lw = 1.2) => {
       ctx.beginPath();
       pts.forEach(([s, t], i) => {
-        const [e, n] = lockToWorld(s, t);
+        const [e, n] = toWorld(s, t);
         const [px, py] = toPx(e, n);
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
@@ -582,48 +592,75 @@ export class ChartOverlay {
     };
 
     ctx.save();
-    // Center island + approach piers
-    poly(
-      [
-        [-603, 16.77],
-        [603, 16.77],
-        [603, 44.77],
-        [-603, 44.77],
-      ],
-      '#9ea3a6',
-      '#2c3438',
-      1,
-    );
-    // North Poe wall & South Guide wall
-    poly(
-      [
-        [-195, -24],
-        [195, -24],
-        [195, -16.77],
-        [-195, -16.77],
-      ],
-      '#9ea3a6',
-      '#2c3438',
-      0.8,
-    );
-    poly(
-      [
-        [-460, 69.15],
-        [460, 69.15],
-        [460, 78],
-        [-460, 78],
-      ],
-      '#9ea3a6',
-      '#2c3438',
-      0.8,
-    );
+    if (locks.complexId === 'chicago') {
+      // North Pier & Controlling Works wall + South Guide Pier & SW Wing Wall
+      poly(
+        [
+          [-112, -24.6],
+          [139, -24.6],
+          [139, -12.19],
+          [-112, -12.19],
+        ],
+        '#9ea3a6',
+        '#2c3438',
+        1,
+      );
+      poly(
+        [
+          [-112, 12.19],
+          [314, 12.19],
+          [314, 24.4],
+          [-112, 24.4],
+          [-275, 35],
+          [-275, 29],
+        ],
+        '#9ea3a6',
+        '#2c3438',
+        1,
+      );
+    } else {
+      // Center island + approach piers
+      poly(
+        [
+          [-603, 16.77],
+          [603, 16.77],
+          [603, 44.77],
+          [-603, 44.77],
+        ],
+        '#9ea3a6',
+        '#2c3438',
+        1,
+      );
+      // North Poe wall & South Guide wall
+      poly(
+        [
+          [-195, -24],
+          [195, -24],
+          [195, -16.77],
+          [-195, -16.77],
+        ],
+        '#9ea3a6',
+        '#2c3438',
+        0.8,
+      );
+      poly(
+        [
+          [-460, 69.15],
+          [460, 69.15],
+          [460, 78],
+          [-460, 78],
+        ],
+        '#9ea3a6',
+        '#2c3438',
+        0.8,
+      );
+    }
 
     // Highlight chambers and West/East miter gates
     for (const ch of locks.locks) {
-      const sp = SOO_LOCK_SPECS[ch.id];
-      const hs = sp.lengthM / 2;
-      const t0 = sp.tCenterM - sp.widthM / 2;
-      const t1 = sp.tCenterM + sp.widthM / 2;
+      const hs = ch.lengthM / 2;
+      const t0 = ch.tCenterM - ch.widthM / 2;
+      const t1 = ch.tCenterM + ch.widthM / 2;
       const isActive = ch.id === locks.activeLockId;
       poly(
         [
@@ -641,8 +678,8 @@ export class ChartOverlay {
         [-hs, ch.westGateOpen],
         [hs, ch.eastGateOpen],
       ] as const) {
-        const [e0, n0] = lockToWorld(gs, t0);
-        const [e1, n1] = lockToWorld(gs, t1);
+        const [e0, n0] = toWorld(gs, t0);
+        const [e1, n1] = toWorld(gs, t1);
         const [p0x, p0y] = toPx(e0, n0);
         const [p1x, p1y] = toPx(e1, n1);
         ctx.strokeStyle = open > 0.85 ? '#3ae87b' : '#ff453a';

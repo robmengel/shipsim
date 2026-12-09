@@ -8,7 +8,6 @@ import type {
   VesselSnapshot,
 } from '../shared/types';
 import { mToFt, msToKn } from '../shared/units';
-import { SOO_LOCK_SPECS } from '../sim/locks/SooLocksSpec';
 
 const LOCK_HUD_CSS = `
 .lock-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:296px;z-index:11;pointer-events:auto;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7;background:rgba(8,18,28,.82);border:1px solid rgba(160,200,230,.24);border-radius:8px;padding:8px 10px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
@@ -52,6 +51,9 @@ function clrClass(m: number, okThresh = 0.45): string {
 
 export class LockHud {
   readonly root: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly irlEl: HTMLElement;
+  private readonly tabsEl: HTMLElement;
   private readonly tabPoe: HTMLButtonElement;
   private readonly tabMac: HTMLButtonElement;
   private readonly phaseTxt: HTMLElement;
@@ -74,15 +76,20 @@ export class LockHud {
 
     const top = document.createElement('div');
     top.className = 'lh-top';
-    top.innerHTML = `<span class="lh-title">Soo Locks Control</span><span class="lh-irl">30s sim · ~10–12 min IRL</span>`;
+    this.titleEl = document.createElement('span');
+    this.titleEl.className = 'lh-title';
+    this.titleEl.textContent = 'Lock Control';
+    this.irlEl = document.createElement('span');
+    this.irlEl.className = 'lh-irl';
+    top.append(this.titleEl, this.irlEl);
     this.root.appendChild(top);
 
-    const tabs = document.createElement('div');
-    tabs.className = 'lh-tabs';
+    this.tabsEl = document.createElement('div');
+    this.tabsEl.className = 'lh-tabs';
     this.tabPoe = this.makeTab('POE · 1200×110', () => this.onAction('select', 'poe'));
     this.tabMac = this.makeTab('MAC · 800×80', () => this.onAction('select', 'macarthur'));
-    tabs.append(this.tabPoe, this.tabMac);
-    this.root.appendChild(tabs);
+    this.tabsEl.append(this.tabPoe, this.tabMac);
+    this.root.appendChild(this.tabsEl);
 
     const ph = document.createElement('div');
     ph.className = 'lh-phase';
@@ -150,11 +157,15 @@ export class LockHud {
 
   update(snap: LockComplexSnapshot | undefined, vessel: VesselSnapshot | undefined): void {
     this.activeSnap = snap;
-    if (!snap || !vessel) {
+    if (!snap || !vessel || (snap.clearance && snap.clearance.distToLockM > snap.hudRevealDistM)) {
       this.root.style.display = 'none';
       return;
     }
     this.root.style.display = '';
+
+    this.titleEl.textContent = snap.title;
+    this.irlEl.textContent = snap.irlNote;
+    this.tabsEl.style.display = snap.locks.length > 1 ? 'grid' : 'none';
 
     const ch = snap.locks.find((l) => l.id === snap.activeLockId) ?? snap.locks[0]!;
     const clr = snap.clearance;
@@ -166,9 +177,10 @@ export class LockHud {
     this.tabMac.classList.toggle('no-fit', !fitsMac);
     this.tabMac.textContent = !fitsMac ? 'MAC · TOO LARGE' : macCh ? 'MAC · 800×80' : 'MACARTHUR';
 
-    this.phaseTxt.innerHTML = this.formatPhase(ch, clr);
+    this.phaseTxt.innerHTML = this.formatPhase(snap, ch, clr);
     const elevFt = mToFt(ch.waterElevationM);
-    this.lvlTxt.textContent = `LVL +${Math.max(elevFt, 0).toFixed(1)} ft`;
+    this.lvlTxt.textContent =
+      Math.abs(elevFt) < 0.05 ? 'LVL 0.0 ft' : elevFt > 0 ? `LVL +${elevFt.toFixed(1)} ft` : `LVL ${elevFt.toFixed(1)} ft`;
 
     const pct =
       ch.phase === 'equalizing_entry' ||
@@ -205,11 +217,11 @@ export class LockHud {
       this.gridEl.innerHTML = `<div class="lh-row bad" style="grid-column:span 2">${clr.fitReason ?? 'Vessel exceeds lock dimensions'}</div>`;
     }
 
-    this.updateActionButton(ch, clr);
+    this.updateActionButton(snap, ch, clr);
   }
 
-  private formatPhase(ch: LockChamberSnapshot, clr: LockClearanceSnapshot | null): string {
-    const dir = ch.direction === 'downbound' ? 'DOWNBOUND' : 'UPBOUND';
+  private formatPhase(snap: LockComplexSnapshot, ch: LockChamberSnapshot, clr: LockClearanceSnapshot | null): string {
+    const dir = ch.direction === 'downbound' ? snap.posDirLabel : snap.negDirLabel;
     const rem = ch.remainingS > 0.2 ? ` · ${Math.ceil(ch.remainingS)}s` : '';
     switch (ch.phase) {
       case 'idle':
@@ -226,7 +238,8 @@ export class LockHud {
       case 'closing_entry':
         return `<span class="warn">${dir} · CLOSING GATES${rem}</span>`;
       case 'transferring': {
-        const verb = ch.direction === 'downbound' ? 'EMPTYING' : 'FILLING';
+        const filling = ch.direction === 'downbound' ? snap.eastPoolM > snap.westPoolM : snap.westPoolM > snap.eastPoolM;
+        const verb = filling ? 'FILLING' : 'EMPTYING';
         return `<span class="warn">${dir} · ${verb}${rem}</span>`;
       }
       case 'opening_exit':
@@ -236,7 +249,7 @@ export class LockHud {
     }
   }
 
-  private updateActionButton(ch: LockChamberSnapshot, clr: LockClearanceSnapshot | null): void {
+  private updateActionButton(snap: LockComplexSnapshot, ch: LockChamberSnapshot, clr: LockClearanceSnapshot | null): void {
     this.actionBtn.classList.remove('ready');
     this.actionBtn.disabled = false;
 
@@ -252,7 +265,7 @@ export class LockHud {
     }
     if (ch.moored) {
       const rem = ch.remainingS > 0.2 ? ` ${Math.ceil(ch.remainingS)}s` : '';
-      this.actionBtn.textContent = `LOCKING${rem} (30s sim · ~10–12m IRL)`;
+      this.actionBtn.textContent = `LOCKING${rem} (${snap.irlNote})`;
       this.actionBtn.disabled = true;
       return;
     }
@@ -293,23 +306,22 @@ export class LockHud {
     const H = this.canvas.height;
     ctx.clearRect(0, 0, W, H);
 
-    const spec = SOO_LOCK_SPECS[ch.id];
-    const spanS = spec.lengthM + 110;
+    const spanS = ch.lengthM + 110;
     const padY = 12;
     const chamberH = H - padY * 2;
     const toX = (s: number) => ((s + spanS / 2) / spanS) * W;
-    const toY = (tRel: number) => H / 2 + (tRel / spec.widthM) * chamberH;
+    const toY = (tRel: number) => H / 2 + (tRel / ch.widthM) * chamberH;
 
     // Concrete north/south walls
-    const x0 = toX(-spec.lengthM / 2);
-    const x1 = toX(spec.lengthM / 2);
+    const x0 = toX(-ch.lengthM / 2);
+    const x1 = toX(ch.lengthM / 2);
     ctx.fillStyle = '#4f585e';
     ctx.fillRect(x0, 2, x1 - x0, padY - 2);
     ctx.fillRect(x0, H - padY, x1 - x0, padY - 2);
 
     // Stop limit stripes
-    const stopX0 = toX(-(spec.lengthM / 2 - spec.stopMarginM));
-    const stopX1 = toX(spec.lengthM / 2 - spec.stopMarginM);
+    const stopX0 = toX(-(ch.lengthM / 2 - ch.stopMarginM));
+    const stopX1 = toX(ch.lengthM / 2 - ch.stopMarginM);
     ctx.strokeStyle = 'rgba(230, 184, 34, 0.75)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([3, 2]);
@@ -341,12 +353,12 @@ export class LockHud {
     drawGate(x1, ch.eastGateOpen);
 
     // Vessel footprint inside lock
-    const hullLen = Math.max(spec.lengthM - clr.fwdStopMarginM - clr.aftStopMarginM - 2 * spec.stopMarginM, 40);
+    const hullLen = Math.max(ch.lengthM - clr.fwdStopMarginM - clr.aftStopMarginM - 2 * ch.stopMarginM, 40);
     const cx = toX(clr.sCenterM);
     const cy = toY(clr.tOffsetM);
     const vw = (hullLen / spanS) * W;
-    const halfB = Math.max((spec.widthM - clr.portClearanceM - clr.stbdClearanceM) / 2, 4);
-    const vh = Math.min((2 * halfB * chamberH) / spec.widthM, chamberH - 2);
+    const halfB = Math.max((ch.widthM - clr.portClearanceM - clr.stbdClearanceM) / 2, 4);
+    const vh = Math.min((2 * halfB * chamberH) / ch.widthM, chamberH - 2);
 
     ctx.fillStyle = clr.gateStrike ? '#ff5b52' : clr.wallContact ? '#ffd257' : '#d67a16';
     ctx.strokeStyle = '#ffffff';

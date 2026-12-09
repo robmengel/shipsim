@@ -172,6 +172,24 @@
       "notes": "Approach depth ~10.3 m (34 ft)."
     },
     {
+      "id": "michigan-chicago-lock-lake",
+      "name": "Chicago Harbor Lock — Lake Approach (21 ft)",
+      "lake": "michigan",
+      "lat": 41.88853,
+      "lon": -87.6002,
+      "headingDeg": 268.7,
+      "notes": "Lake Michigan approach along South Guide Pier into the 600 x 80 ft Chicago Harbor Lock (21 ft depth)."
+    },
+    {
+      "id": "michigan-chicago-river",
+      "name": "Chicago River — Lock Approach (21 ft)",
+      "lake": "michigan",
+      "lat": 41.88834,
+      "lon": -87.61153,
+      "headingDeg": 88.7,
+      "notes": "Chicago River inner channel (-3.0 ft river pool), lined up eastbound for Chicago Harbor Lock into Lake Michigan."
+    },
+    {
       "id": "michigan-gary",
       "name": "Gary / Indiana Harbor Approach (37 ft)",
       "lake": "michigan",

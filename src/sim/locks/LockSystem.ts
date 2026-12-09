@@ -1,5 +1,5 @@
-// Soo Locks interactive state machine, water-surface elevation solver, mooring lines,
-// clearance telemetry, and lock-complex snapshots for Poe & MacArthur Locks.
+// Interactive lock complex state machine, water-surface elevation solver, mooring lines,
+// clearance telemetry, and snapshots (supports Soo Locks and Chicago Harbor Lock).
 
 import type {
   LockChamberSnapshot,
@@ -16,24 +16,13 @@ import { clamp, wrapPi } from '../core/math';
 import type { Forces3 } from '../hydro/Maneuvering';
 import { computeLockWallForces, computePistonDragMultiplier } from './LockPhysics';
 import {
-  buildDynamicGateWalls,
-  buildStaticSooWalls,
-  LOCK_IDS,
-  lockToWorld,
-  SOO_AXIS_E,
-  SOO_AXIS_N,
-  SOO_EMPTY_EQUALIZE_S,
-  SOO_GATE_DURATION_S,
-  SOO_HEADING_DEG,
-  SOO_LOCK_SPECS,
-  SOO_LOWER_POOL_M,
-  SOO_STBD_E,
-  SOO_STBD_N,
-  SOO_TRANSFER_DURATION_S,
-  SOO_UPPER_POOL_M,
+  buildDynamicGateWallsForConfig,
   type LockChamberSpec,
+  type LockComplexConfig,
+  lockToWorldWithFrame,
+  SOO_LOCK_CONFIG,
   type WallSegment,
-  worldToLock,
+  worldToLockWithFrame,
 } from './SooLocksSpec';
 
 export interface LockWaterSample {
@@ -85,30 +74,40 @@ const sm = (t: number): number => {
 export class LockSystem {
   private readonly staticWalls: WallSegment[];
   private activeWalls: WallSegment[];
-  private readonly chambers: Record<LockId, ChamberRuntime>;
-  private activeLockId: LockId = 'poe';
+  private readonly chambers: Partial<Record<LockId, ChamberRuntime>> = {};
+  private activeLockId: LockId;
   private lastClearance: LockClearanceSnapshot | null = null;
   private lastWallContact = false;
   private lastGateStrike = false;
   private cachedMooringLines: [number, number, number, number, number, number][] = [];
 
-  constructor() {
-    this.staticWalls = buildStaticSooWalls();
-    this.chambers = {
-      poe: this.makeChamber(SOO_LOCK_SPECS.poe),
-      macarthur: this.makeChamber(SOO_LOCK_SPECS.macarthur),
-    };
-    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWalls(this.chambers)];
+  constructor(readonly config: LockComplexConfig = SOO_LOCK_CONFIG) {
+    this.staticWalls = config.buildStaticWalls();
+    this.activeLockId = config.defaultLockId;
+    for (const id of config.lockIds) {
+      const spec = config.specs[id];
+      if (spec) this.chambers[id] = this.makeChamber(spec);
+    }
+    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
+  }
+
+  private worldToLock(east: number, north: number): [number, number] {
+    return worldToLockWithFrame(east, north, this.config);
+  }
+
+  private lockToWorld(s: number, t: number): [number, number] {
+    return lockToWorldWithFrame(s, t, this.config);
   }
 
   private makeChamber(spec: LockChamberSpec): ChamberRuntime {
+    const initElev = this.config.complexId === 'soo' ? this.config.westPoolM : this.config.eastPoolM;
     return {
       spec,
       phase: 'idle',
       direction: 'downbound',
-      waterElevationM: SOO_UPPER_POOL_M,
-      startWaterM: SOO_UPPER_POOL_M,
-      targetWaterM: SOO_UPPER_POOL_M,
+      waterElevationM: initElev,
+      startWaterM: initElev,
+      targetWaterM: initElev,
       westGateOpen: 0,
       eastGateOpen: 0,
       phaseElapsedS: 0,
@@ -117,7 +116,7 @@ export class LockSystem {
       moorVesselId: null,
       moorAnchorS: 0,
       moorAnchorT: spec.tCenterM,
-      moorAnchorPsi: (SOO_HEADING_DEG * Math.PI) / 180,
+      moorAnchorPsi: (this.config.headingDeg * Math.PI) / 180,
       transferElapsedS: 0,
     };
   }
@@ -127,31 +126,33 @@ export class LockSystem {
   }
 
   isVesselMoored(vesselId: string): boolean {
-    for (const id of LOCK_IDS) {
+    for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
-      if (ch.moored && ch.moorVesselId === vesselId) return true;
+      if (ch && ch.moored && ch.moorVesselId === vesselId) return true;
     }
     return false;
   }
 
-  /** Local water surface elevation (m above lower pool), sill depth, and wave sheltering. */
+  /** Local water surface elevation (m above datum), sill depth, and wave sheltering. */
   queryWater(
     east: number,
     north: number,
     fallbackDepthM: number | null,
     waterLevelM: number,
   ): LockWaterSample {
-    const [s, t] = worldToLock(east, north);
+    const [s, t] = this.worldToLock(east, north);
+    const minPoolM = Math.min(this.config.westPoolM, this.config.eastPoolM);
 
-    // Check inside either lock chamber first
-    for (const id of LOCK_IDS) {
+    // Check inside any lock chamber first
+    for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
+      if (!ch) continue;
       const hs = ch.spec.lengthM / 2;
       const ht = ch.spec.widthM / 2;
       if (Math.abs(s) <= hs + 1.0 && Math.abs(t - ch.spec.tCenterM) <= ht + 2.0) {
         return {
           surfaceY: ch.waterElevationM,
-          waterDepthM: ch.spec.sillDepthM + waterLevelM + (ch.waterElevationM - SOO_LOWER_POOL_M),
+          waterDepthM: ch.spec.sillDepthM + waterLevelM + (ch.waterElevationM - minPoolM),
           waveAtten: 0,
           inLockId: id,
           lockWidthM: ch.spec.widthM,
@@ -159,21 +160,13 @@ export class LockSystem {
       }
     }
 
-    const upperSide = s < 0;
-    const poolSurface = upperSide ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
-
-    // Dredged West & East approach canals
-    if (Math.abs(s) <= 1250 && t >= -72 && t <= 88) {
-      const baseChannelDepth = upperSide ? 9.5 : 9.2;
-      const effDepth =
-        Math.abs(s) <= 650 || fallbackDepthM === null
-          ? baseChannelDepth + waterLevelM
-          : Math.max(fallbackDepthM, baseChannelDepth + waterLevelM);
-      const waveAtten = Math.abs(s) <= 650 ? 0.15 : 0.45;
+    const poolSurface = this.config.queryPoolSurfaceY(s, t);
+    const approach = this.config.queryApproachWater?.(s, t, fallbackDepthM, waterLevelM, poolSurface);
+    if (approach) {
       return {
         surfaceY: poolSurface,
-        waterDepthM: effDepth,
-        waveAtten,
+        waterDepthM: approach.waterDepthM,
+        waveAtten: approach.waveAtten,
         inLockId: null,
         lockWidthM: 0,
       };
@@ -188,20 +181,52 @@ export class LockSystem {
     };
   }
 
-  /** Auto-prepare Poe Lock (open entry gates & pre-matched pool) when spawning in Soo Waters. */
+  /** Auto-prepare lock gate & pool when spawning near the lock; leave standby if distant or oversized. */
   autoPrepareForSpawn(east: number, north: number, lengthM: number, beamM: number): void {
-    const [s] = worldToLock(east, north);
+    const [s, t] = this.worldToLock(east, north);
+    if (this.config.complexId === 'chicago') {
+      const id = this.config.defaultLockId;
+      this.activeLockId = id;
+      const ch = this.chambers[id]!;
+      const nearLock = Math.hypot(s, t) <= this.config.hudRevealDistM;
+      const fits = this.vesselFits(id, lengthM, beamM).fits;
+      ch.moored = false;
+      ch.moorVesselId = null;
+      ch.phaseElapsedS = 0;
+      ch.phaseDurationS = 0;
+      if (!nearLock || !fits) {
+        ch.phase = 'idle';
+        ch.direction = s <= 25 ? 'downbound' : 'upbound';
+        ch.waterElevationM = this.config.eastPoolM;
+        ch.startWaterM = ch.waterElevationM;
+        ch.targetWaterM = ch.waterElevationM;
+        ch.westGateOpen = 0;
+        ch.eastGateOpen = 0;
+      } else {
+        const dir: LockDirection = s <= 25 ? 'downbound' : 'upbound';
+        ch.direction = dir;
+        ch.phase = 'ready_enter';
+        ch.waterElevationM = dir === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
+        ch.startWaterM = ch.waterElevationM;
+        ch.targetWaterM = ch.waterElevationM;
+        ch.westGateOpen = dir === 'downbound' ? 1 : 0;
+        ch.eastGateOpen = dir === 'upbound' ? 1 : 0;
+      }
+      this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
+      return;
+    }
+
     const fitsPoe = this.vesselFits('poe', lengthM, beamM).fits;
     this.activeLockId = fitsPoe || !this.vesselFits('macarthur', lengthM, beamM).fits ? 'poe' : 'macarthur';
     const dir: LockDirection = s <= 25 ? 'downbound' : 'upbound';
-    const ch = this.chambers[this.activeLockId];
+    const ch = this.chambers[this.activeLockId]!;
     ch.direction = dir;
     ch.moored = false;
     ch.moorVesselId = null;
     ch.phase = 'ready_enter';
     ch.phaseElapsedS = 0;
     ch.phaseDurationS = 0;
-    ch.waterElevationM = dir === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
+    ch.waterElevationM = dir === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
     ch.startWaterM = ch.waterElevationM;
     ch.targetWaterM = ch.waterElevationM;
     ch.westGateOpen = dir === 'downbound' ? 1 : 0;
@@ -209,18 +234,21 @@ export class LockSystem {
 
     const otherId: LockId = this.activeLockId === 'poe' ? 'macarthur' : 'poe';
     const other = this.chambers[otherId];
-    other.phase = 'idle';
-    other.moored = false;
-    other.moorVesselId = null;
-    other.westGateOpen = 0;
-    other.eastGateOpen = 0;
-    other.waterElevationM = SOO_UPPER_POOL_M;
+    if (other) {
+      other.phase = 'idle';
+      other.moored = false;
+      other.moorVesselId = null;
+      other.westGateOpen = 0;
+      other.eastGateOpen = 0;
+      other.waterElevationM = this.config.westPoolM;
+    }
 
-    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWalls(this.chambers)];
+    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
   }
 
   vesselFits(lockId: LockId, lengthM: number, beamM: number): { fits: boolean; reason?: string } {
-    const spec = SOO_LOCK_SPECS[lockId];
+    const spec = this.config.specs[lockId];
+    if (!spec) return { fits: false, reason: 'Unknown lock chamber' };
     if (lengthM > spec.maxVesselLengthM) {
       return {
         fits: false,
@@ -237,16 +265,19 @@ export class LockSystem {
   }
 
   selectLock(lockId: LockId, vessels?: readonly LockVesselPose[]): void {
+    const ch = this.chambers[lockId];
+    if (!ch) return;
     this.activeLockId = lockId;
-    const otherId: LockId = lockId === 'poe' ? 'macarthur' : 'poe';
-    const other = this.chambers[otherId];
-    if (!other.moored) {
-      other.phase = 'idle';
-      other.phaseElapsedS = 0;
-      other.phaseDurationS = 0;
+    for (const id of this.config.lockIds) {
+      if (id === lockId) continue;
+      const other = this.chambers[id];
+      if (other && !other.moored) {
+        other.phase = 'idle';
+        other.phaseElapsedS = 0;
+        other.phaseDurationS = 0;
+      }
     }
     if (vessels && vessels.length > 0) {
-      const ch = this.chambers[lockId];
       if (ch.phase === 'idle') {
         const primary = vessels[0]!;
         const fit = this.vesselFits(lockId, primary.L, primary.B);
@@ -257,12 +288,13 @@ export class LockSystem {
 
   requestLock(lockId: LockId, east: number, north: number, lengthM: number, beamM: number, psi?: number): boolean {
     const ch = this.chambers[lockId];
+    if (!ch) return false;
     this.activeLockId = lockId;
     if (!this.vesselFits(lockId, lengthM, beamM).fits) return false;
     if (ch.moored || ch.phase === 'closing_entry' || ch.phase === 'transferring') return false;
 
-    const [s] = worldToLock(east, north);
-    const axRad = (SOO_HEADING_DEG * Math.PI) / 180;
+    const [s] = this.worldToLock(east, north);
+    const axRad = (this.config.headingDeg * Math.PI) / 180;
     const dir: LockDirection =
       Math.abs(s) <= ch.spec.lengthM / 2 + 15 && psi !== undefined
         ? Math.cos(psi - axRad) >= 0
@@ -271,7 +303,7 @@ export class LockSystem {
         : s <= 0
           ? 'downbound'
           : 'upbound';
-    const targetWater = dir === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
+    const targetWater = dir === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
     const entryOpen = dir === 'downbound' ? ch.westGateOpen : ch.eastGateOpen;
     const exitOpen = dir === 'downbound' ? ch.eastGateOpen : ch.westGateOpen;
 
@@ -286,19 +318,20 @@ export class LockSystem {
         ch.phaseDurationS = 0;
       } else {
         ch.phase = 'opening_entry';
-        ch.phaseElapsedS = entryOpen * SOO_GATE_DURATION_S;
-        ch.phaseDurationS = SOO_GATE_DURATION_S;
+        ch.phaseElapsedS = entryOpen * this.config.gateDurationS;
+        ch.phaseDurationS = this.config.gateDurationS;
       }
     } else {
       ch.phase = 'equalizing_entry';
       ch.phaseElapsedS = 0;
-      ch.phaseDurationS = SOO_EMPTY_EQUALIZE_S;
+      ch.phaseDurationS = this.config.emptyEqualizeS;
     }
     return true;
   }
 
   toggleMoor(vessels: readonly LockVesselPose[]): boolean {
     const ch = this.chambers[this.activeLockId];
+    if (!ch) return false;
     const unitPose = this.combinedUnitPose(vessels);
     if (!unitPose) return false;
 
@@ -316,7 +349,7 @@ export class LockSystem {
     if (!clr.canMoor) return false;
 
     const primary = vessels[0]!;
-    const [s, t] = worldToLock(primary.east, primary.north);
+    const [s, t] = this.worldToLock(primary.east, primary.north);
     const maxOffset = Math.max(ch.spec.widthM / 2 - primary.B / 2 - 0.15, 0);
     const clampedT = ch.spec.tCenterM + clamp(t - ch.spec.tCenterM, -maxOffset, maxOffset);
 
@@ -330,9 +363,9 @@ export class LockSystem {
 
     ch.phase = 'closing_entry';
     ch.phaseElapsedS = 0;
-    ch.phaseDurationS = SOO_GATE_DURATION_S;
+    ch.phaseDurationS = this.config.gateDurationS;
     ch.startWaterM = ch.waterElevationM;
-    ch.targetWaterM = ch.direction === 'downbound' ? SOO_LOWER_POOL_M : SOO_UPPER_POOL_M;
+    ch.targetWaterM = ch.direction === 'downbound' ? this.config.eastPoolM : this.config.westPoolM;
     return true;
   }
 
@@ -340,34 +373,37 @@ export class LockSystem {
   step(dt: number, vessels: readonly LockVesselPose[]): void {
     this.lastWallContact = false;
     this.lastGateStrike = false;
+    const gateDur = this.config.gateDurationS;
+    const transferDur = this.config.transferDurationS;
 
-    for (const id of LOCK_IDS) {
+    for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
+      if (!ch) continue;
       const down = ch.direction === 'downbound';
       ch.phaseElapsedS += dt;
 
       switch (ch.phase) {
         case 'idle': {
-          ch.westGateOpen = clamp(ch.westGateOpen - dt / SOO_GATE_DURATION_S, 0, 1);
-          ch.eastGateOpen = clamp(ch.eastGateOpen - dt / SOO_GATE_DURATION_S, 0, 1);
+          ch.westGateOpen = clamp(ch.westGateOpen - dt / gateDur, 0, 1);
+          ch.eastGateOpen = clamp(ch.eastGateOpen - dt / gateDur, 0, 1);
           break;
         }
         case 'equalizing_entry': {
           // Ensure both gates close before pre-equalizing
-          ch.westGateOpen = clamp(ch.westGateOpen - dt / SOO_GATE_DURATION_S, 0, 1);
-          ch.eastGateOpen = clamp(ch.eastGateOpen - dt / SOO_GATE_DURATION_S, 0, 1);
+          ch.westGateOpen = clamp(ch.westGateOpen - dt / gateDur, 0, 1);
+          ch.eastGateOpen = clamp(ch.eastGateOpen - dt / gateDur, 0, 1);
           const p = clamp(ch.phaseElapsedS / Math.max(ch.phaseDurationS, 0.1), 0, 1);
           ch.waterElevationM = ch.startWaterM + (ch.targetWaterM - ch.startWaterM) * sm(p);
           if (p >= 1) {
             ch.waterElevationM = ch.targetWaterM;
             ch.phase = 'opening_entry';
             ch.phaseElapsedS = 0;
-            ch.phaseDurationS = SOO_GATE_DURATION_S;
+            ch.phaseDurationS = gateDur;
           }
           break;
         }
         case 'opening_entry': {
-          const p = clamp(ch.phaseElapsedS / SOO_GATE_DURATION_S, 0, 1);
+          const p = clamp(ch.phaseElapsedS / gateDur, 0, 1);
           if (down) {
             ch.westGateOpen = p;
             ch.eastGateOpen = 0;
@@ -383,7 +419,7 @@ export class LockSystem {
           break;
         }
         case 'closing_entry': {
-          const p = clamp(ch.phaseElapsedS / SOO_GATE_DURATION_S, 0, 1);
+          const p = clamp(ch.phaseElapsedS / gateDur, 0, 1);
           if (down) ch.westGateOpen = 1 - p;
           else ch.eastGateOpen = 1 - p;
           if (p >= 1) {
@@ -391,25 +427,25 @@ export class LockSystem {
             ch.eastGateOpen = 0;
             ch.phase = 'transferring';
             ch.phaseElapsedS = 0;
-            ch.phaseDurationS = SOO_TRANSFER_DURATION_S;
+            ch.phaseDurationS = transferDur;
             ch.transferElapsedS = 0;
           }
           break;
         }
         case 'transferring': {
           ch.transferElapsedS += dt;
-          const p = clamp(ch.phaseElapsedS / SOO_TRANSFER_DURATION_S, 0, 1);
+          const p = clamp(ch.phaseElapsedS / transferDur, 0, 1);
           ch.waterElevationM = ch.startWaterM + (ch.targetWaterM - ch.startWaterM) * sm(p);
           if (p >= 1) {
             ch.waterElevationM = ch.targetWaterM;
             ch.phase = 'opening_exit';
             ch.phaseElapsedS = 0;
-            ch.phaseDurationS = SOO_GATE_DURATION_S;
+            ch.phaseDurationS = gateDur;
           }
           break;
         }
         case 'opening_exit': {
-          const p = clamp(ch.phaseElapsedS / SOO_GATE_DURATION_S, 0, 1);
+          const p = clamp(ch.phaseElapsedS / gateDur, 0, 1);
           if (down) ch.eastGateOpen = p;
           else ch.westGateOpen = p;
           if (p >= 1) {
@@ -423,7 +459,7 @@ export class LockSystem {
           // Once the ship sails cleanly out beyond the exit gate, close gates and return to idle
           const pose = this.combinedUnitPose(vessels);
           if (pose && !ch.moored && id === this.activeLockId) {
-            const [s] = worldToLock(pose.east, pose.north);
+            const [s] = this.worldToLock(pose.east, pose.north);
             const hs = ch.spec.lengthM / 2;
             const cleared = down ? s > hs + pose.L / 2 + 25 : s < -(hs + pose.L / 2 + 25);
             if (cleared) {
@@ -439,13 +475,13 @@ export class LockSystem {
       }
     }
 
-    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWalls(this.chambers)];
+    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
 
     const pose = this.combinedUnitPose(vessels);
-    if (pose) {
-      const ch = this.chambers[this.activeLockId];
-      this.lastClearance = this.computeClearance(ch, pose, vessels);
-      this.updateMooringLineEndpoints(ch, pose, vessels);
+    const activeCh = this.chambers[this.activeLockId];
+    if (pose && activeCh) {
+      this.lastClearance = this.computeClearance(activeCh, pose, vessels);
+      this.updateMooringLineEndpoints(activeCh, pose, vessels);
     } else {
       this.lastClearance = null;
       this.cachedMooringLines = [];
@@ -469,6 +505,7 @@ export class LockSystem {
       vessel.L,
       vessel.B,
       this.activeWalls,
+      this.config,
     );
     if (wall.wallContact) this.lastWallContact = true;
     if (wall.gateStrike) this.lastGateStrike = true;
@@ -477,23 +514,20 @@ export class LockSystem {
     let Y = wall.Y;
     let N = wall.N;
 
-    // Mooring spring-damper holds moored ship smoothly centered at bollards while rising/lowering 21 ft.
-    for (const id of LOCK_IDS) {
+    // Mooring spring-damper holds moored ship smoothly centered at bollards while rising/lowering.
+    for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
-      if (!ch.moored || ch.moorVesselId !== vessel.id) continue;
+      if (!ch || !ch.moored || ch.moorVesselId !== vessel.id) continue;
 
-      // Slight hydraulic culvert surge (~12 cm longitudinal float) while valves fill/dump
       const surgeWave =
         ch.phase === 'transferring' ? Math.sin(ch.transferElapsedS * 0.45) * 0.14 : 0;
       const targetS = ch.moorAnchorS + surgeWave;
       const targetT = ch.moorAnchorT;
-      const [vs_curr_s, vs_curr_t] = worldToLock(vessel.east, vessel.north);
-      const errS = targetS - vs_curr_s;
-      const errT = targetT - vs_curr_t;
-      const [errE, errN] = [
-        errS * SOO_AXIS_E + errT * SOO_STBD_E,
-        errS * SOO_AXIS_N + errT * SOO_STBD_N,
-      ];
+      const [vsCurrS, vsCurrT] = this.worldToLock(vessel.east, vessel.north);
+      const errS = targetS - vsCurrS;
+      const errT = targetT - vsCurrT;
+      const errE = errS * this.config.axisE + errT * this.config.stbdE;
+      const errN = errS * this.config.axisN + errT * this.config.stbdN;
       const sinP = Math.sin(vessel.psi);
       const cosP = Math.cos(vessel.psi);
       const errX = errE * sinP + errN * cosP;
@@ -511,15 +545,15 @@ export class LockSystem {
       N += nMoor;
     }
 
-    const pistonSurgeScale =
-      inLockId !== null
-        ? computePistonDragMultiplier(
-            vessel.B,
-            Math.min(waterDepthM ?? 8, 8.5),
-            SOO_LOCK_SPECS[inLockId].widthM,
-            waterDepthM ?? SOO_LOCK_SPECS[inLockId].sillDepthM,
-          )
-        : 1;
+    const inSpec = inLockId !== null ? this.config.specs[inLockId] : undefined;
+    const pistonSurgeScale = inSpec
+      ? computePistonDragMultiplier(
+          vessel.B,
+          Math.min(waterDepthM ?? 6.5, 8.5),
+          inSpec.widthM,
+          waterDepthM ?? inSpec.sillDepthM,
+        )
+      : 1;
 
     return {
       forces: { X, Y, N },
@@ -534,8 +568,8 @@ export class LockSystem {
     // For tug-barge units, use bounding span along main axis for stop-box checks
     const primary = vessels[0]!;
     const secondary = vessels[1]!;
-    const sP = worldToLock(primary.east, primary.north)[0];
-    const sS = worldToLock(secondary.east, secondary.north)[0];
+    const sP = this.worldToLock(primary.east, primary.north)[0];
+    const sS = this.worldToLock(secondary.east, secondary.north)[0];
     const halfSpan = Math.max(Math.abs(sP - sS) * 0.5 + Math.max(primary.L, secondary.L) * 0.5, primary.L * 0.5);
     return {
       ...primary,
@@ -553,12 +587,12 @@ export class LockSystem {
   ): LockClearanceSnapshot {
     const primary = vessels[0] ?? pose;
     const fit = this.vesselFits(ch.spec.id, pose.L, pose.B);
-    const [s, t] = worldToLock(pose.east, pose.north);
+    const [s, t] = this.worldToLock(pose.east, pose.north);
     const hs = ch.spec.lengthM / 2;
     const hw = ch.spec.widthM / 2;
     const tRel = t - ch.spec.tCenterM;
 
-    const axRad = (SOO_HEADING_DEG * Math.PI) / 180;
+    const axRad = (this.config.headingDeg * Math.PI) / 180;
     const relPsi = wrapPi(pose.psi - axRad);
     const cosRel = Math.cos(relPsi);
     const sinRel = Math.sin(relPsi);
@@ -621,11 +655,11 @@ export class LockSystem {
     }
 
     const hw = ch.spec.widthM / 2;
-    const bollardY = SOO_UPPER_POOL_M + 2.2;
-    const deckY = ch.waterElevationM + 5.5;
+    const bollardY = this.config.bollardY;
+    const deckY = ch.waterElevationM + clamp(primary.L * 0.035, 2.5, 5.5);
     const sinP = Math.sin(primary.psi);
     const cosP = Math.cos(primary.psi);
-    const [sShip] = worldToLock(primary.east, primary.north);
+    const [sShip] = this.worldToLock(primary.east, primary.north);
 
     // 4 mooring lines: bow port/stbd, stern port/stbd angled to wall bollards
     const pts: readonly [xFrac: number, yFrac: number, sOff: number, tSide: -1 | 1][] = [
@@ -643,7 +677,7 @@ export class LockSystem {
       const sn = primary.north + px * cosP - py * sinP;
       const bolS = clamp(sShip + xf * primary.L + sOff, -ch.spec.lengthM / 2 + 4, ch.spec.lengthM / 2 - 4);
       const bolT = ch.spec.tCenterM + tSide * (hw + 1.4);
-      const [be, bn] = lockToWorld(bolS, bolT);
+      const [be, bn] = this.lockToWorld(bolS, bolT);
       lines.push([se, sn, deckY, be, bn, bollardY]);
     }
     this.cachedMooringLines = lines;
@@ -669,14 +703,19 @@ export class LockSystem {
 
   /** Restore saved lock chamber elevations, gates, phase progress, and mooring lines. */
   restoreState(saved: SavedLockComplexState, vessels: readonly LockVesselPose[]): void {
-    this.activeLockId = saved.activeLockId;
+    if (this.chambers[saved.activeLockId]) {
+      this.activeLockId = saved.activeLockId;
+    }
     const primary = vessels[0];
+    const minPoolM = Math.min(this.config.westPoolM, this.config.eastPoolM);
+    const maxPoolM = Math.max(this.config.westPoolM, this.config.eastPoolM);
+
     for (const sc of saved.chambers) {
       const ch = this.chambers[sc.id];
       if (!ch) continue;
       ch.phase = sc.phase;
       ch.direction = sc.direction;
-      ch.waterElevationM = clamp(sc.waterElevationM, SOO_LOWER_POOL_M, SOO_UPPER_POOL_M);
+      ch.waterElevationM = clamp(sc.waterElevationM, minPoolM, maxPoolM);
       ch.westGateOpen = clamp(sc.westGateOpen, 0, 1);
       ch.eastGateOpen = clamp(sc.eastGateOpen, 0, 1);
 
@@ -685,19 +724,19 @@ export class LockSystem {
       let startWaterM = ch.waterElevationM;
       let targetWaterM = ch.waterElevationM;
       if (sc.phase === 'transferring') {
-        dur = SOO_TRANSFER_DURATION_S;
-        startWaterM = sc.direction === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
-        targetWaterM = sc.direction === 'downbound' ? SOO_LOWER_POOL_M : SOO_UPPER_POOL_M;
+        dur = this.config.transferDurationS;
+        startWaterM = sc.direction === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
+        targetWaterM = sc.direction === 'downbound' ? this.config.eastPoolM : this.config.westPoolM;
       } else if (sc.phase === 'equalizing_entry') {
-        dur = SOO_EMPTY_EQUALIZE_S;
-        targetWaterM = sc.direction === 'downbound' ? SOO_UPPER_POOL_M : SOO_LOWER_POOL_M;
+        dur = this.config.emptyEqualizeS;
+        targetWaterM = sc.direction === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
         const sVal = sm(prog);
         startWaterM =
           sVal < 0.98
-            ? clamp((ch.waterElevationM - targetWaterM * sVal) / (1 - sVal), SOO_LOWER_POOL_M, SOO_UPPER_POOL_M)
+            ? clamp((ch.waterElevationM - targetWaterM * sVal) / (1 - sVal), minPoolM, maxPoolM)
             : ch.waterElevationM;
       } else if (sc.phase === 'opening_entry' || sc.phase === 'closing_entry' || sc.phase === 'opening_exit') {
-        dur = SOO_GATE_DURATION_S;
+        dur = this.config.gateDurationS;
       }
 
       ch.phaseDurationS = dur;
@@ -709,7 +748,7 @@ export class LockSystem {
       if (sc.moored && primary) {
         ch.moored = true;
         ch.moorVesselId = primary.id;
-        [ch.moorAnchorS, ch.moorAnchorT] = worldToLock(primary.east, primary.north);
+        [ch.moorAnchorS, ch.moorAnchorT] = this.worldToLock(primary.east, primary.north);
         ch.moorAnchorPsi = primary.psi;
       } else {
         ch.moored = false;
@@ -717,10 +756,10 @@ export class LockSystem {
       }
     }
 
-    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWalls(this.chambers)];
+    this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
     const pose = this.combinedUnitPose(vessels);
-    if (pose) {
-      const activeCh = this.chambers[this.activeLockId];
+    const activeCh = this.chambers[this.activeLockId];
+    if (pose && activeCh) {
       this.lastClearance = this.computeClearance(activeCh, pose, vessels);
       this.updateMooringLineEndpoints(activeCh, pose, vessels);
     } else {
@@ -731,20 +770,24 @@ export class LockSystem {
 
   snapshot(vessels: readonly LockVesselPose[]): LockComplexSnapshot {
     const pose = this.combinedUnitPose(vessels);
-    this.lastClearance = pose ? this.computeClearance(this.chambers[this.activeLockId], pose, vessels) : null;
+    const activeCh = this.chambers[this.activeLockId];
+    this.lastClearance = pose && activeCh ? this.computeClearance(activeCh, pose, vessels) : null;
 
-    const locks: LockChamberSnapshot[] = LOCK_IDS.map((id) => {
+    const locks: LockChamberSnapshot[] = [];
+    for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
+      if (!ch) continue;
       const [westSignal, eastSignal] = this.signalsFor(ch);
       const progress = ch.phaseDurationS > 0 ? clamp(ch.phaseElapsedS / ch.phaseDurationS, 0, 1) : 0;
       const remainingS = ch.phaseDurationS > 0 ? Math.max(ch.phaseDurationS - ch.phaseElapsedS, 0) : 0;
-      return {
+      locks.push({
         id,
         name: ch.spec.name,
         lengthM: ch.spec.lengthM,
         widthM: ch.spec.widthM,
         sillDepthM: ch.spec.sillDepthM,
         tCenterM: ch.spec.tCenterM,
+        stopMarginM: ch.spec.stopMarginM,
         phase: ch.phase,
         direction: ch.direction,
         waterElevationM: ch.waterElevationM,
@@ -755,14 +798,24 @@ export class LockSystem {
         progress,
         remainingS,
         moored: ch.moored,
-      };
-    });
+      });
+    }
 
     return {
-      originHeadingDeg: SOO_HEADING_DEG,
-      upperPoolM: SOO_UPPER_POOL_M,
-      lowerPoolM: SOO_LOWER_POOL_M,
-      transferDurationS: SOO_TRANSFER_DURATION_S,
+      complexId: this.config.complexId,
+      title: this.config.title,
+      irlNote: this.config.irlNote,
+      originEast: this.config.originEast,
+      originNorth: this.config.originNorth,
+      originHeadingDeg: this.config.headingDeg,
+      westPoolM: this.config.westPoolM,
+      eastPoolM: this.config.eastPoolM,
+      upperPoolM: Math.max(this.config.westPoolM, this.config.eastPoolM),
+      lowerPoolM: Math.min(this.config.westPoolM, this.config.eastPoolM),
+      posDirLabel: this.config.posDirLabel,
+      negDirLabel: this.config.negDirLabel,
+      hudRevealDistM: this.config.hudRevealDistM,
+      transferDurationS: this.config.transferDurationS,
       activeLockId: this.activeLockId,
       locks,
       clearance: this.lastClearance,

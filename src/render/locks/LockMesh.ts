@@ -9,11 +9,25 @@ import * as THREE from 'three';
 import type { LockComplexSnapshot, LockId, LockSignal } from '../../shared/types';
 import { DEG } from '../../shared/units';
 import {
+  CHICAGO_HEADING_DEG,
+  CHICAGO_LAKE_POOL_M,
+  CHICAGO_LOCK_ORIGIN_E,
+  CHICAGO_LOCK_ORIGIN_N,
+  CHICAGO_LOCK_SPEC,
+  CHICAGO_WALL_TOP_M,
+} from '../../sim/locks/ChicagoLockSpec';
+import {
   SOO_HEADING_DEG,
   SOO_LOCK_SPECS,
   SOO_LOWER_POOL_M,
   SOO_UPPER_POOL_M,
 } from '../../sim/locks/SooLocksSpec';
+
+export interface LockVisual {
+  readonly group: THREE.Group;
+  update(snap: LockComplexSnapshot | undefined, simTime: number): void;
+  dispose(): void;
+}
 
 interface GateRig {
   westN: THREE.Object3D;
@@ -57,10 +71,10 @@ function boxMesh(
   return m;
 }
 
-export class SooLocksVisual {
+export class SooLocksVisual implements LockVisual {
   readonly group = new THREE.Group();
   private readonly structure = new THREE.Group();
-  private readonly units: Record<LockId, LockVisualUnit>;
+  private readonly units: Partial<Record<LockId, LockVisualUnit>>;
   private readonly mooringPos = new Float32Array(4 * 2 * 3);
   private readonly mooringLines: THREE.LineSegments;
   private readonly lineMat: THREE.LineBasicMaterial;
@@ -172,7 +186,7 @@ export class SooLocksVisual {
     boxMesh(mac.lengthM - 12, 1.0, 0.35, 0, SOO_UPPER_POOL_M + 0.6, macS - 0.15, fenderMat, this.structure);
 
     // Yellow Stop Limit Stripes + Bollards on coping
-    const addBollardAndStripes = (id: LockId) => {
+    const addBollardAndStripes = (id: 'poe' | 'macarthur') => {
       const sp = SOO_LOCK_SPECS[id];
       const hs = sp.lengthM / 2;
       const hw = sp.widthM / 2;
@@ -370,7 +384,7 @@ export class SooLocksVisual {
     addBridgeArch(-510, -320, 16);
 
     // 6. Build Animated Gates, Dedicated Chamber Water & Signals for Poe & MacArthur
-    const buildUnit = (id: LockId): LockVisualUnit => {
+    const buildUnit = (id: 'poe' | 'macarthur'): LockVisualUnit => {
       const sp = SOO_LOCK_SPECS[id];
       const hs = sp.lengthM / 2;
       const hw = sp.widthM / 2;
@@ -489,6 +503,246 @@ export class SooLocksVisual {
 
       this.updateSignal(unit.westSig, ch.westSignal);
       this.updateSignal(unit.eastSig, ch.eastSignal);
+    }
+
+    if (snap.mooringLines.length > 0) {
+      this.mooringLines.visible = true;
+      const n = Math.min(snap.mooringLines.length, 4);
+      for (let i = 0; i < n; i++) {
+        const [se, sn, sy, be, bn, by] = snap.mooringLines[i]!;
+        const idx = i * 6;
+        this.mooringPos[idx] = se;
+        this.mooringPos[idx + 1] = sy;
+        this.mooringPos[idx + 2] = -sn;
+        this.mooringPos[idx + 3] = be;
+        this.mooringPos[idx + 4] = by;
+        this.mooringPos[idx + 5] = -bn;
+      }
+      this.mooringLines.geometry.setDrawRange(0, n * 2);
+      (this.mooringLines.geometry.attributes['position'] as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      this.mooringLines.visible = false;
+    }
+  }
+
+  dispose(): void {
+    this.group.traverse((o) => {
+      const m = o as THREE.Mesh | THREE.LineSegments;
+      if (m.geometry) m.geometry.dispose();
+    });
+    this.lineMat.dispose();
+  }
+}
+
+export class ChicagoLockVisual implements LockVisual {
+  readonly group = new THREE.Group();
+  private readonly structure = new THREE.Group();
+  private readonly unit: LockVisualUnit;
+  private readonly mooringPos = new Float32Array(4 * 2 * 3);
+  private readonly mooringLines: THREE.LineSegments;
+  private readonly lineMat: THREE.LineBasicMaterial;
+
+  constructor() {
+    this.structure.position.set(CHICAGO_LOCK_ORIGIN_E, 0, -CHICAGO_LOCK_ORIGIN_N);
+    this.structure.rotation.y = (90 - CHICAGO_HEADING_DEG) * DEG;
+    this.group.add(this.structure);
+
+    const concrete = new THREE.MeshStandardMaterial({ color: '#9ea3a6', roughness: 0.9, metalness: 0.02 });
+    const concreteDark = new THREE.MeshStandardMaterial({ color: '#6b7075', roughness: 0.92 });
+    const copingMat = new THREE.MeshStandardMaterial({ color: '#bfc4c6', roughness: 0.85 });
+    const fenderMat = new THREE.MeshStandardMaterial({ color: '#26292d', roughness: 0.9 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.65 });
+    const bollardMat = new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.4 });
+    const steelGateMat = new THREE.MeshStandardMaterial({ color: '#39434d', roughness: 0.55, metalness: 0.45 });
+    const gateTrimMat = new THREE.MeshStandardMaterial({ color: '#78828a', roughness: 0.5, metalness: 0.5 });
+    const cabGlassMat = new THREE.MeshStandardMaterial({ color: '#1d3242', roughness: 0.25, metalness: 0.5 });
+
+    const sp = CHICAGO_LOCK_SPEC;
+    const hs = sp.lengthM / 2; // 103.5
+    const hw = sp.widthM / 2; // 12.19
+    const wallTopY = CHICAGO_WALL_TOP_M; // 2.95 m
+    const wallBotY = -8.5;
+    const wallH = wallTopY - wallBotY;
+    const wallMidY = 0.5 * (wallTopY + wallBotY);
+
+    // 1. North Lock Pier (s = -112..139, t = -24.6..-12.19) + coping + east bullnose
+    const nLen = 139 - -112;
+    const nMid = 0.5 * (139 + -112);
+    const nWid = 24.6 - hw;
+    const nZ = -(hw + nWid / 2);
+    boxMesh(nLen, wallH, nWid, nMid, wallMidY, nZ, concrete, this.structure);
+    boxMesh(nLen, 0.3, nWid + 0.5, nMid, wallTopY + 0.15, nZ, copingMat, this.structure);
+    const nNose = new THREE.Mesh(new THREE.CylinderGeometry(nWid / 2, nWid / 2, wallH, 16), concreteDark);
+    nNose.position.set(139, wallMidY, nZ);
+    this.structure.add(nNose);
+
+    // North Controlling Works dam wall (s = -112..-99, t = -92..-24.6)
+    boxMesh(13, wallH + 0.3, 68, -105.5, wallMidY + 0.15, -58.5, concreteDark, this.structure);
+    boxMesh(13.6, 0.3, 68.4, -105.5, wallTopY + 0.3, -58.5, copingMat, this.structure);
+
+    // 2. South Lock Pier & long East Lake Guide Pier (s = -112..314, t = 12.19..24.4)
+    const sLen = 314 - -112;
+    const sMid = 0.5 * (314 + -112);
+    const sWid = 24.4 - hw;
+    const sZ = hw + sWid / 2;
+    boxMesh(sLen, wallH, sWid, sMid, wallMidY, sZ, concrete, this.structure);
+    boxMesh(sLen, 0.3, sWid + 0.5, sMid, wallTopY + 0.15, sZ, copingMat, this.structure);
+    const eNose = new THREE.Mesh(new THREE.CylinderGeometry(sWid / 2, sWid / 2, wallH, 16), concreteDark);
+    eNose.position.set(314, wallMidY, sZ);
+    this.structure.add(eNose);
+    boxMesh(0.55, 3.6, 0.55, 314, wallTopY + 1.8, sZ, bollardMat, this.structure);
+    const eLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.45, 10, 8),
+      new THREE.MeshBasicMaterial({ color: '#45d97b' }),
+    );
+    eLight.position.set(314, wallTopY + 3.85, sZ);
+    this.structure.add(eLight);
+
+    // Flared South-West Wing Wall & South Controlling Works seawall
+    const addAngledWall = (s0: number, t0: number, s1: number, t1: number, thick: number) => {
+      const len = Math.hypot(s1 - s0, t1 - t0);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(len, wallH, thick), concreteDark);
+      m.position.set(0.5 * (s0 + s1), wallMidY, 0.5 * (t0 + t1));
+      m.rotation.y = -Math.atan2(t1 - t0, s1 - s0);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.structure.add(m);
+    };
+    addAngledWall(-275, 35.0, -112, 16.0, 7.6);
+    addAngledWall(-252, 110, -242, 32, 12);
+
+    // Chamber floor slab
+    boxMesh(sp.lengthM + 10, 1.4, sp.widthM + 4, 0, -7.8, 0, concreteDark, this.structure);
+
+    // Timber/rubber fenders along chamber walls & East guide pier
+    boxMesh(sp.lengthM - 10, 0.9, 0.32, 0, 0.25, -hw + 0.16, fenderMat, this.structure);
+    boxMesh(sp.lengthM - 10, 0.9, 0.32, 0, 0.25, hw - 0.16, fenderMat, this.structure);
+    boxMesh(206, 0.9, 0.38, hs + 106, 0.25, hw - 0.16, fenderMat, this.structure);
+    boxMesh(32, 0.9, 0.38, hs + 19, 0.25, -hw + 0.16, fenderMat, this.structure);
+
+    // Yellow Stop Limit Stripes + Wall Bollards
+    const stopS = hs - sp.stopMarginM;
+    for (const sx of [-stopS, stopS]) {
+      boxMesh(1.2, 0.35, 3.2, sx, wallTopY + 0.18, -hw - 1.6, stripeMat, this.structure);
+      boxMesh(1.2, 0.35, 3.2, sx, wallTopY + 0.18, hw + 1.6, stripeMat, this.structure);
+      boxMesh(0.75, 4.2, 0.3, sx, wallTopY - 2.1, -hw + 0.08, stripeMat, this.structure);
+      boxMesh(0.75, 4.2, 0.3, sx, wallTopY - 2.1, hw - 0.08, stripeMat, this.structure);
+    }
+    for (let bs = -hs + 12; bs <= hs - 12; bs += 24) {
+      for (const side of [-1, 1] as const) {
+        const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.35, 0.75, 8), bollardMat);
+        bol.position.set(bs, wallTopY + 0.45, side * (hw + 1.4));
+        this.structure.add(bol);
+      }
+    }
+
+    // USACE Chicago Lock Control House on South Pier
+    boxMesh(18, 4.6, 8.5, 14, wallTopY + 2.3, sZ, concrete, this.structure);
+    boxMesh(10, 3.2, 7.2, 14, wallTopY + 6.2, sZ, cabGlassMat, this.structure);
+    boxMesh(11, 0.5, 8.0, 14, wallTopY + 8.05, sZ, copingMat, this.structure);
+
+    // 3. Animated 2-leaf miter gates, dedicated water surface, & red/amber/green approach signal towers
+    const leafLen = hw / Math.cos(MITER_ANGLE_RAD);
+    const gateH = wallTopY - -7.2;
+    const gateMidY = 0.5 * (wallTopY + -7.2);
+
+    const makeLeaf = (hingeS: number, wallT: number, dirSign: 1 | -1): THREE.Object3D => {
+      const pivot = new THREE.Object3D();
+      pivot.position.set(hingeS, 0, wallT);
+      const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.95, gateH, leafLen), steelGateMat);
+      leaf.position.set(0, gateMidY, dirSign * (leafLen / 2));
+      leaf.castShadow = true;
+      leaf.receiveShadow = true;
+      pivot.add(leaf);
+      const walk = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.22, leafLen), gateTrimMat);
+      walk.position.set(0, wallTopY + 0.12, dirSign * (leafLen / 2));
+      pivot.add(walk);
+      this.structure.add(pivot);
+      return pivot;
+    };
+
+    const westN = makeLeaf(-hs, -hw, 1);
+    const westS = makeLeaf(-hs, hw, -1);
+    const eastN = makeLeaf(hs, -hw, 1);
+    const eastS = makeLeaf(hs, hw, -1);
+
+    const waterGeo = new THREE.PlaneGeometry(sp.lengthM - 0.1, sp.widthM - 0.1, 14, 4);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: '#184457',
+      roughness: 0.22,
+      metalness: 0.18,
+    });
+    const water = new THREE.Mesh(waterGeo, waterMat);
+    water.position.set(0, CHICAGO_LAKE_POOL_M, 0);
+    water.receiveShadow = true;
+    this.structure.add(water);
+
+    const makeSignalPost = (s: number, t: number): SignalHead => {
+      boxMesh(0.4, 4.8, 0.4, s, wallTopY + 2.4, t, bollardMat, this.structure);
+      boxMesh(0.95, 2.4, 0.8, s, wallTopY + 3.8, t, bollardMat, this.structure);
+      const mkBulb = (dy: number, col: string) => {
+        const mat = new THREE.MeshBasicMaterial({ color: col });
+        for (const side of [-0.42, 0.42]) {
+          const b = new THREE.Mesh(new THREE.CircleGeometry(0.24, 12), mat);
+          b.position.set(s + side, wallTopY + dy, t);
+          b.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+          this.structure.add(b);
+        }
+        return mat;
+      };
+      return {
+        red: mkBulb(4.45, '#441111'),
+        amber: mkBulb(3.75, '#443311'),
+        green: mkBulb(3.05, '#114422'),
+      };
+    };
+
+    this.unit = {
+      gateRig: { westN, westS, eastN, eastS },
+      water,
+      waterMat,
+      westSig: makeSignalPost(-hs - 12, hw + 1.8),
+      eastSig: makeSignalPost(hs + 12, hw + 1.8),
+    };
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.mooringPos, 3));
+    this.lineMat = new THREE.LineBasicMaterial({ color: '#e6c24a' });
+    this.mooringLines = new THREE.LineSegments(lineGeo, this.lineMat);
+    this.mooringLines.frustumCulled = false;
+    this.mooringLines.visible = false;
+    this.group.add(this.mooringLines);
+  }
+
+  private updateSignal(head: SignalHead, state: LockSignal): void {
+    head.red.color.set(state === 'red' ? '#ff3b30' : '#3a1414');
+    head.amber.color.set(state === 'amber' ? '#ffd242' : '#3a2e10');
+    head.green.color.set(state === 'green' ? '#3ae87b' : '#103820');
+  }
+
+  update(snap: LockComplexSnapshot | undefined, simTime: number): void {
+    if (!snap) {
+      this.mooringLines.visible = false;
+      return;
+    }
+
+    const ch = snap.locks[0];
+    if (ch) {
+      // Closed miter gates point toward +s (higher Lake Michigan side) and fold open inside the chamber walls.
+      this.unit.gateRig.westN.rotation.y = THREE.MathUtils.lerp(MITER_ANGLE_RAD, OPEN_ANGLE_RAD, ch.westGateOpen);
+      this.unit.gateRig.westS.rotation.y = THREE.MathUtils.lerp(-MITER_ANGLE_RAD, -OPEN_ANGLE_RAD, ch.westGateOpen);
+      this.unit.gateRig.eastN.rotation.y = THREE.MathUtils.lerp(MITER_ANGLE_RAD, -OPEN_ANGLE_RAD, ch.eastGateOpen);
+      this.unit.gateRig.eastS.rotation.y = THREE.MathUtils.lerp(-MITER_ANGLE_RAD, OPEN_ANGLE_RAD, ch.eastGateOpen);
+
+      const turbulent = ch.phase === 'transferring' || ch.phase === 'equalizing_entry';
+      const ripple = turbulent ? Math.sin(simTime * 5.2) * 0.03 : 0;
+      this.unit.water.position.y = ch.waterElevationM + ripple;
+      this.unit.waterMat.color.set(turbulent ? '#2a5f70' : '#184457');
+      this.unit.waterMat.roughness = turbulent ? 0.48 : 0.22;
+
+      this.updateSignal(this.unit.westSig, ch.westSignal);
+      this.updateSignal(this.unit.eastSig, ch.eastSignal);
     }
 
     if (snap.mooringLines.length > 0) {
