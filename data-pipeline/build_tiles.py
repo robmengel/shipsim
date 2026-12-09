@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,89 @@ LAKE_SPECS: dict[str, dict] = {
     },
     "superior": {"dataset": "superior"},
     "ontario": {"dataset": "ontario"},
+}
+
+LAKE_INSETS: dict[str, tuple[dict[str, object], ...]] = {
+    "stclair": (
+        {
+            "id": "detroit-rouge-river",
+            "south": 42.268,
+            "north": 42.302,
+            "west": -83.155,
+            "east": -83.095,
+            "factor": 6,  # 3-arc-sec / 6 = 0.5-arc-sec (~15.5 m N-S x 11.6 m E-W)
+        },
+    ),
+    "erie": (
+        {
+            "id": "cleveland-cuyahoga",
+            "south": 41.460,
+            "north": 41.552,
+            "west": -81.738,
+            "east": -81.628,
+            "factor": 6,
+        },
+        {
+            "id": "buffalo-river",
+            "south": 42.820,
+            "north": 42.965,
+            "west": -78.930,
+            "east": -78.828,
+            "factor": 6,
+        },
+        {
+            "id": "toledo-maumee",
+            "south": 41.615,
+            "north": 41.712,
+            "west": -83.550,
+            "east": -83.445,
+            "factor": 6,
+        },
+    ),
+    "michigan": (
+        {
+            "id": "chicago-river",
+            "south": 41.878,
+            "north": 41.915,
+            "west": -87.665,
+            "east": -87.588,
+            "factor": 6,
+        },
+        {
+            "id": "calumet-indiana-harbor",
+            "south": 41.640,
+            "north": 41.740,
+            "west": -87.595,
+            "east": -87.435,
+            "factor": 6,
+        },
+        {
+            "id": "milwaukee-river",
+            "south": 42.998,
+            "north": 43.050,
+            "west": -87.935,
+            "east": -87.875,
+            "factor": 6,
+        },
+    ),
+    "superior": (
+        {
+            "id": "duluth-superior",
+            "south": 46.690,
+            "north": 46.792,
+            "west": -92.200,
+            "east": -91.998,
+            "factor": 6,
+        },
+        {
+            "id": "marquette-presque-isle",
+            "south": 46.525,
+            "north": 46.585,
+            "west": -87.400,
+            "east": -87.365,
+            "factor": 6,
+        },
+    ),
 }
 
 TILE_SIZE = 256
@@ -700,6 +784,77 @@ def _bridge_canal_diagonals(
     return bridged
 
 
+_QUARTER_STRIP_RE = re.compile(
+    r"\s*(?:-|–)?\s*(LOQ|LIQ|RIQ|ROQ|MH|Left Outside Quarter|Left Inside Quarter|Right Inside Quarter|Right Outside Quarter|Middle Half)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _quarter_strip_reach_key(cell: str, name: str) -> tuple[str, str] | None:
+    if not name or not _QUARTER_STRIP_RE.search(name):
+        return None
+    base = _QUARTER_STRIP_RE.sub("", name).strip().rstrip("-").strip()
+    if not base:
+        return None
+    base_norm = base.lower().replace("brisge", "bridge")
+    return (cell[:6], base_norm)
+
+
+def _compute_us5_reach_max_depths(
+    drgare_features: list[tuple[str, object, dict[str, object]]],
+) -> dict[tuple[str, str], float]:
+    reach_max: dict[tuple[str, str], float] = {}
+    for cell, _, properties in drgare_features:
+        depth = properties.get("DRVAL1")
+        if depth is None or not math.isfinite(float(depth)):
+            continue
+        name = str(properties.get("OBJNAM") or "")
+        key = _quarter_strip_reach_key(cell, name)
+        if key is None:
+            continue
+        val = float(depth)
+        prev = reach_max.get(key)
+        if prev is None or val > prev:
+            reach_max[key] = val
+    return reach_max
+
+
+def _effective_drgare_depth(
+    cell: str,
+    properties: dict[str, object],
+    raw_depth: float,
+    reach_max_depths: dict[tuple[str, str], float] | None = None,
+) -> float:
+    """Apply USACE federal navigation project depths where ENC quarter-strip DRVAL1 only reflects localized edge shoals."""
+    eff = raw_depth
+    name = str(properties.get("OBJNAM") or "")
+    if reach_max_depths is not None:
+        key = _quarter_strip_reach_key(cell, name)
+        if key is not None:
+            reach_max = reach_max_depths.get(key, 0.0)
+            if reach_max >= 5.0:
+                eff = max(eff, reach_max - 0.3)
+    if cell == "US5OH11M":
+        if any(tag in name for tag in ("(J)", "(B)", "(C)", "(D)", "(E)", "(F)", "(G)", "(A)")):
+            eff = max(eff, 7.01)  # 23.0 ft Cuyahoga River & Old River federal project depth
+        if "(H)" in name:
+            eff = max(eff, 6.40)  # 21.0 ft Old River Upper End
+        if "Cleveland Harbor Entrance" in name or "Cuyahoga River Entrance" in name:
+            eff = max(eff, 7.62)  # 25.0 ft+ harbor entrance channel
+        if "West Basin - Main" in name or "East Basin" in name or "Nicholson" in name:
+            eff = max(eff, 7.01)  # 23.0 ft outer harbor basins
+    elif cell == "US5BUFDE":
+        if "Buffalo River Hamburg St to South Park" in name:
+            eff = max(eff, 6.40)  # 21.0 ft Buffalo River maintained federal project depth
+    elif cell == "US5DETGD":
+        if any(
+            tag in name
+            for tag in ("Short Cut Canal Entrance", "West Jefferson Ave", "I-75 Bridge to Dix Ave")
+        ):
+            eff = max(eff, 6.40)  # 21.0 ft Ford Rouge federal project depth
+    return eff
+
+
 def apply_enc_chart_data(
     sub: np.ndarray,
     ul_lat: float,
@@ -754,7 +909,7 @@ def apply_enc_chart_data(
     # Process coarse US4 cells completely before detailed US5 harbor cells so US4 LNDARE
     # cannot overwrite narrow US5 canals/coves while LNDARE stays authoritative within each scale.
     for scale_prefix in ("US4", "US5"):
-        layers: dict[str, list[tuple[object, dict[str, object]]]] = {
+        layers: dict[str, list[tuple[str, object, dict[str, object]]]] = {
             "DEPARE": [],
             "LNDARE": [],
             "SLCONS": [],
@@ -782,10 +937,10 @@ def apply_enc_chart_data(
                     if layer == "SLCONS" and geometry.geom_type not in ("Polygon", "MultiPolygon"):
                         continue
                     properties = {name: values[feature_idx] for name, values in zip(fields, columns)}
-                    layers[layer].append((geometry, properties))
+                    layers[layer].append((cell, geometry, properties))
 
         # DRVAL1 is the charted minimum for the depth area.
-        for geometry, properties in layers["DEPARE"]:
+        for _, geometry, properties in layers["DEPARE"]:
             depth = properties.get("DRVAL1")
             if depth is None or not math.isfinite(float(depth)):
                 continue
@@ -804,14 +959,16 @@ def apply_enc_chart_data(
                     sr0, sr1, sc0, sc1, smask = sub_cells
                     sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
 
-        for geometry, properties in layers["DRGARE"]:
+        reach_max_depths = _compute_us5_reach_max_depths(layers["DRGARE"]) if scale_prefix == "US5" else {}
+        for cell, geometry, properties in layers["DRGARE"]:
             depth = properties.get("DRVAL1")
             if depth is None or not math.isfinite(float(depth)):
                 continue
+            eff_depth = _effective_drgare_depth(cell, properties, float(depth), reach_max_depths)
             raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
             if raster_cells is not None:
                 r0, r1, c0, c1, mask = raster_cells
-                out[r0 : r1 + 1, c0 : c1 + 1][mask] = -float(depth)
+                out[r0 : r1 + 1, c0 : c1 + 1][mask] = -eff_depth
                 drgare_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = True
                 lnd_mask[r0 : r1 + 1, c0 : c1 + 1][mask] = False
             if sub_state is not None:
@@ -820,7 +977,7 @@ def apply_enc_chart_data(
                     sr0, sr1, sc0, sc1, smask = sub_cells
                     sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
 
-        for geometry, _ in layers["SOUNDG"]:
+        for _, geometry, _ in layers["SOUNDG"]:
             points = geometry.geoms if hasattr(geometry, "geoms") else (geometry,)
             for point in points:
                 if not point.has_z or not math.isfinite(float(point.z)):
@@ -835,7 +992,7 @@ def apply_enc_chart_data(
 
         # Solid shoreline structures (breakwaters, dikes, piers) stay clear of dredged channels;
         # LNDARE remains authoritative within this scale band.
-        for geometry, _ in layers["SLCONS"]:
+        for _, geometry, _ in layers["SLCONS"]:
             raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
             if raster_cells is not None:
                 r0, r1, c0, c1, mask = raster_cells
@@ -849,7 +1006,7 @@ def apply_enc_chart_data(
                     sr0, sr1, sc0, sc1, smask = sub_cells
                     sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 2
 
-        for geometry, _ in layers["LNDARE"]:
+        for _, geometry, _ in layers["LNDARE"]:
             raster_cells = cells_for(geometry, rows, cols, ul_lat, ul_lon, ydim, xdim)
             if raster_cells is not None:
                 r0, r1, c0, c1, mask = raster_cells
@@ -904,6 +1061,27 @@ def apply_enc_chart_data(
     return out
 
 
+def _quantize_grid(arr: np.ndarray, nodata: float) -> tuple[np.ndarray, float, float, float]:
+    valid_mask = arr != nodata
+    valid_vals = arr[valid_mask]
+    min_elev = float(valid_vals.min()) if valid_vals.size else 0.0
+    max_elev = float(valid_vals.max()) if valid_vals.size else 0.0
+
+    peak = max(abs(min_elev), abs(max_elev))
+    if peak <= 327.0:
+        elevation_scale = 0.01
+    elif peak <= 655.0:
+        elevation_scale = 0.02
+    else:
+        elevation_scale = 0.05
+
+    quantized = np.full(arr.shape, NODATA_INT16, dtype="<i2")
+    scaled = np.rint(valid_vals / elevation_scale)
+    scaled = np.clip(scaled, -32767, 32767)
+    quantized[valid_mask] = scaled.astype("<i2")
+    return quantized, elevation_scale, min_elev, max_elev
+
+
 def build_lake(lake: str) -> None:
     if lake not in LAKE_SPECS:
         raise ValueError(f"Unsupported lake '{lake}'. Configured: {', '.join(LAKE_SPECS)}")
@@ -938,6 +1116,7 @@ def build_lake(lake: str) -> None:
     sub = np.array(grid[r0 : r1 + 1, c0 : c1 + 1], dtype=np.float32)
     ul_lat = uly - r0 * ydim
     ul_lon = ulx + c0 * xdim
+    base_ydim, base_xdim = ydim, xdim
 
     if lake == "huron":
         current_south = ul_lat - (sub.shape[0] - 1) * ydim
@@ -1002,22 +1181,7 @@ def build_lake(lake: str) -> None:
     sub = apply_copernicus_dem(sub, ul_lat, ul_lon, ydim, xdim, nodata, lake)
 
     valid_mask = sub != nodata
-    valid_vals = sub[valid_mask]
-    min_elev = float(valid_vals.min()) if valid_vals.size else 0.0
-    max_elev = float(valid_vals.max()) if valid_vals.size else 0.0
-
-    peak = max(abs(min_elev), abs(max_elev))
-    if peak <= 327.0:
-        elevation_scale = 0.01
-    elif peak <= 655.0:
-        elevation_scale = 0.02
-    else:
-        elevation_scale = 0.05
-
-    quantized = np.full(sub.shape, NODATA_INT16, dtype="<i2")
-    scaled = np.rint(valid_vals / elevation_scale)
-    scaled = np.clip(scaled, -32767, 32767)
-    quantized[valid_mask] = scaled.astype("<i2")
+    quantized, elevation_scale, min_elev, max_elev = _quantize_grid(sub, nodata)
 
     keep_all = bool(spec.get("keep_all_tiles"))
     water_mask = valid_mask & (sub < 0)
@@ -1029,6 +1193,8 @@ def build_lake(lake: str) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for old_tile in out_dir.glob("t_*.bin"):
         old_tile.unlink()
+    for old_inset in out_dir.glob("inset_*.bin"):
+        old_inset.unlink()
 
     mask_bits: list[str] = []
     emitted_tiles = 0
@@ -1054,6 +1220,53 @@ def build_lake(lake: str) -> None:
             tile_path.write_bytes(tile.tobytes())
             total_bytes += tile_path.stat().st_size
 
+    built_insets: list[dict[str, object]] = []
+    for inset_spec in LAKE_INSETS.get(lake, ()):
+        inset_id = str(inset_spec["id"])
+        factor = int(inset_spec["factor"])
+        ir0 = max(0, int(math.floor((uly - float(inset_spec["north"])) / base_ydim)) - 2)
+        ir1 = min(nrows - 1, int(math.ceil((uly - float(inset_spec["south"])) / base_ydim)) + 2)
+        ic0 = max(0, int(math.floor((float(inset_spec["west"]) - ulx) / base_xdim)) - 2)
+        ic1 = min(ncols - 1, int(math.ceil((float(inset_spec["east"]) - ulx) / base_xdim)) + 2)
+        in_sub = np.array(grid[ir0 : ir1 + 1, ic0 : ic1 + 1], dtype=np.float32)
+        in_ul_lat = uly - ir0 * base_ydim
+        in_ul_lon = ulx + ic0 * base_xdim
+        in_sub = resample_grid_linear(in_sub, factor, nodata)
+        in_ydim = base_ydim / factor
+        in_xdim = base_xdim / factor
+        if lake in LAKE_ENC_CELLS:
+            in_sub = apply_enc_chart_data(
+                in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata, cells=LAKE_ENC_CELLS[lake]
+            )
+        if lake == "erie":
+            in_sub = postprocess_erie_maumee_channel(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata)
+        in_sub = apply_copernicus_dem(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata, lake)
+        in_q, in_scale, in_min, in_max = _quantize_grid(in_sub, nodata)
+        inset_file = f"inset_{inset_id}.bin"
+        inset_path = out_dir / inset_file
+        inset_path.write_bytes(np.ascontiguousarray(in_q, dtype="<i2").tobytes())
+        in_rows, in_cols = in_sub.shape
+        inset_mb = inset_path.stat().st_size / (1024 * 1024)
+        total_bytes += inset_path.stat().st_size
+        print(
+            f"[tiles] {lake} inset '{inset_id}': {in_rows}x{in_cols} ({inset_mb:.2f} MB), "
+            f"elev [{in_min:.2f}, {in_max:.2f}] m"
+        )
+        built_insets.append(
+            {
+                "id": inset_id,
+                "file": inset_file,
+                "ulLat": round(in_ul_lat, 8),
+                "ulLon": round(in_ul_lon, 8),
+                "dLat": in_ydim,
+                "dLon": in_xdim,
+                "rows": in_rows,
+                "cols": in_cols,
+                "elevationScale": in_scale,
+                "nodata": NODATA_INT16,
+            }
+        )
+
     manifest: dict[str, object] = {
         "lake": lake,
         "datum": "IGLD85 Low Water Datum",
@@ -1071,6 +1284,8 @@ def build_lake(lake: str) -> None:
         "minElevation": round(min_elev, 2),
         "maxElevation": round(max_elev, 2),
     }
+    if built_insets:
+        manifest["insets"] = built_insets
     if not keep_all:
         manifest["tileMask"] = "".join(mask_bits)
         manifest["omittedElevation"] = OMITTED_ELEVATION

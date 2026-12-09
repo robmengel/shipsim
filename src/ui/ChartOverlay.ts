@@ -2,7 +2,7 @@
 
 import type { LockComplexSnapshot, VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
-import type { ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
+import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 import type { DepthField, GridBounds } from '../sim/bathymetry/DepthField';
 import { lockToWorld, SOO_LOCK_SPECS } from '../sim/locks/SooLocksSpec';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../sim/tugbarge/couplings/Hawser';
@@ -66,6 +66,7 @@ export class ChartOverlay {
   private structPolys: ChartPolygon[] = [];
   private shoreWalls: ChartPolyline[] = [];
   private bridgeLines: { a: [number, number]; b: [number, number]; minE: number; maxE: number; minN: number; maxN: number }[] = [];
+  private markerPts: { e: number; n: number; kind: EncMarkerKind; color: EncMarkerColor }[] = [];
   private westE = 0;
   private eastE = 1;
   private northN = 1;
@@ -141,6 +142,7 @@ export class ChartOverlay {
     this.shorePolys = [];
     this.structPolys = [];
     this.shoreWalls = [];
+    this.markerPts = [];
     if (!data) return;
     for (const apron of data.coastalAprons ?? []) {
       const poly = toChartPolygon(apron, geo, false);
@@ -158,6 +160,10 @@ export class ChartOverlay {
       if (wall.length < 2) continue;
       const pts = wall.map(([lat, lon]) => geo.toLocal({ lat, lon }));
       this.shoreWalls.push({ pts, ...aabbOf(pts) });
+    }
+    for (const m of data.markers ?? []) {
+      const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
+      this.markerPts.push({ e, n, kind: m.kind, color: m.color });
     }
   }
 
@@ -201,8 +207,12 @@ export class ChartOverlay {
       const r = b.r0 + ir;
       for (let ic = 0; ic < cols; ic++) {
         const c = b.c0 + ic;
-        const elev = df.sampleGrid(r, c);
-        const relElev = elev === null ? null : elev - this.waterLevelM;
+        const vis = df.sampleCellForVisual(r, c, this.waterLevelM);
+        const relElev = vis.anyWater
+          ? -vis.maxWaterDepth
+          : vis.elev === null
+            ? null
+            : vis.elev - this.waterLevelM;
         let R = 247;
         let G = 251;
         let B = 253; // #f7fbfd deep / unloaded water
@@ -408,6 +418,39 @@ export class ChartOverlay {
         else ctx.lineTo(px, py);
       });
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // ENC buoys & beacons
+    if (rangeKm <= 12 && this.markerPts.length > 0) {
+      const viewMinE = v.east - halfM;
+      const viewMaxE = v.east + halfM;
+      const viewMinN = v.north - halfM;
+      const viewMaxN = v.north + halfM;
+      ctx.save();
+      ctx.strokeStyle = '#101820';
+      ctx.lineWidth = 0.7;
+      for (const m of this.markerPts) {
+        if (m.e < viewMinE || m.e > viewMaxE || m.n < viewMinN || m.n > viewMaxN) continue;
+        const [px, py] = toPx(m.e, m.n);
+        ctx.fillStyle =
+          m.color === 'red'
+            ? '#e03a32'
+            : m.color === 'green'
+              ? '#1fb852'
+              : m.color === 'yellow'
+                ? '#e8c43a'
+                : '#f2f5f7';
+        if (m.kind === 'beacon') {
+          ctx.fillRect(px - 1.8, py - 1.8, 3.6, 3.6);
+          ctx.strokeRect(px - 1.8, py - 1.8, 3.6, 3.6);
+        } else {
+          ctx.beginPath();
+          ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
       ctx.restore();
     }
 

@@ -9,6 +9,19 @@ export interface ShorelinePolygon {
   holes?: [number, number][][];
 }
 
+export type EncMarkerKind = 'buoy' | 'beacon';
+export type EncMarkerColor = 'red' | 'green' | 'white' | 'yellow';
+
+export interface EncNavMarker {
+  lat: number;
+  lon: number;
+  kind: EncMarkerKind;
+  color: EncMarkerColor;
+  lit?: boolean;
+  lightColor?: EncMarkerColor;
+  shape?: 'can' | 'nun' | 'spar' | 'tower' | 'pole';
+}
+
 export interface ShorelineData {
   lake: string;
   bounds: { north: number; south: number; west: number; east: number };
@@ -17,6 +30,7 @@ export interface ShorelineData {
   structures?: ShorelinePolygon[];
   mainlandWalls?: [number, number][][];
   waterMask?: ShorelinePolygon[];
+  markers?: EncNavMarker[];
 }
 
 export const DECK_TOP_M = 2.55; // Clears ENC LNDARE >= 1.80 m (+0.28 m datum / 2.48 m at -0.4 m Low Water).

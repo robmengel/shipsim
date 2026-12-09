@@ -21,6 +21,9 @@ const def: VesselDefinition = JSON.parse(
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
 );
+const huronDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+);
 const ports: PortsFile = JSON.parse(
   readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
 );
@@ -44,6 +47,19 @@ function loadLakeWindow(lake: LakeId, lat: number, lon: number, radiusDeg = 0.14
       const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
       const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       df.setTile(tr, tc, new Int16Array(aligned));
+    }
+  }
+  const minLat = lat - radiusDeg;
+  const maxLat = lat + radiusDeg;
+  const minLon = lon - lonRadius;
+  const maxLon = lon + lonRadius;
+  for (const inset of manifest.insets ?? []) {
+    const inMinLat = inset.ulLat - (inset.rows - 1) * inset.dLat;
+    const inMaxLon = inset.ulLon + (inset.cols - 1) * inset.dLon;
+    if (maxLat >= inMinLat && minLat <= inset.ulLat && maxLon >= inset.ulLon && minLon <= inMaxLon) {
+      const buf = readFileSync(new URL(inset.file, dir));
+      const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      df.setInset(inset, new Int16Array(aligned));
     }
   }
   return df;
@@ -801,5 +817,257 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
       mesh.geometry.dispose();
       (mesh.material as THREE.Material).dispose();
     }
+  });
+
+  it('provides high-res ENC inset depths along the Cuyahoga River so vessels navigate Cleveland without grounding', () => {
+    const df = loadLakeWindow('erie', 41.488, -81.695, 0.08);
+    expect(df.manifest.insets?.some((i) => i.id === 'cleveland-cuyahoga')).toBe(true);
+    expect(df.loadedInsetCount).toBe(1);
+
+    const cuyInset = df.manifest.insets!.find((i) => i.id === 'cleveland-cuyahoga')!;
+    expect(cuyInset.dLat).toBeLessThanOrEqual(1 / 7200 + 1e-8);
+
+    const reaches: [string, number, number, number][] = [
+      ['Entrance to Bridge 1 (J)', 41.50285, -81.71127, 6.8],
+      ['Bridge 1 to Bridge 6 (B)', 41.49403, -81.70337, 6.8],
+      ['Bridge 6 to Bridge 12 (C)', 41.49172, -81.69322, 6.8],
+      ['Bridge 12 to Bridge 17 (D)', 41.48733, -81.68725, 6.8],
+      ['Old Bridge 17 to Turning Basin (E)', 41.48004, -81.6753, 6.8],
+      ['Upstream Turning Basin (G)', 41.4766, -81.67095, 6.8],
+      ['Turning Basin to Bridge 23 (F)', 41.46987, -81.669, 6.8],
+      ['Old River (A)', 41.49489, -81.71314, 6.8],
+      ['Old River Upper End (H)', 41.49183, -81.71875, 6.2],
+    ];
+    for (const [label, lat, lon, minDepthM] of reaches) {
+      const depth = df.sampleDepth(lat, lon);
+      expect(depth, `${label} depth`).not.toBeNull();
+      expect(depth!, `${label} depth`).toBeGreaterThanOrEqual(minDepthM);
+
+      const m = df.manifest;
+      const ri = Math.round((m.ulLat - lat) / m.dLat);
+      const ci = Math.round((lon - m.ulLon) / m.dLon);
+      const vis = df.sampleCellForVisual(ri, ci, 0);
+      expect(vis.anyWater, `${label} visual cell unmasked`).toBe(true);
+    }
+
+    // Nearby downtown bluff / riverbank stays dry land.
+    expect(df.sampleDepth(41.4985, -81.696)!).toBeLessThan(0);
+
+    // 500-ft MV Huron Carrier (18 ft / 5.49 m draft) stays afloat in Cuyahoga entrance & Old River junction.
+    const world = new World('erie', df, 'calm', 42);
+    const ship = world.spawnVessel('player', huronDef, {
+      lat: 41.50285,
+      lon: -81.71127,
+      headingDeg: 148,
+      speedKn: 3.5,
+    });
+    world.setControls('player', { throttle: 0.25, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(12 / DT); i++) world.step(DT);
+    expect(ship.damage.isGrounded).toBe(false);
+    expect(ship.ukc).not.toBeNull();
+    expect(ship.ukc!).toBeGreaterThan(1.0);
+  });
+
+  it('exports official ENC channel buoys and beacons across all regions including Livingstone Channel land beacons', () => {
+    const lakesWithEnc: LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario'];
+    const shorelineByLake = new Map<LakeId, ShorelineData>();
+
+    for (const lake of lakesWithEnc) {
+      const data = JSON.parse(
+        readFileSync(new URL(`../../public/data/shorelines/${lake}.json`, import.meta.url), 'utf8'),
+      ) as ShorelineData;
+      shorelineByLake.set(lake, data);
+      expect(data.markers?.length ?? 0, `${lake} ENC markers`).toBeGreaterThan(10);
+      const buoys = data.markers!.filter((m) => m.kind === 'buoy');
+      expect(buoys.length, `${lake} ENC floating buoys`).toBeGreaterThan(0);
+    }
+
+    // Check Livingstone Channel (lower Detroit River): has both floating red/green buoys AND fixed land/dike beacons.
+    const stcMarkers = shorelineByLake.get('stclair')!.markers!;
+    const stcDf = loadStClairDepthField();
+    const livMarkers = stcMarkers.filter(
+      (m) => m.lat >= 42.02 && m.lat <= 42.15 && m.lon >= -83.15 && m.lon <= -83.1,
+    );
+    const livBuoys = livMarkers.filter((m) => m.kind === 'buoy');
+    const livBeacons = livMarkers.filter((m) => m.kind === 'beacon');
+    expect(livBuoys.some((m) => m.color === 'red')).toBe(true);
+    expect(livBuoys.some((m) => m.color === 'green')).toBe(true);
+    expect(livBeacons.length).toBeGreaterThan(5);
+    expect(livBeacons.some((m) => (stcDf.sampleDepth(m.lat, m.lon) ?? 1) <= 0)).toBe(true);
+
+    // Livingstone Channel floating buoys must be 100% in water, while fixed beacons sit on dikes/land.
+    for (const b of livBuoys) {
+      let maxNeighborDepth = -Infinity;
+      for (const dr of [-1, 0, 1]) {
+        for (const dc of [-1, 0, 1]) {
+          const d = stcDf.sampleDepth(b.lat + dr * stcDf.manifest.dLat, b.lon + dc * stcDf.manifest.dLon) ?? -99;
+          if (d > maxNeighborDepth) maxNeighborDepth = d;
+        }
+      }
+      expect(maxNeighborDepth, `Livingstone buoy (${b.lat}, ${b.lon}) in water`).toBeGreaterThan(0);
+    }
+
+    // Across all of Lake St. Clair, >= 99% of floating ENC buoys sit inside surveyed water cells (allowing rare DRVAL1=nan private marinas).
+    const allStcBuoys = stcMarkers.filter((m) => m.kind === 'buoy');
+    let onWaterCount = 0;
+    const dLat = stcDf.manifest.dLat;
+    const dLon = stcDf.manifest.dLon;
+    for (const b of allStcBuoys) {
+      let maxNeighborDepth = -Infinity;
+      for (const dr of [-1, 0, 1]) {
+        for (const dc of [-1, 0, 1]) {
+          const d = stcDf.sampleDepth(b.lat + dr * dLat, b.lon + dc * dLon) ?? -99;
+          if (d > maxNeighborDepth) maxNeighborDepth = d;
+        }
+      }
+      if (maxNeighborDepth > 0) onWaterCount++;
+    }
+    expect(onWaterCount / allStcBuoys.length).toBeGreaterThanOrEqual(0.98);
+
+    // Major US harbors/corridors all have nearby ENC channel markers.
+    const countNear = (lake: LakeId, lat: number, lon: number, tolDeg = 0.04) =>
+      shorelineByLake
+        .get(lake)!
+        .markers!.filter((m) => Math.abs(m.lat - lat) <= tolDeg && Math.abs(m.lon - lon) <= tolDeg).length;
+
+    expect(countNear('stclair', 42.525, -82.662), 'St. Clair Cutoff').toBeGreaterThan(6);
+    expect(countNear('erie', 41.505, -81.71), 'Cleveland Harbor').toBeGreaterThan(8);
+    expect(countNear('erie', 41.695, -83.466), 'Toledo / Maumee').toBeGreaterThan(8);
+    expect(countNear('erie', 42.875, -78.89), 'Buffalo Harbor').toBeGreaterThan(8);
+    expect(countNear('soo', 46.502, -84.349), 'Soo Locks').toBeGreaterThan(8);
+    expect(countNear('superior', 46.77, -92.1), 'Duluth-Superior').toBeGreaterThan(10);
+    expect(countNear('michigan', 41.885, -87.6), 'Chicago Harbor').toBeGreaterThan(6);
+    expect(countNear('michigan', 43.025, -87.89), 'Milwaukee Harbor').toBeGreaterThan(6);
+  });
+
+  it('maintains navigable high-res ENC inset depths across all major Great Lakes river and ship-canal ports', () => {
+    const cases: {
+      lake: LakeId;
+      insetId: string;
+      centerLat: number;
+      centerLon: number;
+      radiusDeg: number;
+      checks: [string, number, number, number][];
+    }[] = [
+      {
+        lake: 'superior',
+        insetId: 'duluth-superior',
+        centerLat: 46.74,
+        centerLon: -92.09,
+        radiusDeg: 0.08,
+        checks: [
+          ['Duluth Entry Channel 3', 46.7797, -92.0901, 8.5],
+          ['Howards Bay', 46.7384, -92.0913, 7.0],
+          ['Superior Entry', 46.707, -92.0158, 8.0],
+        ],
+      },
+      {
+        lake: 'superior',
+        insetId: 'marquette-presque-isle',
+        centerLat: 46.555,
+        centerLon: -87.382,
+        radiusDeg: 0.06,
+        checks: [['Marquette Harbor', 46.5331, -87.3902, 6.0]],
+      },
+      {
+        lake: 'erie',
+        insetId: 'buffalo-river',
+        centerLat: 42.885,
+        centerLon: -78.88,
+        radiusDeg: 0.09,
+        checks: [
+          ['Buffalo River Entrance to Hamburg St', 42.8686, -78.8704, 5.8],
+          ['Buffalo Ship Canal', 42.8687, -78.8753, 5.5],
+          ['Black Rock Canal', 42.9113, -78.902, 5.2],
+          ['Buffalo River upper Hamburg to South Park', 42.8594, -78.8481, 6.0],
+        ],
+      },
+      {
+        lake: 'erie',
+        insetId: 'toledo-maumee',
+        centerLat: 41.67,
+        centerLon: -83.495,
+        radiusDeg: 0.07,
+        checks: [
+          ['Maumee River outer reach', 41.6956, -83.466, 7.5],
+          ['Maumee River inner reach', 41.6465, -83.533, 7.5],
+        ],
+      },
+      {
+        lake: 'michigan',
+        insetId: 'chicago-river',
+        centerLat: 41.895,
+        centerLon: -87.625,
+        radiusDeg: 0.06,
+        checks: [['Chicago River', 41.8887, -87.6203, 6.0]],
+      },
+      {
+        lake: 'michigan',
+        insetId: 'calumet-indiana-harbor',
+        centerLat: 41.685,
+        centerLon: -87.515,
+        radiusDeg: 0.1,
+        checks: [
+          ['Calumet River I-90 reach', 41.7102, -87.5431, 7.2],
+          ['Calumet River Turning Basin 3', 41.6696, -87.5583, 7.2],
+          ['Indiana Harbor Channel', 41.6531, -87.4622, 6.0],
+          ['Indiana Harbor Inner Channel', 41.6644, -87.4465, 7.0],
+        ],
+      },
+      {
+        lake: 'michigan',
+        insetId: 'milwaukee-river',
+        centerLat: 43.025,
+        centerLon: -87.905,
+        radiusDeg: 0.05,
+        checks: [['Milwaukee Pierhead Entrance', 43.0251, -87.9011, 7.5]],
+      },
+      {
+        lake: 'stclair',
+        insetId: 'detroit-rouge-river',
+        centerLat: 42.285,
+        centerLon: -83.125,
+        radiusDeg: 0.05,
+        checks: [
+          ['Rouge River Short Cut Canal', 42.2776, -83.1148, 6.0],
+          ['Rouge River W. Jefferson to I-75', 42.2837, -83.1373, 6.0],
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const df = loadLakeWindow(c.lake, c.centerLat, c.centerLon, c.radiusDeg);
+      const inset = df.manifest.insets?.find((i) => i.id === c.insetId);
+      expect(inset, `${c.lake} inset ${c.insetId}`).toBeDefined();
+      expect(df.loadedInsetCount, `${c.lake} loadedInsetCount`).toBeGreaterThanOrEqual(1);
+      expect(inset!.dLat, `${c.insetId} dLat`).toBeLessThanOrEqual(1 / 7200 + 1e-8);
+
+      const m = df.manifest;
+      for (const [label, lat, lon, minDepthM] of c.checks) {
+        const d = df.sampleDepth(lat, lon);
+        expect(d, `${c.insetId} / ${label}`).not.toBeNull();
+        expect(d!, `${c.insetId} / ${label}`).toBeGreaterThanOrEqual(minDepthM);
+
+        const ri = Math.round((m.ulLat - lat) / m.dLat);
+        const ci = Math.round((lon - m.ulLon) / m.dLon);
+        const vis = df.sampleCellForVisual(ri, ci, 0);
+        expect(vis.anyWater, `${c.insetId} / ${label} visual unmasked`).toBe(true);
+      }
+    }
+
+    // 1,013-ft MV Paul R. Tregurtha (27 ft / 8.23 m draft) enters Duluth Ship Canal under the Aerial Lift Bridge cleanly.
+    const duluthDf = loadLakeWindow('superior', 46.78, -92.09, 0.08);
+    const world = new World('superior', duluthDf, 'calm', 42);
+    const laker = world.spawnVessel('player', tregurthaDef, {
+      lat: 46.78028,
+      lon: -92.0887,
+      headingDeg: 245,
+      speedKn: 4.0,
+    });
+    world.setControls('player', { throttle: 0.25, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(12 / DT); i++) world.step(DT);
+    expect(laker.damage.isGrounded).toBe(false);
+    expect(laker.ukc).not.toBeNull();
+    expect(laker.ukc!).toBeGreaterThan(0.5);
   });
 });

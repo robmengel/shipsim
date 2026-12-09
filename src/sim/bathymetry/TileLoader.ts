@@ -1,11 +1,12 @@
 // Streams quantized int16 bathymetry tiles from public/data/bathymetry on demand.
 
 import { clamp } from '../core/math';
-import { DepthField, type BathymetryManifest } from './DepthField';
+import { DepthField, type BathymetryInsetManifest, type BathymetryManifest } from './DepthField';
 
 export class TileLoader {
   private field: DepthField | null = null;
   private readonly pending = new Set<number>();
+  private readonly pendingInsets = new Set<string>();
   onTilesLoaded?: () => void;
 
   constructor(private readonly baseUrl: string) {}
@@ -47,6 +48,9 @@ export class TileLoader {
         jobs.push(this.fetchTile(tr, tc));
       }
     }
+    for (const inset of m.insets ?? []) {
+      jobs.push(this.fetchInset(inset));
+    }
     await Promise.all(jobs);
   }
 
@@ -70,8 +74,35 @@ export class TileLoader {
         jobs.push(this.fetchTile(tr, tc));
       }
     }
+    const minLat = lat - radiusDeg;
+    const maxLat = lat + radiusDeg;
+    const minLon = lon - lonRadius;
+    const maxLon = lon + lonRadius;
+    for (const inset of m.insets ?? []) {
+      const inMinLat = inset.ulLat - (inset.rows - 1) * inset.dLat;
+      const inMaxLon = inset.ulLon + (inset.cols - 1) * inset.dLon;
+      if (maxLat >= inMinLat && minLat <= inset.ulLat && maxLon >= inset.ulLon && minLon <= inMaxLon) {
+        jobs.push(this.fetchInset(inset));
+      }
+    }
     const results = await Promise.all(jobs);
     return results.filter(Boolean).length;
+  }
+
+  private async fetchInset(inset: BathymetryInsetManifest): Promise<boolean> {
+    const df = this.field;
+    if (!df) return false;
+    if (df.hasInset(inset.id) || this.pendingInsets.has(inset.id)) return false;
+    this.pendingInsets.add(inset.id);
+    try {
+      const res = await fetch(`${this.baseUrl}/${inset.file}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading inset ${inset.id}`);
+      const buf = await res.arrayBuffer();
+      df.setInset(inset, new Int16Array(buf));
+      return true;
+    } finally {
+      this.pendingInsets.delete(inset.id);
+    }
   }
 
   private async fetchTile(tr: number, tc: number): Promise<boolean> {

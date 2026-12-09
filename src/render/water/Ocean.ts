@@ -727,8 +727,8 @@ export class Ocean {
       const lat = m.ulLat - r * m.dLat;
       for (let ic = 0; ic < cols; ic++) {
         const c = b.c0 + ic;
-        const elev = df.sampleGrid(r, c);
-        const depth = elev === null ? DEPTH_ENCODING_MAX_M : Math.max(0, waterLevelM - elev);
+        const vis = df.sampleCellForVisual(r, c, waterLevelM);
+        const depth = vis.anyWater ? vis.maxWaterDepth : 0;
         const enc = Math.round(Math.min(Math.max(depth / DEPTH_ENCODING_MAX_M, 0), 1) * 255);
         const lon = m.ulLon + c * m.dLon;
         const shelterScale = computeWaveShelterScale(
@@ -741,7 +741,7 @@ export class Ocean {
         const encShelter = Math.round(Math.min(Math.max(shelterScale, 0), 1) * 255);
         const idx = (ir * cols + ic) * 4;
         pixels[idx] = enc;
-        pixels[idx + 1] = elev !== null && elev - waterLevelM > 0.55 ? 255 : 0;
+        pixels[idx + 1] = !vis.anyWater && vis.elev !== null && vis.elev - waterLevelM > 0.55 ? 255 : 0;
         pixels[idx + 2] = encShelter;
         pixels[idx + 3] = 255;
       }

@@ -18,7 +18,12 @@ import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
 import { SooLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildShorelineClip, buildShorelineDeckMask, type PolygonMask, type ShorelineClip } from './terrain/ShorelineClip';
-import { buildShorelineGroup, type ShorelineData } from './terrain/ShorelineMesh';
+import {
+  buildShorelineGroup,
+  DECK_TOP_M,
+  type EncNavMarker,
+  type ShorelineData,
+} from './terrain/ShorelineMesh';
 import { buildTerrainMeshWithDraper } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import { Ocean } from './water/Ocean';
@@ -47,6 +52,9 @@ export class SceneManager {
   private waterLevelM = 0;
   private bathyBounds: GridBounds | undefined;
   private lake: LakeId = 'stclair';
+  private encMarkers: EncNavMarker[] = [];
+  private encMarkersGeo: Geo | null = null;
+  private fallbackChannel: { waypointsLocal: [number, number][]; width: number; spacing: number } | null = null;
   private sooLocks: SooLocksVisual | null = null;
   private readonly hawserLines = new Map<
     string,
@@ -106,6 +114,8 @@ export class SceneManager {
     }
     this.shorelineClip = data ? buildShorelineClip(data, geo) : null;
     this.shorelineDeckMask = data ? buildShorelineDeckMask(data, geo) : null;
+    this.encMarkers = data?.markers ?? [];
+    this.encMarkersGeo = data ? geo : null;
     if (data) {
       const poolSplit =
         this.lake === 'soo'
@@ -115,6 +125,7 @@ export class SceneManager {
       this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
     }
+    this.rebuildMarkers();
     if (this.depthField && this.geo) {
       this.rebuildBathymetryVisuals();
     }
@@ -236,14 +247,20 @@ export class SceneManager {
     this.shorelineSurfaces.setTerrainDraper(draper);
     this.shorelineRoads.setTerrainDraper(draper);
     this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds, this.lake);
+    this.rebuildMarkers();
   }
 
   setWaveField(components: readonly WaveComponent[], hsM: number, seed?: number, lake?: LakeId): void {
     this.ocean.setWaveComponents(components, hsM, seed, lake ?? this.lake);
   }
 
-  /** Places instanced lighted red nun / green can buoys along a channel polyline in local ENU coords. */
+  /** Stores fallback fairway buoy polyline and rebuilds aids to navigation (preferring ENC markers when loaded). */
   setChannelBuoys(waypointsLocal: [number, number][], width = 240, spacing = 600): void {
+    this.fallbackChannel = waypointsLocal.length >= 2 ? { waypointsLocal, width, spacing } : null;
+    this.rebuildMarkers();
+  }
+
+  private clearBuoyGroup(): void {
     const oldGeos = new Set<THREE.BufferGeometry>();
     const oldMats = new Set<THREE.Material>();
     this.buoyGroup.traverse((o) => {
@@ -257,8 +274,202 @@ export class SceneManager {
     oldGeos.forEach((g) => g.dispose());
     oldMats.forEach((m) => m.dispose());
     this.buoyGroup.clear();
-    if (waypointsLocal.length < 2) return;
+  }
 
+  private addInstancedMarkers(
+    coords: readonly [number, number, number][],
+    geomFactory: () => THREE.BufferGeometry,
+    matFactory: () => THREE.Material,
+    yOffset: number,
+  ): void {
+    if (coords.length === 0) return;
+    const im = new THREE.InstancedMesh(geomFactory(), matFactory(), coords.length);
+    im.frustumCulled = false;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < coords.length; i++) {
+      const [x, y, z] = coords[i]!;
+      dummy.position.set(x, y + yOffset, z);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    this.buoyGroup.add(im);
+  }
+
+  private rebuildMarkers(): void {
+    this.clearBuoyGroup();
+
+    if (this.encMarkers.length > 0 && this.encMarkersGeo) {
+      const geo = this.encMarkersGeo;
+      const buoysRed: [number, number, number][] = [];
+      const buoysGreen: [number, number, number][] = [];
+      const buoysSpecial: [number, number, number][] = [];
+      const buoyLightsRed: [number, number, number][] = [];
+      const buoyLightsGreen: [number, number, number][] = [];
+      const buoyLightsSpecial: [number, number, number][] = [];
+
+      const beaconsBase: [number, number, number][] = [];
+      const beaconsRed: [number, number, number][] = [];
+      const beaconsGreen: [number, number, number][] = [];
+      const beaconsWhite: [number, number, number][] = [];
+      const beaconsYellow: [number, number, number][] = [];
+      const beaconLightsRed: [number, number, number][] = [];
+      const beaconLightsGreen: [number, number, number][] = [];
+      const beaconLightsWhite: [number, number, number][] = [];
+      const beaconLightsYellow: [number, number, number][] = [];
+
+      for (const m of this.encMarkers) {
+        const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
+        let poolLift = 0;
+        if (this.lake === 'soo') {
+          const [ls, lt] = worldToLock(e, n);
+          if (m.kind === 'buoy' && Math.abs(ls) < 650 && lt > -85 && lt < 115) continue;
+          if (ls < 0) poolLift = SOO_UPPER_POOL_M;
+        }
+
+        if (m.kind === 'buoy') {
+          const pos: [number, number, number] = [e, poolLift, -n];
+          const lPos: [number, number, number] = [e, poolLift + (m.color === 'red' ? 4.9 : 4.4), -n];
+          if (m.color === 'red') {
+            buoysRed.push(pos);
+            if (m.lit) buoyLightsRed.push(lPos);
+          } else if (m.color === 'green') {
+            buoysGreen.push(pos);
+            if (m.lit) buoyLightsGreen.push(lPos);
+          } else {
+            buoysSpecial.push(pos);
+            if (m.lit) buoyLightsSpecial.push(lPos);
+          }
+          continue;
+        }
+
+        const elev = this.depthField?.sampleElevation(m.lat, m.lon) ?? null;
+        const onDeck = this.shorelineDeckMask?.isInside(e, n) ?? false;
+        const landY = Math.max(
+          0,
+          onDeck ? DECK_TOP_M - this.waterLevelM : 0,
+          elev !== null && elev > 0 ? elev - this.waterLevelM : 0,
+        );
+        const pos: [number, number, number] = [e, poolLift + landY, -n];
+        beaconsBase.push(pos);
+        if (m.color === 'red') beaconsRed.push(pos);
+        else if (m.color === 'green') beaconsGreen.push(pos);
+        else if (m.color === 'yellow') beaconsYellow.push(pos);
+        else beaconsWhite.push(pos);
+
+        if (m.lit) {
+          const lCol = m.lightColor ?? m.color;
+          if (lCol === 'red') beaconLightsRed.push(pos);
+          else if (lCol === 'green') beaconLightsGreen.push(pos);
+          else if (lCol === 'yellow') beaconLightsYellow.push(pos);
+          else beaconLightsWhite.push(pos);
+        }
+      }
+
+      // Floating buoys
+      this.addInstancedMarkers(
+        buoysGreen,
+        () => new THREE.CylinderGeometry(1.35, 1.65, 4.2, 12),
+        () => new THREE.MeshStandardMaterial({ color: '#1e9e44', roughness: 0.45 }),
+        1.7,
+      );
+      this.addInstancedMarkers(
+        buoysRed,
+        () => new THREE.ConeGeometry(1.6, 4.8, 12),
+        () => new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 }),
+        2.0,
+      );
+      this.addInstancedMarkers(
+        buoysSpecial,
+        () => new THREE.CylinderGeometry(1.2, 1.45, 3.8, 10),
+        () => new THREE.MeshStandardMaterial({ color: '#e5bd2c', roughness: 0.45 }),
+        1.5,
+      );
+      this.addInstancedMarkers(
+        buoyLightsGreen,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
+        0,
+      );
+      this.addInstancedMarkers(
+        buoyLightsRed,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
+        0,
+      );
+      this.addInstancedMarkers(
+        buoyLightsSpecial,
+        () => new THREE.SphereGeometry(0.5, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#ffe46b' }),
+        0,
+      );
+
+      // Fixed channel beacons, dike crib lights, pierhead lights, and ranges
+      this.addInstancedMarkers(
+        beaconsBase,
+        () => new THREE.CylinderGeometry(1.5, 1.9, 3.2, 8),
+        () => new THREE.MeshStandardMaterial({ color: '#8f9491', roughness: 0.85 }),
+        -0.4,
+      );
+      this.addInstancedMarkers(
+        beaconsBase,
+        () => new THREE.CylinderGeometry(0.42, 0.68, 4.8, 8),
+        () => new THREE.MeshStandardMaterial({ color: '#dde3e8', roughness: 0.55 }),
+        3.6,
+      );
+      this.addInstancedMarkers(
+        beaconsRed,
+        () => new THREE.CylinderGeometry(0.9, 0.9, 1.35, 6),
+        () => new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 }),
+        5.1,
+      );
+      this.addInstancedMarkers(
+        beaconsGreen,
+        () => new THREE.CylinderGeometry(0.9, 0.9, 1.35, 6),
+        () => new THREE.MeshStandardMaterial({ color: '#1e9e44', roughness: 0.45 }),
+        5.1,
+      );
+      this.addInstancedMarkers(
+        beaconsWhite,
+        () => new THREE.CylinderGeometry(0.85, 0.85, 1.3, 6),
+        () => new THREE.MeshStandardMaterial({ color: '#f2f5f7', roughness: 0.45 }),
+        5.1,
+      );
+      this.addInstancedMarkers(
+        beaconsYellow,
+        () => new THREE.CylinderGeometry(0.85, 0.85, 1.3, 6),
+        () => new THREE.MeshStandardMaterial({ color: '#e5bd2c', roughness: 0.45 }),
+        5.1,
+      );
+      this.addInstancedMarkers(
+        beaconLightsGreen,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
+        6.35,
+      );
+      this.addInstancedMarkers(
+        beaconLightsRed,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
+        6.35,
+      );
+      this.addInstancedMarkers(
+        beaconLightsYellow,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#ffe46b' }),
+        6.35,
+      );
+      this.addInstancedMarkers(
+        beaconLightsWhite,
+        () => new THREE.SphereGeometry(0.55, 10, 8),
+        () => new THREE.MeshBasicMaterial({ color: '#fff8e2' }),
+        6.35,
+      );
+      return;
+    }
+
+    if (!this.fallbackChannel) return;
+    const { waypointsLocal, width, spacing } = this.fallbackChannel;
     const redCoords: [number, number, number][] = [];
     const greenCoords: [number, number, number][] = [];
 
@@ -295,38 +506,30 @@ export class SceneManager {
       carry = d - segLen;
     }
 
-    const addInstanced = (
-      coords: readonly [number, number, number][],
-      geom: THREE.BufferGeometry,
-      mat: THREE.Material,
-      yOffset: number,
-    ) => {
-      if (coords.length === 0) return;
-      const im = new THREE.InstancedMesh(geom, mat, coords.length);
-      im.frustumCulled = false;
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < coords.length; i++) {
-        const [x, y, z] = coords[i]!;
-        dummy.position.set(x, y + yOffset, z);
-        dummy.updateMatrix();
-        im.setMatrixAt(i, dummy.matrix);
-      }
-      im.instanceMatrix.needsUpdate = true;
-      this.buoyGroup.add(im);
-    };
-
-    const greenMat = new THREE.MeshStandardMaterial({ color: '#1e9e44', roughness: 0.45 });
-    const greenLightMat = new THREE.MeshBasicMaterial({ color: '#55ff88' });
-    const redMat = new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 });
-    const redLightMat = new THREE.MeshBasicMaterial({ color: '#ff5247' });
-    const canGeo = new THREE.CylinderGeometry(1.4, 1.7, 4.4, 12);
-    const nunGeo = new THREE.ConeGeometry(1.65, 5.0, 12);
-    const lightGeo = new THREE.SphereGeometry(0.55, 10, 8);
-
-    addInstanced(greenCoords, canGeo, greenMat, 1.8);
-    addInstanced(greenCoords, lightGeo, greenLightMat, 4.4);
-    addInstanced(redCoords, nunGeo, redMat, 2.1);
-    addInstanced(redCoords, lightGeo, redLightMat, 4.9);
+    this.addInstancedMarkers(
+      greenCoords,
+      () => new THREE.CylinderGeometry(1.4, 1.7, 4.4, 12),
+      () => new THREE.MeshStandardMaterial({ color: '#1e9e44', roughness: 0.45 }),
+      1.8,
+    );
+    this.addInstancedMarkers(
+      greenCoords,
+      () => new THREE.SphereGeometry(0.55, 10, 8),
+      () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
+      4.4,
+    );
+    this.addInstancedMarkers(
+      redCoords,
+      () => new THREE.ConeGeometry(1.65, 5.0, 12),
+      () => new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 }),
+      2.1,
+    );
+    this.addInstancedMarkers(
+      redCoords,
+      () => new THREE.SphereGeometry(0.55, 10, 8),
+      () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
+      4.9,
+    );
   }
 
   update(

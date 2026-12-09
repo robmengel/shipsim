@@ -33,6 +33,13 @@ function sampleElevationSmooth(
   fc: number,
 ): number {
   const m = df.manifest;
+  if (df.loadedInsetCount > 0) {
+    const lat = m.ulLat - fr * m.dLat;
+    const lon = m.ulLon + fc * m.dLon;
+    if (df.hasInsetAt(lat, lon)) {
+      return df.sampleElevation(lat, lon) ?? -10.0;
+    }
+  }
   const rMax = m.rows - 1;
   const cMax = m.cols - 1;
   const r0 = Math.floor(fr);

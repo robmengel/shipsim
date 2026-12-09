@@ -16,7 +16,7 @@ from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import polygonize
 
-from build_tiles import RAW_DIR, parse_hdr
+from build_tiles import LAKE_SPECS, RAW_DIR, parse_hdr
 from enc_config import ENC_ROOT, LAKE_ENC_CELLS, PORT_SHORELINE_BOXES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -464,6 +464,258 @@ def _fetch_osm_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
     return _extract_shoreline_layers(land, water, structures, clip_box)
 
 
+def _s57_tokens(val: object) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, (list, tuple, np.ndarray)):
+        out: list[str] = []
+        for item in val:
+            s = str(item).strip()
+            if s and s.lower() not in ("nan", "none"):
+                out.append(s)
+        return out
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "none", "[]"):
+        return []
+    if s.startswith("[") and s.endswith("]"):
+        return [t.strip("'\" ,") for t in s[1:-1].split() if t.strip("'\" ,")]
+    return [s]
+
+
+def _s57_color_from_tokens(tokens: list[str]) -> str | None:
+    if not tokens:
+        return None
+    primary = tokens[0]
+    mapping = {
+        "1": "white",
+        "3": "red",
+        "4": "green",
+        "6": "yellow",
+        "11": "yellow",
+    }
+    if primary in mapping and len(tokens) == 1:
+        return mapping[primary]
+    # Striped white+red / white+green structures keep their navigation side color
+    for tok in tokens:
+        if tok in ("3", "4"):
+            return mapping[tok]
+    for tok in tokens:
+        if tok in mapping:
+            return mapping[tok]
+    return None
+
+
+def _lake_marker_bounds(lake: str) -> tuple[float, float, float, float]:
+    manifest_path = ROOT / "public" / "data" / "bathymetry" / lake / "manifest.json"
+    if manifest_path.exists():
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+        south = float(m["ulLat"]) - (int(m["rows"]) - 1) * float(m["dLat"])
+        east = float(m["ulLon"]) + (int(m["cols"]) - 1) * float(m["dLon"])
+        return (float(m["ulLon"]), south, east, float(m["ulLat"]))
+    spec = LAKE_SPECS.get(lake, {})
+    if "north" in spec:
+        return (float(spec["west"]), float(spec["south"]), float(spec["east"]), float(spec["north"]))
+    boxes = PORT_SHORELINE_BOXES.get(lake, ())
+    return (
+        min(float(b["west"]) for b in boxes) - 0.5,
+        min(float(b["south"]) for b in boxes) - 0.5,
+        max(float(b["east"]) for b in boxes) + 0.5,
+        max(float(b["north"]) for b in boxes) + 0.5,
+    )
+
+
+def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
+    cells = LAKE_ENC_CELLS.get(lake, ())
+    if not cells:
+        return []
+    bbox = _lake_marker_bounds(lake)
+    clip_box = box(*bbox)
+
+    # US5 coverage masks out overlapping coarse US4 features to prevent duplicates.
+    us5_cov_polys: list[object] = []
+    for cell in cells:
+        if not cell.startswith("US5"):
+            continue
+        path = ENC_ROOT / cell / f"{cell}.000"
+        if not path.exists():
+            continue
+        available = {str(row[0]) for row in pyogrio.list_layers(path)}
+        if "M_COVR" not in available:
+            continue
+        meta, _, geoms, cols = pyogrio.raw.read(path, layer="M_COVR", bbox=bbox)
+        fields = list(meta["fields"])
+        ci = fields.index("CATCOV") if "CATCOV" in fields else None
+        for i, g in enumerate(geoms):
+            if g is None:
+                continue
+            if ci is not None and str(cols[ci][i]) != "1":
+                continue
+            geom = from_wkb(g)
+            if not geom.is_empty:
+                us5_cov_polys.append(geom)
+    us5_cov = unary_union(us5_cov_polys) if us5_cov_polys else None
+
+    light_pts: list[tuple[float, float, str]] = []
+    light_buckets: dict[tuple[int, int], list[int]] = {}
+
+    def register_light(lat: float, lon: float, lcol: str) -> None:
+        idx = len(light_pts)
+        light_pts.append((lat, lon, lcol))
+        br, bc = int(round(lat / 0.00025)), int(round(lon / 0.00035))
+        light_buckets.setdefault((br, bc), []).append(idx)
+
+    def match_light(lat: float, lon: float, consumed: set[int]) -> str | None:
+        br, bc = int(round(lat / 0.00025)), int(round(lon / 0.00035))
+        best_idx: int | None = None
+        best_dist = 1e9
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                for idx in light_buckets.get((br + dr, bc + dc), ()):
+                    llat, llon, _ = light_pts[idx]
+                    dlat = abs(lat - llat)
+                    dlon = abs(lon - llon)
+                    if dlat < 0.00016 and dlon < 0.00022:
+                        d2 = dlat * dlat + dlon * dlon
+                        if d2 < best_dist:
+                            best_dist = d2
+                            best_idx = idx
+        if best_idx is None:
+            return None
+        consumed.add(best_idx)
+        return light_pts[best_idx][2]
+
+    # Collect LIGHTS across US5 (authoritative) + US4 outside US5 first.
+    for scale in ("US5", "US4"):
+        for cell in cells:
+            if not cell.startswith(scale):
+                continue
+            path = ENC_ROOT / cell / f"{cell}.000"
+            if not path.exists():
+                continue
+            available = {str(row[0]) for row in pyogrio.list_layers(path)}
+            if "LIGHTS" not in available:
+                continue
+            meta, _, geoms, cols = pyogrio.raw.read(path, layer="LIGHTS", bbox=bbox)
+            fields = list(meta["fields"])
+            col_i = fields.index("COLOUR") if "COLOUR" in fields else None
+            for i, g in enumerate(geoms):
+                if g is None:
+                    continue
+                pt = from_wkb(g)
+                if pt.geom_type != "Point" or not clip_box.contains(pt):
+                    continue
+                if scale == "US4" and us5_cov is not None and us5_cov.contains(pt):
+                    continue
+                lcol = _s57_color_from_tokens(_s57_tokens(cols[col_i][i] if col_i is not None else None)) or "white"
+                register_light(float(pt.y), float(pt.x), lcol)
+
+    markers: list[dict[str, object]] = []
+    seen_buckets: set[tuple[str, int, int]] = set()
+    consumed_lights: set[int] = set()
+
+    def try_add(
+        kind: str,
+        lat: float,
+        lon: float,
+        color: str,
+        lit: bool,
+        light_color: str | None,
+        shape: str | None,
+    ) -> None:
+        br = int(round(lat / 0.00018))
+        bc = int(round(lon / 0.00024))
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if (kind, br + dr, bc + dc) in seen_buckets:
+                    return
+        seen_buckets.add((kind, br, bc))
+        entry: dict[str, object] = {
+            "lat": round(lat, 5),
+            "lon": round(lon, 5),
+            "kind": kind,
+            "color": color,
+        }
+        if lit:
+            entry["lit"] = True
+            if light_color and light_color != color:
+                entry["lightColor"] = light_color
+        if shape:
+            entry["shape"] = shape
+        markers.append(entry)
+
+    nav_layers = ("BOYLAT", "BCNLAT", "BOYSAW", "BOYCAR", "BOYISD", "BCNSPP", "BOYSPP")
+    for scale in ("US5", "US4"):
+        for cell in cells:
+            if not cell.startswith(scale):
+                continue
+            path = ENC_ROOT / cell / f"{cell}.000"
+            if not path.exists():
+                continue
+            available = {str(row[0]) for row in pyogrio.list_layers(path)}
+            for lyr in nav_layers:
+                if lyr not in available:
+                    continue
+                meta, _, geoms, cols = pyogrio.raw.read(path, layer=lyr, bbox=bbox)
+                fields = list(meta["fields"])
+                col_i = fields.index("COLOUR") if "COLOUR" in fields else None
+                cat_i = fields.index("CATLAM") if "CATLAM" in fields else None
+                boy_i = fields.index("BOYSHP") if "BOYSHP" in fields else None
+                bcn_i = fields.index("BCNSHP") if "BCNSHP" in fields else None
+                for i, g in enumerate(geoms):
+                    if g is None:
+                        continue
+                    pt = from_wkb(g)
+                    if pt.geom_type != "Point" or not clip_box.contains(pt):
+                        continue
+                    if scale == "US4" and us5_cov is not None and us5_cov.contains(pt):
+                        continue
+                    lat, lon = float(pt.y), float(pt.x)
+                    kind = "buoy" if lyr.startswith("BOY") else "beacon"
+                    matched_light = match_light(lat, lon, consumed_lights)
+                    col_toks = _s57_tokens(cols[col_i][i] if col_i is not None else None)
+                    color = _s57_color_from_tokens(col_toks)
+                    if color is None and cat_i is not None:
+                        cat_toks = _s57_tokens(cols[cat_i][i])
+                        if any(t in ("2", "4") for t in cat_toks):
+                            color = "red"
+                        elif any(t in ("1", "3") for t in cat_toks):
+                            color = "green"
+                    if color is None:
+                        if lyr in ("BOYSAW", "BOYISD"):
+                            color = "red"
+                        elif lyr in ("BOYCAR", "BOYSPP"):
+                            color = "yellow"
+                        elif matched_light in ("red", "green", "yellow"):
+                            color = matched_light
+                        else:
+                            color = "white"
+
+                    shape: str | None = None
+                    if kind == "buoy":
+                        bshp = _s57_tokens(cols[boy_i][i] if boy_i is not None else None)
+                        if "1" in bshp or "1.0" in bshp:
+                            shape = "nun"
+                        elif "2" in bshp or "2.0" in bshp:
+                            shape = "can"
+                        elif "5" in bshp or "5.0" in bshp:
+                            shape = "spar"
+                        else:
+                            shape = "nun" if color == "red" else "can"
+                    else:
+                        bshp = _s57_tokens(cols[bcn_i][i] if bcn_i is not None else None)
+                        shape = "tower" if any(t in ("3", "4") for t in bshp) else "pole"
+
+                    try_add(kind, lat, lon, color, matched_light is not None, matched_light, shape)
+
+    # Emit standalone pierhead/breakwater LIGHTS that had no parent buoy/beacon structure.
+    for idx, (lat, lon, lcol) in enumerate(light_pts):
+        if idx in consumed_lights:
+            continue
+        try_add("beacon", lat, lon, lcol if lcol in ("red", "green") else "white", True, lcol, "tower")
+
+    return markers
+
+
 def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object]]) -> bool:
     boxes = PORT_SHORELINE_BOXES.get(lake, ())
     if not boxes:
@@ -505,6 +757,8 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
         "NOAA S-57 ENCs" if sources_used[0] == "enc" else "OpenStreetMap (ODbL)"
     )
 
+    markers = _extract_enc_markers(lake)
+
     payload = {
         "lake": lake,
         "source": source_desc,
@@ -514,6 +768,7 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
         "structures": structures,
         "mainlandWalls": walls,
         "waterMask": water_masks,
+        "markers": markers,
     }
 
     out_path = OUT_DIR / f"{lake}.json"
@@ -522,7 +777,7 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
     size_kb = out_path.stat().st_size / 1024
     print(
         f"[shorelines] {lake}: {len(islands)} islands, {len(aprons)} aprons, "
-        f"{len(structures)} structures, {len(walls)} walls -> {out_path.name} ({size_kb:.1f} KB)"
+        f"{len(structures)} structures, {len(walls)} walls, {len(markers)} markers -> {out_path.name} ({size_kb:.1f} KB)"
     )
     return cache_dirty
 
