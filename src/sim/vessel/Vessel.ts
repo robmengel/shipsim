@@ -2,7 +2,7 @@
 // strip seakeeping (heave/pitch/roll), windage, hull-girder stress/breakup, grounding, and flooding.
 
 import { NEUTRAL_INPUT, type ControlInput, type LockId, type VesselSnapshot } from '../../shared/types';
-import { DEG, RHO_FRESH } from '../../shared/units';
+import { DEG, G, RHO_FRESH } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
 import { approach, clamp, wrap2Pi } from '../core/math';
 import { createDamageState, stepDamageModel, type DamageState } from '../damage/DamageModel';
@@ -258,11 +258,16 @@ export class Vessel {
       };
     }
 
+    const planingBankRoll =
+      planing.planingFactor > 0.001
+        ? clamp(planing.planingFactor * ((st.u * st.r) / G) * 0.42, -0.35, 0.35)
+        : 0;
+
     let shallow = DEEP_WATER_MULTIPLIERS;
     let groundingCtx: GroundingStepContext | null = null;
     let heaveMotion = waveHeave + planing.dynamicLiftM;
     this.pitch = wavePitch + planing.planingTrimRad;
-    this.roll = waveRoll;
+    this.roll = waveRoll + planingBankRoll;
 
     if (depthField && geo) {
       const sample = sampleGrounding(depthField, geo, st.east, st.north, st.psi, this.L, this.B);
@@ -283,11 +288,18 @@ export class Vessel {
         this.depth = sample.depthAtCenter;
       }
 
-      const sq = this.depth !== null ? computeSquat(st.u, this.depth, effectiveDraft, Cb, this.L) : ZERO_SQUAT;
+      const planingDraft = Math.max(effectiveDraft - planing.dynamicLiftM, 0.2);
+      const rawSq = this.depth !== null ? computeSquat(st.u, this.depth, planingDraft, Cb, this.L) : ZERO_SQUAT;
+      const squatScale = 1 - 0.85 * planing.planingFactor;
+      const sq = {
+        meanSquat: rawSq.meanSquat * squatScale,
+        maxBowSquat: rawSq.maxBowSquat * squatScale,
+        trimRad: rawSq.trimRad * squatScale,
+      };
       this.squat = Math.max(0, sq.maxBowSquat - planing.dynamicLiftM);
 
       if (this.depth !== null) {
-        shallow = shallowWaterMultipliers(this.depth / Math.max(effectiveDraft - planing.dynamicLiftM, 0.2));
+        shallow = shallowWaterMultipliers(this.depth / planingDraft);
       }
 
       const geom = computeGroundingGeometry(
@@ -305,7 +317,7 @@ export class Vessel {
 
       heaveMotion = waveHeave + planing.dynamicLiftM - sq.meanSquat + geom.groundLift;
       this.pitch = wavePitch + planing.planingTrimRad + sq.trimRad + geom.groundPitch;
-      this.roll = waveRoll + geom.groundRoll;
+      this.roll = waveRoll + planingBankRoll + geom.groundRoll;
 
       groundingCtx = {
         sample,

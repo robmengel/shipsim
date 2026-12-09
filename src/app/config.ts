@@ -66,6 +66,7 @@ export const CONFIG = {
         hawserLengthM: 90,
       },
     },
+    { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json') },
   ] satisfies VesselChoice[],
   defaultVesselId: 'edmund-fitzgerald',
   portsFile: assetUrl('data/ports/ports.json'),

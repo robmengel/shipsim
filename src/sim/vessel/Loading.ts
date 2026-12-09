@@ -88,7 +88,7 @@ export function applyLoadCondition(baseDef: VesselDefinition, loadId: LoadCondit
   const p = LOAD_PRESETS[loadId];
   const { beam: B, depth: D, blockCoefficient: baseCb } = baseDef.dimensions;
   const newDraft = clamp(designDraft * p.draftFactor, designDraft * 0.45, D * 0.86);
-  const newCb = clamp(baseCb * p.cbFactor, 0.45, 0.92);
+  const newCb = clamp(baseCb * p.cbFactor, Math.min(0.45, baseCb * 0.85), 0.92);
   const wetScale = (B + 2 * newDraft) / Math.max(B + 2 * designDraft, 0.1);
   const freeboardScale = Math.max(D - newDraft, 1) / Math.max(D - designDraft, 1);
 

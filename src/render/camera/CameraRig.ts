@@ -78,7 +78,7 @@ export class CameraRig {
 
   setVesselLength(lengthM: number): void {
     this.vesselLength = Math.max(lengthM, 20);
-    this.controls.minDistance = Math.max(20, this.vesselLength * 0.16);
+    this.controls.minDistance = Math.max(12, this.vesselLength * 0.16);
     this.needsOrbitSeat = true;
   }
 
@@ -124,7 +124,7 @@ export class CameraRig {
   update(ship: THREE.Object3D, bridgeEye: THREE.Vector3, dt: number): void {
     ship.updateMatrixWorld(true);
     const L = this.vesselLength;
-    const focusY = Math.max(4, L * 0.06);
+    const focusY = Math.max(2.0, L * 0.06);
     const target =
       this.focusForwardM !== 0
         ? ship.localToWorld(this.tmp.set(0, focusY, -this.focusForwardM))
@@ -148,7 +148,9 @@ export class CameraRig {
         const desired = ship.localToWorld(this.tmp2.set(0, 0.45 * L, 1.8 * L - this.focusForwardM));
         const k = 1 - Math.exp(-dt * 2.5);
         this.camera.position.lerp(desired, this.hasTarget ? k : 1);
-        this.camera.lookAt(ship.localToWorld(new THREE.Vector3(0, 4, -0.65 * L - this.focusForwardM)));
+        this.camera.lookAt(
+          ship.localToWorld(new THREE.Vector3(0, Math.min(4, Math.max(1.8, L * 0.12)), -0.65 * L - this.focusForwardM)),
+        );
         break;
       }
       case 'bridge': {

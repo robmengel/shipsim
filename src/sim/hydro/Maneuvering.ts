@@ -6,8 +6,10 @@
 // which keeps v' and r' bounded and degrades gracefully into cross-flow drag at rest.
 
 import { G, RHO_FRESH } from '../../shared/units';
+import { clamp } from '../core/math';
 import type { VesselDefinition } from '../vessel/VesselDefinition';
 import { DEEP_WATER_MULTIPLIERS, type ShallowMultipliers } from './ShallowWater';
+import { effectiveHullRegime } from './WakePhysics';
 
 export interface Forces3 {
   X: number;
@@ -38,10 +40,24 @@ export function hullForces(
   // Wetted-area frictional resistance plus Froude-number wave-making ("hull speed") drag.
   const res = def.resistance;
   const Fn = Math.abs(u) / Math.sqrt(G * Math.max(L, 1));
-  const FnCrit = Math.max(0.16, 0.5 - 0.33 * def.dimensions.blockCoefficient);
-  const cw =
-    0.0012 * (Fn / FnCrit) ** 4 +
-    0.012 * Math.max(0, (Fn - FnCrit) / Math.max(0.4 - FnCrit, 0.08)) ** 3;
+  const smooth = (e0: number, e1: number, x: number): number => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const regime = effectiveHullRegime(def);
+  let cw: number;
+  if (regime === 'displacement' || u <= 0) {
+    const FnCrit = Math.max(0.16, 0.5 - 0.33 * def.dimensions.blockCoefficient);
+    cw =
+      0.0012 * (Fn / FnCrit) ** 4 +
+      0.012 * Math.max(0, (Fn - FnCrit) / Math.max(0.4 - FnCrit, 0.08)) ** 3;
+  } else {
+    const humpPeak = regime === 'planing' ? 0.0014 : 0.0038;
+    const hump = humpPeak * Math.exp(-(((Fn - 0.48) / 0.2) ** 2)) * smooth(0.15, 0.35, Fn);
+    const subHump = 0.0006 * (Math.min(Fn, 0.42) / 0.42) ** 3;
+    const spray = (regime === 'planing' ? 0.0008 : 0.002) * smooth(0.65, 1.35, Fn);
+    cw = subHump + hump + spray;
+  }
   const ctEff = res.Ct + cw;
   const k = 0.5 * RHO_FRESH * res.wettedArea * ctEff * (u < 0 ? res.asternFactor : 1) * shallow.resistanceMult;
   const resistance = k * u * Math.abs(u) + k * 0.1 * u;

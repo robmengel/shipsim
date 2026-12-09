@@ -6,6 +6,7 @@ import { DEG } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
 import { clamp, wrapPi } from '../core/math';
 import type { Environment } from '../environment/Environment';
+import { effectiveHullRegime } from '../hydro/WakePhysics';
 import { worldToLock } from '../locks/SooLocksSpec';
 import type { TugBargeUnit } from '../tugbarge/TugBargeUnit';
 import type { Vessel } from '../vessel/Vessel';
@@ -192,9 +193,13 @@ export class NpcManager {
     };
 
     const vesselId = `npc:${entry.choiceId}`;
+    const isPlaning = Boolean(entry.vessel && effectiveHullRegime(entry.vessel) === 'planing');
+    const isDeepStClair = host.lake === 'stclair' && dims.maxDraftM > 7.2;
     const initThrottle = Math.min(
       weatherThrottleScale(host.env.preset.id),
       host.lake === 'soo' ? 0.5 : 0.68,
+      isDeepStClair ? 0.55 : 1,
+      isPlaning ? 0.38 : 1,
     );
 
     if (entry.tugBarge) {
@@ -337,11 +342,13 @@ export class NpcManager {
     const aimE = segLen > 1e-3 ? ax + tx * aimS : bx;
     const aimN = segLen > 1e-3 ? ay + ty * aimS : by;
     let desiredPsi = Math.atan2(aimE - e, aimN - n);
-    let throttle = baseThrottle;
+    const isPlaning = effectiveHullRegime(ctrl.def) === 'planing';
+    const isDeepStClair = host.lake === 'stclair' && agent.maxDraftM > 7.2;
+    let throttle = Math.min(baseThrottle, isDeepStClair ? 0.55 : 1, isPlaning ? 0.38 : 1);
 
     // Forward shoal / shoreline whiskers + Soo Locks exclusion awareness
     if (host.depthField) {
-      const minSafeDepth = agent.maxDraftM + 1.4;
+      const minSafeDepth = host.lake === 'stclair' ? agent.maxDraftM + 0.55 : agent.maxDraftM + 1.4;
       const dNear = Math.max(180, L * 1.3);
       const dFar = Math.max(420, L * 2.8);
       const sampleMinAlong = (ang: number): number => {
