@@ -184,6 +184,13 @@ export class NpcManager {
       channelWaypoints,
     );
 
+    if (host.depthField) {
+      const spawnDepth = host.depthField.sampleDepthLocal(host.geo, route.east, route.north);
+      if (spawnDepth !== null && spawnDepth < dims.maxDraftM + 0.3) {
+        return;
+      }
+    }
+
     const { lat, lon } = host.geo.toLatLon(route.east, route.north);
     const spawnSpec: SpawnSpec = {
       lat,
