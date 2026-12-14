@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { createServer, type Server as HttpServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -117,6 +118,7 @@ function resolveDefaultPublicDataRoot(): string {
  * (0x12 S2C_CATALOG_DELTA, 0x13 S2C_ENV_LOCK_STATE, 0x10 S2C_LOCAL_SNAPSHOT, 0x11 S2C_AIS_DIGEST).
  */
 export class Gateway {
+  private httpServer: HttpServer | null = null;
   private wss: WebSocketServer | null = null;
   private readonly shards = new Map<LakeId, ShardWorker>();
   private readonly sessions = new Map<string, ConnectedSession>();
@@ -189,17 +191,38 @@ export class Gateway {
     return new Promise((resolvePort, reject) => {
       const port = this.opts.port ?? 8080;
       const host = this.opts.host ?? '0.0.0.0';
-      const wss = new WebSocketServer({ port, host });
+      const httpServer = createServer((req, res) => {
+        if (req.method === 'GET' && (req.url === '/health' || req.url?.startsWith('/health?'))) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'cache-control': 'no-store',
+            'access-control-allow-origin': '*',
+          });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              players: this.sessions.size,
+              shards: [...this.shards.keys()],
+            }),
+          );
+          return;
+        }
+        res.writeHead(426, { 'content-type': 'text/plain' });
+        res.end('Upgrade Required');
+      });
+
+      const wss = new WebSocketServer({ server: httpServer });
+      this.httpServer = httpServer;
       this.wss = wss;
 
-      wss.once('listening', () => {
-        const addr = wss.address();
+      httpServer.once('error', reject);
+      wss.on('connection', (ws) => this.handleConnection(ws));
+
+      httpServer.listen(port, host, () => {
+        const addr = httpServer.address();
         const boundPort = typeof addr === 'object' && addr ? addr.port : port;
         resolvePort(boundPort);
       });
-      wss.once('error', reject);
-
-      wss.on('connection', (ws) => this.handleConnection(ws));
     });
   }
 
@@ -218,6 +241,12 @@ export class Gateway {
         this.wss!.close(() => done());
       });
       this.wss = null;
+    }
+    if (this.httpServer) {
+      await new Promise<void>((done) => {
+        this.httpServer!.close(() => done());
+      });
+      this.httpServer = null;
     }
   }
 

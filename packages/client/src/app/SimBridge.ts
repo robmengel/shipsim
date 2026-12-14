@@ -24,56 +24,287 @@ function isTugBargeTarget(t: VesselTarget): t is TugBargeSpawnConfig {
   return 'coupling' in t;
 }
 
-/** Resolves multiplayer WebSocket URL from ?mp=1 / ?mp=ws://... / ?server=ws://... query params. */
-function resolveMultiplayerServerUrl(): string | null {
-  if (typeof window === 'undefined') return null;
+const DISCOVERY_TIMEOUT_MS = 4_000;
+const HANDSHAKE_TIMEOUT_MS = 6_000;
+const RECONNECT_DELAYS_MS = [1_500, 3_000, 5_000, 8_000, 12_000] as const;
+const MAX_RECONNECT_WINDOW_MS = 85_000;
+
+interface MultiplayerIntent {
+  enabled: boolean;
+  explicitUrl: string | null;
+}
+
+interface SavedInitCall {
+  lake: LakeId;
+  target: VesselTarget;
+  spawn: SpawnSpec;
+  bathymetryUrl?: string;
+  weather?: WeatherId;
+  loadId?: LoadConditionId;
+  waterLevelM?: number;
+  restoreState?: SavedWorldState;
+  playerChoiceId?: string;
+  fleet?: NpcFleetEntry[];
+  channelWaypoints?: { lat: number; lon: number }[];
+  seed?: number;
+}
+
+function isLocalOrLanHost(host: string): boolean {
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.local')) {
+    return true;
+  }
+  if (/^10\.\d+\.\d+\.\d+$/.test(host) || /^192\.168\.\d+\.\d+$/.test(host)) {
+    return true;
+  }
+  const m172 = /^172\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (m172) {
+    const second = Number(m172[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+/** Parses ?mp=1 / ?mp=ws://... / ?server=wss://... without guessing :8080 on static HTTPS hosts. */
+function resolveMultiplayerIntent(): MultiplayerIntent {
+  if (typeof window === 'undefined') return { enabled: false, explicitUrl: null };
   const params = new URLSearchParams(window.location.search);
-  const explicit = params.get('server') ?? params.get('mp') ?? params.get('multiplayer');
-  if (!explicit || explicit === '0' || explicit === 'false') return null;
-  if (explicit.startsWith('ws://') || explicit.startsWith('wss://')) return explicit;
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const raw = params.get('server') ?? params.get('mp') ?? params.get('multiplayer');
+  if (!raw || raw === '0' || raw === 'false') return { enabled: false, explicitUrl: null };
+  if (raw.startsWith('ws://') || raw.startsWith('wss://')) {
+    return { enabled: true, explicitUrl: raw };
+  }
   const host = window.location.hostname || 'localhost';
-  return `${proto}//${host}:8080`;
+  if (window.location.protocol === 'http:' && isLocalOrLanHost(host)) {
+    return { enabled: true, explicitUrl: `ws://${host}:8080` };
+  }
+  // Hosted HTTPS deployment (e.g. shipsim.pages.dev/?mp=1): discover active Quick Tunnel via /api/mp-server.
+  return { enabled: true, explicitUrl: null };
+}
+
+async function discoverPublishedWsUrl(): Promise<string | null> {
+  const envFallback = (import.meta.env?.VITE_MP_SERVER_URL as string | undefined)?.trim() || null;
+  if (typeof fetch === 'undefined') return envFallback;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), DISCOVERY_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/mp-server', {
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { wsUrl?: unknown; online?: unknown };
+      if (typeof data.wsUrl === 'string' && (data.wsUrl.startsWith('wss://') || data.wsUrl.startsWith('ws://'))) {
+        return data.wsUrl;
+      }
+    }
+  } catch {
+    // Discovery endpoint unavailable or timed out; try build-time env fallback if present.
+  } finally {
+    clearTimeout(timer);
+  }
+  return envFallback;
 }
 
 export class SimBridge {
-  private readonly wsUrl: string | null;
-  private readonly workerTransport: WorkerSessionTransport | null;
+  private mpEnabled: boolean;
+  private readonly explicitWsUrl: string | null;
+  private workerTransport: WorkerSessionTransport | null = null;
   private wsTransport: WsSessionTransport | null = null;
   private readonly buffer = new SnapshotBuffer();
   private controlSeq = 0;
   private onlineConnectGen = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private onlineSessionToken: string | null = null;
   private onlineLake: LakeId = 'stclair';
   private onlineDefId?: string;
   private onlineSpawnId?: string;
   private onlineLoadId?: LoadConditionId;
+  private savedInit: SavedInitCall | null = null;
   onWaveField: (info: WaveFieldInfo) => void = () => {};
 
-  constructor(wsUrl: string | null = resolveMultiplayerServerUrl()) {
-    this.wsUrl = wsUrl;
-    if (this.wsUrl) {
-      this.workerTransport = null;
+  constructor(wsUrl?: string | null) {
+    if (wsUrl !== undefined) {
+      this.mpEnabled = wsUrl !== null;
+      this.explicitWsUrl = wsUrl;
+    } else {
+      const intent = resolveMultiplayerIntent();
+      this.mpEnabled = intent.enabled;
+      this.explicitWsUrl = intent.explicitUrl;
+    }
+
+    if (this.mpEnabled) {
       if (typeof window !== 'undefined') {
         window.addEventListener('pagehide', () => {
+          this.clearReconnectTimer();
           this.wsTransport?.leave();
           this.wsTransport = null;
         });
       }
     } else {
-      this.workerTransport = new WorkerSessionTransport();
-      this.workerTransport.onWaveField((info) => this.onWaveField(info));
-      this.workerTransport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
+      this.ensureWorkerTransport();
     }
   }
 
   get isOnline(): boolean {
-    return this.wsUrl !== null;
+    return this.mpEnabled;
   }
 
-  private async connectOnline(joinOpts: WsJoinOptions): Promise<WaveFieldInfo> {
+  private ensureWorkerTransport(): WorkerSessionTransport {
+    if (!this.workerTransport) {
+      this.workerTransport = new WorkerSessionTransport();
+      this.workerTransport.onWaveField((info) => this.onWaveField(info));
+      this.workerTransport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
+    }
+    return this.workerTransport;
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private async resolveWsUrl(): Promise<string | null> {
+    if (this.explicitWsUrl) return this.explicitWsUrl;
+    return discoverPublishedWsUrl();
+  }
+
+  private fallbackToOffline(reason: string): Promise<WaveFieldInfo> {
+    console.warn(`[SimBridge] ${reason} — falling back to single-player offline mode.`);
+    this.clearReconnectTimer();
+    this.wsTransport?.disconnect();
+    this.wsTransport = null;
+    this.mpEnabled = false;
+    const worker = this.ensureWorkerTransport();
+    if (!this.savedInit) {
+      return Promise.resolve({ waveComponents: [], hsM: 0, seed: 0 });
+    }
+    return this.initOffline(worker, this.savedInit);
+  }
+
+  private initOffline(worker: WorkerSessionTransport, p: SavedInitCall): Promise<WaveFieldInfo> {
+    this.buffer.clear();
+    return new Promise((resolve) => {
+      worker.onReady(resolve);
+      this.send({
+        type: 'init',
+        lake: p.lake,
+        ...(p.playerChoiceId ? { playerChoiceId: p.playerChoiceId } : {}),
+        ...(isTugBargeTarget(p.target) ? { tugBarge: p.target } : { vessel: p.target }),
+        ...(p.fleet ? { fleet: p.fleet } : {}),
+        ...(p.channelWaypoints ? { channelWaypoints: p.channelWaypoints } : {}),
+        spawn: p.spawn,
+        bathymetryUrl: p.bathymetryUrl,
+        weather: p.weather,
+        loadId: p.loadId,
+        waterLevelM: p.waterLevelM,
+        ...(p.seed !== undefined ? { seed: p.seed } : {}),
+        ...(p.restoreState ? { restoreState: p.restoreState } : {}),
+      });
+    });
+  }
+
+  private openOnlineAttempt(
+    wsUrl: string,
+    joinOpts: WsJoinOptions,
+    gen: number,
+  ): Promise<WaveFieldInfo | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const transport = new WsSessionTransport(wsUrl, joinOpts);
+      this.wsTransport = transport;
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        transport.disconnect();
+        if (this.wsTransport === transport) this.wsTransport = null;
+        resolve(null);
+      }, HANDSHAKE_TIMEOUT_MS);
+
+      transport.onJoined((info) => {
+        if (info.sessionToken) {
+          this.onlineSessionToken = info.sessionToken;
+        }
+      });
+
+      transport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
+      transport.onError((err) => console.warn('[SimBridge online error]', err.code ?? '', err.message));
+
+      transport.onWaveField((info) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(info);
+        }
+        this.onWaveField(info);
+      });
+
+      transport.onClose((intentional) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          if (this.wsTransport === transport) this.wsTransport = null;
+          resolve(null);
+          return;
+        }
+        if (!intentional && gen === this.onlineConnectGen && this.mpEnabled) {
+          const token = transport.getSessionInfo()?.sessionToken ?? this.onlineSessionToken;
+          if (token) this.onlineSessionToken = token;
+          console.warn('[SimBridge] Connection lost (possible IP/tunnel rotation); attempting auto-reconnect...');
+          this.scheduleReconnect(gen, Date.now(), 0);
+        }
+      });
+    });
+  }
+
+  private scheduleReconnect(gen: number, startedAtMs: number, attemptIdx: number): void {
+    this.clearReconnectTimer();
+    if (!this.mpEnabled || gen !== this.onlineConnectGen) return;
+    if (Date.now() - startedAtMs > MAX_RECONNECT_WINDOW_MS) {
+      void this.fallbackToOffline('Multiplayer reconnect grace window expired');
+      return;
+    }
+
+    const delayMs = RECONNECT_DELAYS_MS[Math.min(attemptIdx, RECONNECT_DELAYS_MS.length - 1)]!;
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (!this.mpEnabled || gen !== this.onlineConnectGen) return;
+
+      const freshUrl = await this.resolveWsUrl();
+      if (!freshUrl || gen !== this.onlineConnectGen) {
+        this.scheduleReconnect(gen, startedAtMs, attemptIdx + 1);
+        return;
+      }
+
+      const info = await this.openOnlineAttempt(
+        freshUrl,
+        {
+          lake: this.onlineLake,
+          ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
+          ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
+          ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+          ...(this.onlineSessionToken ? { sessionToken: this.onlineSessionToken } : {}),
+        },
+        gen,
+      );
+
+      if (!info && gen === this.onlineConnectGen && this.mpEnabled) {
+        this.scheduleReconnect(gen, startedAtMs, attemptIdx + 1);
+      } else if (info) {
+        console.info('[SimBridge] Reconnected to multiplayer shard.');
+      }
+    }, delayMs);
+  }
+
+  private async connectOnline(joinOpts: WsJoinOptions, allowOfflineFallback: boolean): Promise<WaveFieldInfo> {
     const gen = ++this.onlineConnectGen;
+    this.clearReconnectTimer();
     this.wsTransport?.leave();
     this.wsTransport = null;
+    this.onlineSessionToken = joinOpts.sessionToken ?? null;
     this.buffer.clear();
 
     if (typeof document !== 'undefined' && (document as Document & { prerendering?: boolean }).prerendering) {
@@ -85,21 +316,24 @@ export class SimBridge {
       }
     }
 
-    const transport = new WsSessionTransport(this.wsUrl!, joinOpts);
-    this.wsTransport = transport;
-    transport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
-    transport.onError((err) => console.warn('[SimBridge online error]', err.code ?? '', err.message));
+    const targetUrl = await this.resolveWsUrl();
+    if (gen !== this.onlineConnectGen) {
+      return { waveComponents: [], hsM: 0, seed: 0 };
+    }
+    if (!targetUrl) {
+      if (allowOfflineFallback) {
+        return this.fallbackToOffline('No active multiplayer tunnel found at /api/mp-server');
+      }
+      return { waveComponents: [], hsM: 0, seed: 0 };
+    }
 
-    return new Promise((resolve) => {
-      let resolved = false;
-      transport.onWaveField((info) => {
-        if (!resolved) {
-          resolved = true;
-          resolve(info);
-        }
-        this.onWaveField(info);
-      });
-    });
+    const info = await this.openOnlineAttempt(targetUrl, joinOpts, gen);
+    if (info) return info;
+
+    if (allowOfflineFallback && gen === this.onlineConnectGen) {
+      return this.fallbackToOffline(`Multiplayer server unreachable at ${targetUrl}`);
+    }
+    return { waveComponents: [], hsM: 0, seed: 0 };
   }
 
   init(
@@ -117,38 +351,38 @@ export class SimBridge {
     seed?: number,
     spawnId?: string,
   ): Promise<WaveFieldInfo> {
-    if (this.wsUrl) {
+    this.savedInit = {
+      lake,
+      target,
+      spawn,
+      bathymetryUrl,
+      weather,
+      loadId,
+      waterLevelM,
+      restoreState,
+      playerChoiceId,
+      fleet,
+      channelWaypoints,
+      seed,
+    };
+
+    if (this.mpEnabled) {
       this.onlineLake = lake;
       this.onlineDefId = playerChoiceId;
       this.onlineSpawnId = spawnId;
       this.onlineLoadId = loadId;
-      return this.connectOnline({
-        lake,
-        ...(playerChoiceId ? { defId: playerChoiceId } : {}),
-        ...(spawnId ? { spawnId } : {}),
-        ...(loadId ? { loadId } : {}),
-      });
+      return this.connectOnline(
+        {
+          lake,
+          ...(playerChoiceId ? { defId: playerChoiceId } : {}),
+          ...(spawnId ? { spawnId } : {}),
+          ...(loadId ? { loadId } : {}),
+        },
+        true,
+      );
     }
 
-    this.buffer.clear();
-    return new Promise((resolve) => {
-      this.workerTransport!.onReady(resolve);
-      this.send({
-        type: 'init',
-        lake,
-        ...(playerChoiceId ? { playerChoiceId } : {}),
-        ...(isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }),
-        ...(fleet ? { fleet } : {}),
-        ...(channelWaypoints ? { channelWaypoints } : {}),
-        spawn,
-        bathymetryUrl,
-        weather,
-        loadId,
-        waterLevelM,
-        ...(seed !== undefined ? { seed } : {}),
-        ...(restoreState ? { restoreState } : {}),
-      });
-    });
+    return this.initOffline(this.ensureWorkerTransport(), this.savedInit);
   }
 
   respawn(
@@ -160,16 +394,31 @@ export class SimBridge {
     seed?: number,
     spawnId?: string,
   ): void {
-    if (this.wsUrl) {
+    if (this.savedInit) {
+      this.savedInit = {
+        ...this.savedInit,
+        spawn,
+        ...(target ? { target } : {}),
+        ...(loadId ? { loadId } : {}),
+        ...(waterLevelM !== undefined ? { waterLevelM } : {}),
+        ...(playerChoiceId ? { playerChoiceId } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+      };
+    }
+
+    if (this.mpEnabled) {
       this.onlineDefId = playerChoiceId ?? this.onlineDefId;
       this.onlineSpawnId = spawnId ?? this.onlineSpawnId;
       this.onlineLoadId = loadId ?? this.onlineLoadId;
-      void this.connectOnline({
-        lake: this.onlineLake,
-        ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
-        ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
-        ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
-      });
+      void this.connectOnline(
+        {
+          lake: this.onlineLake,
+          ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
+          ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
+          ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+        },
+        false,
+      );
       return;
     }
 
@@ -193,16 +442,30 @@ export class SimBridge {
     waterLevelM?: number,
     spawnId?: string,
   ): void {
-    if (this.wsUrl) {
+    if (this.savedInit) {
+      this.savedInit = {
+        ...this.savedInit,
+        playerChoiceId: choiceId,
+        spawn,
+        target,
+        ...(loadId ? { loadId } : {}),
+        ...(waterLevelM !== undefined ? { waterLevelM } : {}),
+      };
+    }
+
+    if (this.mpEnabled) {
       this.onlineDefId = choiceId;
       this.onlineSpawnId = spawnId ?? this.onlineSpawnId;
       this.onlineLoadId = loadId ?? this.onlineLoadId;
-      void this.connectOnline({
-        lake: this.onlineLake,
-        defId: choiceId,
-        ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
-        ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
-      });
+      void this.connectOnline(
+        {
+          lake: this.onlineLake,
+          defId: choiceId,
+          ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
+          ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+        },
+        false,
+      );
       return;
     }
 
@@ -218,12 +481,12 @@ export class SimBridge {
   }
 
   setWeather(weather: WeatherId, seed?: number): void {
-    if (this.wsUrl) return;
+    if (this.mpEnabled) return;
     this.send({ type: 'setWeather', weather, ...(seed !== undefined ? { seed } : {}) });
   }
 
   setLoad(loadId: LoadConditionId): void {
-    if (this.wsUrl) {
+    if (this.mpEnabled) {
       this.onlineLoadId = loadId;
       this.wsTransport?.sendCommand({ kind: 'setLoadCondition', loadId });
       return;
@@ -232,13 +495,13 @@ export class SimBridge {
   }
 
   setWaterLevel(waterLevelM: number): void {
-    if (this.wsUrl) return;
+    if (this.mpEnabled) return;
     this.send({ type: 'setWaterLevel', waterLevelM });
   }
 
   sendControls(input: ControlInput): void {
     this.controlSeq = (this.controlSeq + 1) & 0xffff;
-    if (this.wsUrl) {
+    if (this.mpEnabled) {
       this.wsTransport?.sendControlIntent(this.controlSeq, performance.now(), input);
       return;
     }
@@ -246,7 +509,7 @@ export class SimBridge {
   }
 
   toggleCoupling(): void {
-    if (this.wsUrl) {
+    if (this.mpEnabled) {
       this.wsTransport?.sendCommand({ kind: 'toggleCoupling' });
       return;
     }
@@ -254,7 +517,7 @@ export class SimBridge {
   }
 
   sendLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId): void {
-    if (this.wsUrl) {
+    if (this.mpEnabled) {
       this.wsTransport?.sendCommand({ kind: 'lockAction', action, ...(lockId ? { lockId } : {}) });
       return;
     }
@@ -262,23 +525,26 @@ export class SimBridge {
   }
 
   setTimeScale(timeScale: number): void {
-    if (this.wsUrl) return;
+    if (this.mpEnabled) return;
     this.send({ type: 'setTimeScale', timeScale });
   }
 
   setPaused(paused: boolean): void {
-    if (this.wsUrl) return;
+    if (this.mpEnabled) return;
     this.send({ type: 'setPaused', paused });
   }
 
   reset(seed?: number): void {
-    if (this.wsUrl) {
-      void this.connectOnline({
-        lake: this.onlineLake,
-        ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
-        ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
-        ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
-      });
+    if (this.mpEnabled) {
+      void this.connectOnline(
+        {
+          lake: this.onlineLake,
+          ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
+          ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
+          ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+        },
+        false,
+      );
       return;
     }
     this.buffer.clear();

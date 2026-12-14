@@ -85,6 +85,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private latestWorldSnapshot: WorldSnapshot | null = null;
   private pendingBaselineHydration = false;
   private hasFullSnapshotCb = false;
+  private closedByCaller = false;
 
   private localSnapshotCb: (frame: LocalSnapshotFrame) => void = () => {};
   private aisDigestCb: (digest: AisDigestFrame) => void = () => {};
@@ -94,6 +95,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private envLockStateCb: (state: EnvLockStateFrame) => void = () => {};
   private joinedCb: (info: WsJoinedSessionInfo) => void = () => {};
   private errorCb: (err: WsErrorInfo) => void = () => {};
+  private closeCb: (intentional: boolean) => void = () => {};
   private jsonMessageCb: (msg: Record<string, unknown>) => void = () => {};
 
   constructor(wsUrl: string, joinOptions?: WsJoinOptions) {
@@ -124,6 +126,7 @@ export class WsSessionTransport implements SimSessionTransport {
 
     this.ws.addEventListener('close', () => {
       this.stopPingTimer();
+      this.closeCb(this.closedByCaller);
     });
 
     this.ws.addEventListener('error', (e) => {
@@ -207,11 +210,16 @@ export class WsSessionTransport implements SimSessionTransport {
     this.errorCb = cb;
   }
 
+  onClose(cb: (intentional: boolean) => void): void {
+    this.closeCb = cb;
+  }
+
   onJsonMessage(cb: (msg: Record<string, unknown>) => void): void {
     this.jsonMessageCb = cb;
   }
 
   leave(): void {
+    this.closedByCaller = true;
     this.stopPingTimer();
     this.pendingOutbound.length = 0;
     if (this.ws.readyState === WebSocket.OPEN) {
@@ -223,6 +231,7 @@ export class WsSessionTransport implements SimSessionTransport {
   }
 
   disconnect(): void {
+    this.closedByCaller = true;
     this.stopPingTimer();
     this.pendingOutbound.length = 0;
     if (

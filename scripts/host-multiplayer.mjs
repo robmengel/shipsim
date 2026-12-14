@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+// Self-hosted Mac Mini multiplayer supervisor + Cloudflare Quick Tunnel watchdog.
+// - Spawns @shipsim/server locally (or attaches if already listening on PORT)
+// - Opens an outbound-only Cloudflare Quick Tunnel (no domain, no port forwarding)
+// - Probes https://<tunnel>.trycloudflare.com/health every 60s to survive ISP dynamic IP rotation,
+//   automatically restarting cloudflared and re-publishing the new wss:// URL to shipsim.pages.dev.
+
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function loadDotEnvLocal() {
+  const envPath = resolve(ROOT_DIR, '.env.local');
+  if (!existsSync(envPath)) return;
+  const lines = readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadDotEnvLocal();
+
+const PORT = Number(process.env.PORT ?? 8080);
+const PAGES_ORIGIN = (process.env.MP_PAGES_ORIGIN ?? 'https://shipsim.pages.dev').replace(/\/+$/, '');
+const REGISTRY_URL = process.env.MP_REGISTRY_URL ?? `${PAGES_ORIGIN}/api/mp-server`;
+const PUBLISH_SECRET = (process.env.MP_PUBLISH_SECRET ?? '').trim();
+const WATCHDOG_INTERVAL_MS = 60_000;
+const TUNNEL_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+
+let shuttingDown = false;
+let serverProc = null;
+let tunnelProc = null;
+let currentHttpsTunnelUrl = null;
+let currentWssTunnelUrl = null;
+let consecutiveHealthFailures = 0;
+
+async function fetchWithTimeout(url, init = {}, timeoutMs = 8_000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function isLocalServerHealthy() {
+  try {
+    const res = await fetchWithTimeout(`http://127.0.0.1:${PORT}/health`, {}, 2_000);
+    if (!res.ok) return false;
+    const body = await res.json();
+    return Boolean(body && body.ok === true);
+  } catch {
+    return false;
+  }
+}
+
+async function ensureLocalServer() {
+  if (await isLocalServerHealthy()) {
+    console.log(`[mp-host] Attaching to existing @shipsim/server on http://127.0.0.1:${PORT}`);
+    return;
+  }
+
+  console.log(`[mp-host] Starting @shipsim/server on port ${PORT}...`);
+  serverProc = spawn('npm', ['--workspace=@shipsim/server', 'start'], {
+    cwd: ROOT_DIR,
+    env: { ...process.env, PORT: String(PORT) },
+    stdio: 'inherit',
+  });
+
+  serverProc.on('exit', (code, sig) => {
+    if (!shuttingDown) {
+      console.error(`[mp-host] @shipsim/server exited unexpectedly (code=${code}, signal=${sig})`);
+      void shutdown('server-exit', 1);
+    }
+  });
+
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    if (await isLocalServerHealthy()) return;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error(`Timed out waiting for local @shipsim/server /health on port ${PORT}`);
+}
+
+async function publishTunnelState(payload) {
+  if (!PUBLISH_SECRET) return false;
+  try {
+    const res = await fetchWithTimeout(
+      REGISTRY_URL,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${PUBLISH_SECRET}`,
+        },
+        body: JSON.stringify(payload),
+      },
+      8_000,
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      console.warn(`[mp-host] Registry publish returned HTTP ${res.status}: ${text}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[mp-host] Failed to publish tunnel URL to registry:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+function startCloudflaredTunnel() {
+  if (shuttingDown) return;
+  currentHttpsTunnelUrl = null;
+  currentWssTunnelUrl = null;
+  consecutiveHealthFailures = 0;
+
+  console.log(`[mp-host] Launching Cloudflare Quick Tunnel -> http://127.0.0.1:${PORT} ...`);
+  const proc = spawn(
+    'cloudflared',
+    ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`],
+    { cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  tunnelProc = proc;
+
+  const onChunk = (chunk) => {
+    const text = chunk.toString();
+    if (!currentHttpsTunnelUrl) {
+      const match = TUNNEL_URL_RE.exec(text);
+      if (match) {
+        currentHttpsTunnelUrl = match[0];
+        currentWssTunnelUrl = currentHttpsTunnelUrl.replace(/^https:/i, 'wss:');
+        onTunnelReady(currentHttpsTunnelUrl, currentWssTunnelUrl);
+      }
+    }
+  };
+
+  proc.stdout.on('data', onChunk);
+  proc.stderr.on('data', onChunk);
+
+  proc.on('error', (err) => {
+    console.error('[mp-host] Failed to launch cloudflared (install with `brew install cloudflared`):', err.message);
+  });
+
+  proc.on('exit', (code, sig) => {
+    if (shuttingDown || tunnelProc !== proc) return;
+    console.warn(`[mp-host] cloudflared exited (code=${code}, sig=${sig}); restarting in 3s...`);
+    setTimeout(() => startCloudflaredTunnel(), 3_000);
+  });
+}
+
+function onTunnelReady(httpsUrl, wssUrl) {
+  const directLink = `${PAGES_ORIGIN}/?server=${encodeURIComponent(wssUrl)}`;
+  console.log('\n======================================================================');
+  console.log(`  Cloudflare Quick Tunnel Active: ${wssUrl}`);
+  console.log(`  Direct Share Link: ${directLink}`);
+  if (PUBLISH_SECRET) {
+    console.log(`  Auto-Discovery Link: ${PAGES_ORIGIN}/?mp=1`);
+  } else {
+    console.log('  (Tip: set MP_PUBLISH_SECRET in .env.local & Cloudflare Pages so ?mp=1 auto-discovers this tunnel)');
+  }
+  console.log('======================================================================\n');
+
+  void publishTunnelState({ wsUrl: wssUrl });
+}
+
+async function runWatchdogTick() {
+  if (shuttingDown || !currentHttpsTunnelUrl || !currentWssTunnelUrl) return;
+
+  try {
+    const res = await fetchWithTimeout(`${currentHttpsTunnelUrl}/health`, { cache: 'no-store' }, 8_000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data || data.ok !== true) throw new Error('Malformed health payload');
+    consecutiveHealthFailures = 0;
+    await publishTunnelState({ wsUrl: currentWssTunnelUrl });
+  } catch (err) {
+    consecutiveHealthFailures++;
+    console.warn(
+      `[mp-host] Public tunnel health check failed (${consecutiveHealthFailures}/2):`,
+      err instanceof Error ? err.message : err,
+    );
+    if (consecutiveHealthFailures >= 2 && tunnelProc) {
+      console.warn('[mp-host] Rotating cloudflared Quick Tunnel after network/IP interruption...');
+      const stale = tunnelProc;
+      tunnelProc = null;
+      stale.kill('SIGTERM');
+      setTimeout(() => startCloudflaredTunnel(), 1_500);
+    }
+  }
+}
+
+async function shutdown(reason, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n[mp-host] Shutting down (${reason})...`);
+  await publishTunnelState({ offline: true });
+
+  if (tunnelProc) {
+    tunnelProc.kill('SIGTERM');
+    tunnelProc = null;
+  }
+  if (serverProc) {
+    serverProc.kill('SIGTERM');
+    serverProc = null;
+  }
+  process.exit(exitCode);
+}
+
+process.once('SIGINT', () => void shutdown('SIGINT', 0));
+process.once('SIGTERM', () => void shutdown('SIGTERM', 0));
+
+async function main() {
+  await ensureLocalServer();
+  startCloudflaredTunnel();
+  setInterval(() => void runWatchdogTick(), WATCHDOG_INTERVAL_MS);
+}
+
+void main().catch((err) => {
+  console.error('[mp-host] Fatal error:', err);
+  process.exit(1);
+});
