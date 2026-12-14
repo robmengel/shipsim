@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "baseUrl": "../..",
+    "paths": {
+      "@shipsim/sim-core": ["packages/sim-core/src/index.ts"],
+      "@shipsim/sim-core/*": ["packages/sim-core/src/*"],
+      "@sim/*": ["packages/sim-core/src/sim/*"],
+      "@shared/*": ["packages/sim-core/src/shared/*"]
+    }
+  },
+  "include": ["src"]
+}
