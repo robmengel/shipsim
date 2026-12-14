@@ -37,7 +37,7 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { ShardWorker, type ShardClientHandle } from './ShardWorker.js';
 
-export const DISCONNECT_GRACE_MS = 90_000;
+const DISCONNECT_GRACE_MS = 90_000;
 
 const SERVER_VESSEL_IDS = [
   'huron-carrier',
@@ -301,6 +301,10 @@ export class Gateway {
             return;
           }
           session = this.handleJoin(clientId, ws, msg);
+        } else if (msg.type === 'leave' && session) {
+          this.handleLeave(session);
+          session = null;
+          return;
         } else if (msg.type === 'command' && session) {
           this.handleCommand(session, msg);
         }
@@ -333,6 +337,10 @@ export class Gateway {
         this.graceByActor.delete(existingGrace.actorId);
       }
 
+      console.log(
+        `[Gateway] Disconnected ${closed.clientId} (${closed.actorId}) on '${closed.lake}'; starting ${this.graceMs}ms grace timer`,
+      );
+
       const timer = setTimeout(() => {
         this.graceByToken.delete(closed.sessionToken);
         this.graceByActor.delete(closed.actorId);
@@ -342,6 +350,7 @@ export class Gateway {
           targetShard.despawnActor(closed.actorId);
         }
         this.removeCatalogEntriesForNetIds(closed.lake, closed.handle.netIds, targetShard?.serverTick ?? 0);
+        console.log(`[Gateway] Grace expired for ${closed.actorId} on '${closed.lake}'; despawned`);
       }, this.graceMs);
 
       const entry: GraceEntry = {
@@ -780,6 +789,9 @@ export class Gateway {
       this.activeByToken.set(session.sessionToken, session);
       this.activeByActor.set(session.actorId, session);
       shard.registerClient(handle);
+      console.log(
+        `[Gateway] Reconnected ${clientId} (${session.actorId}) on '${session.lake}' (netIds=[${session.handle.netIds.join(',')}])`,
+      );
 
       ws.send(
         JSON.stringify({
@@ -833,6 +845,9 @@ export class Gateway {
     this.activeByToken.set(sessionToken, session);
     this.activeByActor.set(actorId, session);
     shard.registerClient(handle);
+    console.log(
+      `[Gateway] Joined ${clientId} (${actorId}) on '${lake}' vessel='${String(requestedDefId ?? 'default')}' netIds=[${netIds.join(',')}]`,
+    );
 
     // Notify existing peers on this shard about the newly spawned vessel(s).
     if (upserts.length > 0) {
@@ -857,6 +872,21 @@ export class Gateway {
     );
     this.sendBaselineHydration(shard, session);
     return session;
+  }
+
+  private handleLeave(session: ConnectedSession): void {
+    this.sessions.delete(session.clientId);
+    this.activeByToken.delete(session.sessionToken);
+    this.activeByActor.delete(session.actorId);
+
+    const shard = this.shards.get(session.lake);
+    if (shard) {
+      shard.unregisterClient(session.clientId);
+      shard.world.lockSystem?.releaseActor(session.actorId);
+      shard.despawnActor(session.actorId);
+      this.removeCatalogEntriesForNetIds(session.lake, session.handle.netIds, shard.serverTick);
+    }
+    console.log(`[Gateway] Client ${session.clientId} (${session.actorId}) left shard '${session.lake}'`);
   }
 
   private executeClientCommand(session: ConnectedSession, cmd: ClientCommand): void {

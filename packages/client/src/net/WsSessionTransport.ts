@@ -211,6 +211,17 @@ export class WsSessionTransport implements SimSessionTransport {
     this.jsonMessageCb = cb;
   }
 
+  leave(): void {
+    this.stopPingTimer();
+    this.pendingOutbound.length = 0;
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'leave' }));
+      this.ws.close();
+    } else if (this.ws.readyState === WebSocket.CONNECTING) {
+      this.ws.close();
+    }
+  }
+
   disconnect(): void {
     this.stopPingTimer();
     this.pendingOutbound.length = 0;
@@ -422,7 +433,13 @@ export class WsSessionTransport implements SimSessionTransport {
     const env = this.latestEnvironment ?? new Environment('moderate', 20261204, frame.lake);
     const envLock = this.latestEnvLock;
     const primaryNetId = this.sessionInfo?.netIds[0];
+    const secondaryNetId = this.sessionInfo?.netIds[1];
     const primaryCat = primaryNetId !== undefined ? this.catalog.get(primaryNetId) : undefined;
+    const mapVesselId = (netId: number, fallbackId?: string): string => {
+      if (primaryNetId !== undefined && netId === primaryNetId) return 'player';
+      if (secondaryNetId !== undefined && netId === secondaryNetId) return 'player-barge';
+      return fallbackId ?? `net:${netId}`;
+    };
 
     const vessels: VesselSnapshot[] = frame.vessels.map((v) => {
       const cat = this.catalog.get(v.netId);
@@ -435,7 +452,7 @@ export class WsSessionTransport implements SimSessionTransport {
       const cog = sog > 0.01 ? ((Math.atan2(ve, vn) % TWO_PI) + TWO_PI) % TWO_PI : v.heading;
 
       return {
-        id: cat?.vesselId ?? `net:${v.netId}`,
+        id: mapVesselId(v.netId, cat?.vesselId),
         defId: cat?.defId ?? SIM_CONSTANTS.defaultVesselId,
         lengthM: cat?.lengthM ?? 222.2,
         beamM: cat?.beamM ?? 22.9,
@@ -485,8 +502,8 @@ export class WsSessionTransport implements SimSessionTransport {
       return {
         type: c.type,
         status: c.status,
-        tugId: tugCat?.vesselId ?? `net:${c.tugNetId}`,
-        bargeId: bargeCat?.vesselId ?? `net:${c.bargeNetId}`,
+        tugId: mapVesselId(c.tugNetId, tugCat?.vesselId),
+        bargeId: mapVesselId(c.bargeNetId, bargeCat?.vesselId),
         loadRatio: c.loadRatio,
         forceN: 0,
         relPitchRad: c.relPitchRad,

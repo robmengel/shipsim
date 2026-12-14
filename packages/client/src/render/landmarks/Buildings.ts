@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { LatLon } from './Bridges';
 
-export interface BuildingLandmarkSpec {
+interface BuildingLandmarkSpec {
   id: string;
   name: string;
   lakes: readonly LakeId[];
@@ -12,7 +12,7 @@ export interface BuildingLandmarkSpec {
   rotationYDeg: number;
 }
 
-export const GREAT_LAKES_BUILDINGS: readonly BuildingLandmarkSpec[] = [
+const GREAT_LAKES_BUILDINGS: readonly BuildingLandmarkSpec[] = [
   {
     id: 'detroit-rencen',
     name: 'GM Renaissance Center',
@@ -295,7 +295,7 @@ function buildCoboHall(): THREE.Group {
   return group;
 }
 
-export function buildBuildingObject(spec: BuildingLandmarkSpec, geo: Geo): THREE.Group {
+function buildBuildingObject(spec: BuildingLandmarkSpec, geo: Geo): THREE.Group {
   const [east, north] = geo.toLocal(spec.center);
   let model: THREE.Group;
   switch (spec.id) {

@@ -3,8 +3,8 @@
 import * as THREE from 'three';
 import { Sky as SkyMesh } from 'three/examples/jsm/objects/Sky.js';
 
-export const SUN_ELEVATION_DEG = 28;
-export const SUN_AZIMUTH_DEG = 200;
+const SUN_ELEVATION_DEG = 28;
+const SUN_AZIMUTH_DEG = 200;
 export const HAZE_COLOR = new THREE.Color('#aebfcc');
 
 export class Sky {

@@ -19,17 +19,17 @@ import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { FsBathymetrySource } from './FsBathymetrySource.js';
 import { InterestManager, type InterestEntity } from './InterestManager.js';
 
-export const TICK_HZ = 20;
-export const TICK_DT_S = 1 / TICK_HZ;
-export const TICK_INTERVAL_MS = 1000 / TICK_HZ; // 50 ms
-export const SUBSTEPS_PER_TICK = 3;
-export const SUBSTEP_DT_S = TICK_DT_S / SUBSTEPS_PER_TICK; // 1/60 s
-export const MAX_CATCHUP_STEPS = 4;
+const TICK_HZ = 20;
+const TICK_DT_S = 1 / TICK_HZ;
+const TICK_INTERVAL_MS = 1000 / TICK_HZ; // 50 ms
+const SUBSTEPS_PER_TICK = 3;
+const SUBSTEP_DT_S = TICK_DT_S / SUBSTEPS_PER_TICK; // 1/60 s
+const MAX_CATCHUP_STEPS = 4;
 const MAX_BUFFERED_INTENTS_PER_ACTOR = 32;
 const BATHY_STREAM_MOVE_THRESHOLD_SQ_M = 500 * 500; // Re-stream tiles every 500 m of travel (~31 km window)
 
 /** RFC 1982 serial number arithmetic for 16-bit unsigned sequence numbers. */
-export function isNewerU16Seq(seq: number, lastSeq: number): boolean {
+function isNewerU16Seq(seq: number, lastSeq: number): boolean {
   const diff = (seq - lastSeq) & 0xffff;
   return diff > 0 && diff < 0x8000;
 }

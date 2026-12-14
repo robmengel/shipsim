@@ -341,6 +341,7 @@ export class Game {
         this.fleet,
         channel?.waypoints,
         this.currentWeatherSeed,
+        spawn.id,
       ),
       loader.init(tileCenter.lat, tileCenter.lon, spawn.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
       loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`)).catch(() => null),
@@ -455,6 +456,7 @@ export class Game {
       resolved.target,
       this.currentLoadId,
       this.currentWaterLevelM,
+      this.currentSpawn.id,
     );
   }
 
@@ -480,6 +482,7 @@ export class Game {
       this.currentWaterLevelM,
       this.currentChoice.id,
       this.currentWeatherSeed,
+      spawn.id,
     );
     if (this.depthField?.isWindowed()) {
       const distM = this.windowCenter ? this.approxDistM(this.windowCenter, spawn) : Infinity;

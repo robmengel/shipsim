@@ -5,10 +5,10 @@ import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
 
 export const SURFACE_CHUNK_MAGIC = 0x53535246; // "SSRF"
-export const SURFACE_CLASS_COUNT = 13;
+const SURFACE_CLASS_COUNT = 13;
 const SURFACE_LIFT_M = 0.05;
 
-export interface SurfaceChunkMeta {
+interface SurfaceChunkMeta {
   key: string;
   lat: number;
   lon: number;
@@ -29,7 +29,7 @@ export interface SurfaceManifest {
   chunks: SurfaceChunkMeta[];
 }
 
-export interface ParsedSurfacePolygon {
+interface ParsedSurfacePolygon {
   surfaceClass: number;
   outer: [number, number, number][];
   holes: [number, number, number][][];

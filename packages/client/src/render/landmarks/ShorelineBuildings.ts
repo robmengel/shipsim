@@ -10,7 +10,7 @@ export const BUILDING_FLAG_SILO_TANK = 0x20;
 export const BUILDING_FLAG_GLASS_FACADE = 0x40;
 export const BUILDING_FLAG_ROOF_MECH = 0x80;
 
-export interface BuildingChunkMeta {
+interface BuildingChunkMeta {
   key: string;
   lat: number;
   lon: number;
@@ -30,7 +30,7 @@ export interface BuildingManifest {
   chunks: BuildingChunkMeta[];
 }
 
-export interface ParsedBuilding {
+interface ParsedBuilding {
   baseY: number;
   height: number;
   style: number;

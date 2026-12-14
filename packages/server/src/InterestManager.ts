@@ -3,9 +3,9 @@
  * and Tier-2 (global AIS) interest management.
  */
 
-export const CELL_SIZE_M = 2_000;
-export const TIER1_ENTER_RADIUS_M = 12_000;
-export const TIER1_EXIT_RADIUS_M = 13_500;
+const CELL_SIZE_M = 2_000;
+const TIER1_ENTER_RADIUS_M = 12_000;
+const TIER1_EXIT_RADIUS_M = 13_500;
 
 export interface InterestEntity {
   netId: number;

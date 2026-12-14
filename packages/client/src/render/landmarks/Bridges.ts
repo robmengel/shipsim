@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
-export type BridgeKind =
+type BridgeKind =
   | 'vertical-lift'
   | 'suspension'
   | 'cable-stayed'
@@ -29,13 +29,13 @@ interface BridgeBaseSpec {
   towerHeightM: number;
 }
 
-export interface VerticalLiftBridgeSpec extends BridgeBaseSpec {
+interface VerticalLiftBridgeSpec extends BridgeBaseSpec {
   kind: 'vertical-lift';
   mainSpanM: number;
   approachM: number;
 }
 
-export interface SuspensionBridgeSpec extends BridgeBaseSpec {
+interface SuspensionBridgeSpec extends BridgeBaseSpec {
   kind: 'suspension';
   mainSpanM: number;
   sideSpanM: number;
@@ -48,20 +48,20 @@ export interface SuspensionBridgeSpec extends BridgeBaseSpec {
   roadColor: string;
 }
 
-export interface CableStayedBridgeSpec extends BridgeBaseSpec {
+interface CableStayedBridgeSpec extends BridgeBaseSpec {
   kind: 'cable-stayed';
   mainSpanM: number;
   sideSpanM: number;
   approachM: number;
 }
 
-export interface ConcreteArchBridgeSpec extends BridgeBaseSpec {
+interface ConcreteArchBridgeSpec extends BridgeBaseSpec {
   kind: 'concrete-arch';
   totalLengthM: number;
   archCount: number;
 }
 
-export interface CantileverTrussBridgeSpec extends BridgeBaseSpec {
+interface CantileverTrussBridgeSpec extends BridgeBaseSpec {
   kind: 'cantilever-truss';
   mainSpanM: number;
   anchorSpanM: number;
@@ -71,7 +71,7 @@ export interface CantileverTrussBridgeSpec extends BridgeBaseSpec {
   roadColor: string;
 }
 
-export interface TiedArchBridgeSpec extends BridgeBaseSpec {
+interface TiedArchBridgeSpec extends BridgeBaseSpec {
   kind: 'tied-arch';
   mainSpanM: number;
   approachM: number;
@@ -80,7 +80,7 @@ export interface TiedArchBridgeSpec extends BridgeBaseSpec {
   roadColor: string;
 }
 
-export interface SinglePylonStayedBridgeSpec extends BridgeBaseSpec {
+interface SinglePylonStayedBridgeSpec extends BridgeBaseSpec {
   kind: 'single-pylon-stayed';
   mainSpanM: number;
   approachM: number;
@@ -90,7 +90,7 @@ export interface SinglePylonStayedBridgeSpec extends BridgeBaseSpec {
   spireGlassColor: string;
 }
 
-export interface BasculeOpenBridgeSpec extends BridgeBaseSpec {
+interface BasculeOpenBridgeSpec extends BridgeBaseSpec {
   kind: 'bascule-open';
   totalLengthM: number;
   openSpanM: number;
@@ -458,7 +458,7 @@ function addPart(group: THREE.Group, buf: MeshBuf, material: THREE.Material): vo
 }
 
 /** Bridge span bounds [minX, maxX] in bridge-local meters along the endA->endB centerline. */
-export function bridgeSpanExtents(spec: BridgeSpec): [number, number] {
+function bridgeSpanExtents(spec: BridgeSpec): [number, number] {
   switch (spec.kind) {
     case 'vertical-lift': {
       const half = spec.mainSpanM * 0.5 + spec.approachM;
@@ -1441,7 +1441,7 @@ function buildBasculeBridge(spec: BasculeOpenBridgeSpec): THREE.Group {
   return group;
 }
 
-export function buildBridgeObject(spec: BridgeSpec, geo: Geo): THREE.Group {
+function buildBridgeObject(spec: BridgeSpec, geo: Geo): THREE.Group {
   const [eA, nA] = geo.toLocal(spec.endA);
   const [eB, nB] = geo.toLocal(spec.endB);
 

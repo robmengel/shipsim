@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-export const CAMERA_MODES = ['orbit', 'chase', 'bridge', 'top'] as const;
+const CAMERA_MODES = ['orbit', 'chase', 'bridge', 'top'] as const;
 export type CameraMode = (typeof CAMERA_MODES)[number];
 
 export class CameraRig {

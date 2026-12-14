@@ -6,7 +6,7 @@ import type { TerrainDraper } from '../terrain/TerrainDraper';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
 
-export interface RoadChunkMeta {
+interface RoadChunkMeta {
   key: string;
   lat: number;
   lon: number;
@@ -26,7 +26,7 @@ export interface RoadManifest {
   chunks: RoadChunkMeta[];
 }
 
-export interface ParsedRoad {
+interface ParsedRoad {
   tier: number;
   verts: [number, number, number][];
 }
