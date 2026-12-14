@@ -19,15 +19,16 @@ const CSS = `
 .hud,.hud *,.hud *::before,.hud *::after{box-sizing:border-box}
 .hud{position:absolute;inset:0;pointer-events:none;font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7;-webkit-tap-highlight-color:transparent}
 .hud .panel{background:rgba(8,18,28,.76);border:1px solid rgba(160,200,230,.2);border-radius:8px;padding:10px 12px;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
-.hud .tl{position:absolute;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));min-width:248px;max-width:308px;z-index:10}
-.hud .tr{position:absolute;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:10}
+.hud .top-bar{position:absolute;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));display:flex;justify-content:space-between;align-items:flex-start;gap:10px;z-index:10;pointer-events:none}
+.hud .tl{position:relative;min-width:248px;max-width:308px;z-index:10}
+.hud .tr{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0;z-index:10}
 .hud .status{text-align:right}
 .hud .help{white-space:pre;font-size:12px;opacity:.92;text-align:left}
 .hud .bl{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:max(12px,env(safe-area-inset-left));display:flex;gap:10px;align-items:flex-end;z-index:10}
 .hud .br{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));right:max(12px,env(safe-area-inset-right));padding:8px 10px;z-index:9}
-.hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0;color:#9fc3dc;text-transform:uppercase}
+.hud h1{font-size:12px;font-weight:600;letter-spacing:.08em;margin:0;color:#9fc3dc;text-transform:uppercase;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hud .tl-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
-.hud .tl-summary{display:none;font-size:11px;color:#d6e7f2;margin-bottom:2px}
+.hud .tl-summary{display:none;font-size:11px;color:#d6e7f2;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hud .tl-drawer{display:flex;flex-direction:column}
 .hud .spawn-slot{pointer-events:auto;display:flex;flex-direction:column;gap:4px;margin-bottom:7px}
 .hud .select-pair{display:grid;grid-template-columns:1fr 1fr;gap:4px}
@@ -55,24 +56,27 @@ const CSS = `
 .hud .btn-mini{padding:2px 6px;font-size:10px}
 .hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
 .hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
-.hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:20;pointer-events:none;white-space:nowrap}
+.hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);text-align:center;background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:30;pointer-events:none}
 .hud .notice.show{opacity:1}
-.hud .menu-toggle{display:none}
+.hud .menu-toggle{display:none;flex-shrink:0}
 .hud .paused,.hud .warn{color:#ffd257;font-weight:600}
 .hud .bad{color:#ff6b63;font-weight:600}
 
 @media (max-width:680px),(max-height:500px){
   .hud{font-size:12px}
-  .hud .panel{padding:7px 9px}
-  .hud .tl{top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));min-width:0;max-width:calc(100vw - 166px)}
-  .hud .tl.open{width:calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));max-width:none;z-index:25}
-  .hud .tl .tl-head{margin-bottom:3px}
+  .hud .top-bar{top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));gap:6px}
+  .hud .panel{padding:6px 8px}
+  .hud .tl{flex:1 1 0;min-width:0;max-width:260px}
+  .hud .tl.open{position:absolute;top:0;left:0;right:0;width:auto;max-width:none;background:rgba(8,18,28,.94);pointer-events:auto;z-index:25}
+  .hud .tl .tl-head{margin-bottom:2px;gap:6px}
+  .hud .tl h1{font-size:11px;letter-spacing:.05em}
   .hud .tl .menu-toggle{display:inline-flex;align-items:center}
   .hud .tl:not(.open) .tl-summary{display:block}
   .hud .tl:not(.open) .tl-drawer{display:none}
   .hud .tl.open .tl-drawer{max-height:60dvh;overflow-y:auto;touch-action:pan-y;margin-top:4px;padding-right:2px}
-  .hud .tr{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));gap:5px}
-  .hud .actions{max-width:146px;gap:4px}
+  .hud .tr{gap:5px;min-width:0}
+  .hud .status{font-size:11px;line-height:1.3;white-space:nowrap}
+  .hud .actions{max-width:176px;gap:4px}
   .hud .btn{padding:5px 7px;font-size:10.5px}
   .hud .btn-mini{padding:3px 6px;font-size:10px}
   .hud .btn-nudge{padding:5px 8px;min-width:30px}
@@ -224,8 +228,10 @@ export class Hud {
     this.root = el('div', 'hud', parent);
     this.noticeEl = el('div', 'notice', this.root);
 
+    const topBar = el('div', 'top-bar', this.root);
+
     // Top-left collapsible vessel & telemetry drawer.
-    this.tlPanel = el('div', 'panel tl', this.root);
+    this.tlPanel = el('div', 'panel tl', topBar);
     const tlHead = el('div', 'tl-head', this.tlPanel);
     this.titleEl = el('h1', '', tlHead);
     this.titleEl.textContent = vesselName;
@@ -239,7 +245,7 @@ export class Hud {
     this.navBody = el('div', '', drawer);
 
     // Top-right status + touch/mouse action pills + toggleable shortcut help.
-    const tr = el('div', 'tr', this.root);
+    const tr = el('div', 'tr', topBar);
     this.status = el('div', 'panel status', tr);
     const actions = el('div', 'actions', tr);
     this.camBtn = makeButton('CAM', 'btn', actions, () => cb.onAction?.('camera'));
@@ -506,8 +512,8 @@ export class Hud {
       const shipCount = world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
       const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
       this.status.innerHTML = `
-        <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}${pingTag}</div>
-        <div class="lbl">${hh}:${mm}:${ss} · cam: ${cameraMode}</div>`;
+        <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}</div>
+        <div class="lbl">${hh}:${mm}:${ss}${pingTag} · ${cameraMode}</div>`;
     } else {
       this.status.innerHTML = `
         <div>SOLO · ${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
