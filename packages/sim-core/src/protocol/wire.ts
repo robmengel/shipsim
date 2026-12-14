@@ -1,17 +1,46 @@
 // Little-Endian binary wire codec for client <-> server / worker communication.
 // Pure ES2022 DataView operations (zero DOM/Node dependencies).
 
-import type { ControlInput, CouplingStatus, CouplingType } from '../shared/types';
+import type {
+  ControlInput,
+  CouplingStatus,
+  CouplingType,
+  LoadConditionId,
+  LockDirection,
+  LockId,
+  LockPhase,
+  LockSignal,
+} from '../shared/types';
 import { clamp, wrap2Pi } from '../sim/core/math';
+import type { WeatherId } from '../sim/environment/Weather';
 import type { LakeId } from '../sim/world/Geo';
 
 export const OP_CONTROL_INTENT = 0x01;
+export const OP_COMMAND = 0x02;
 export const OP_CLOCK_PING = 0x03;
 export const OP_LOCAL_SNAPSHOT = 0x10;
 export const OP_AIS_DIGEST = 0x11;
+export const OP_CATALOG_DELTA = 0x12;
+export const OP_ENV_LOCK_STATE = 0x13;
 export const OP_CLOCK_PONG = 0x14;
 
 export const LAKE_IDS: readonly LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario'];
+export const WIRE_LOAD_IDS: readonly LoadConditionId[] = ['ballast', 'half', 'loaded', 'heavy'];
+export const WIRE_WEATHER_IDS: readonly WeatherId[] = ['auto', 'calm', 'moderate', 'rough', 'gale', 'storm'];
+export const WIRE_LOCK_IDS: readonly LockId[] = ['poe', 'macarthur', 'chicago'];
+export const WIRE_LOCK_ACTIONS = ['request', 'toggleMoor', 'select'] as const;
+export type WireLockAction = (typeof WIRE_LOCK_ACTIONS)[number];
+export const WIRE_LOCK_PHASES: readonly LockPhase[] = [
+  'idle',
+  'equalizing_entry',
+  'opening_entry',
+  'ready_enter',
+  'closing_entry',
+  'transferring',
+  'opening_exit',
+  'ready_exit',
+];
+export const WIRE_LOCK_SIGNALS: readonly LockSignal[] = ['red', 'amber', 'green'];
 
 const COUPLING_TYPES: readonly CouplingType[] = ['itb', 'atb', 'hawser'];
 const COUPLING_STATUSES: readonly CouplingStatus[] = ['coupled', 'warning', 'disconnected', 'parted'];
@@ -83,6 +112,116 @@ export interface AisDigestFrame {
   vessels: AisWireRecord[];
 }
 
+export type ClientCommand =
+  | { kind: 'setLoadCondition'; loadId: LoadConditionId }
+  | { kind: 'lockAction'; action: WireLockAction; lockId?: LockId }
+  | { kind: 'toggleCoupling' };
+
+export interface CatalogEntryWireRecord {
+  netId: number;
+  vesselId: string;
+  ownerActorId: string;
+  defId: string;
+  lengthM: number;
+  beamM: number;
+  draftM: number;
+  loadId: LoadConditionId;
+  isNpc: boolean;
+  coupling?: CouplingType;
+  mateNetId?: number;
+}
+
+export interface CatalogDeltaFrame {
+  serverTick: number;
+  isBaseline: boolean;
+  upserts: CatalogEntryWireRecord[];
+  removedNetIds: number[];
+}
+
+export interface EnvLockChamberWireRecord {
+  id: LockId;
+  phase: LockPhase;
+  direction: LockDirection;
+  waterElevationM: number;
+  westGateOpen: number;
+  eastGateOpen: number;
+  westSignal: LockSignal;
+  eastSignal: LockSignal;
+  progress: number;
+  remainingS: number;
+  moored: boolean;
+  ownerNetId?: number;
+  mooredNetId?: number;
+}
+
+export interface EnvLockStateFrame {
+  lake: LakeId;
+  weatherId: WeatherId;
+  waveSeed: number;
+  simTimeMs: number;
+  waterLevelM: number;
+  activeLockId?: LockId;
+  serverTick: number;
+  chambers: EnvLockChamberWireRecord[];
+}
+
+function encodeUtf8(str: string): Uint8Array {
+  const bytes: number[] = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const low = str.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        i++;
+      }
+    }
+    const charLen = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (bytes.length + charLen > 255) break;
+    if (charLen === 1) {
+      bytes.push(code);
+    } else if (charLen === 2) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (charLen === 3) {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+function decodeUtf8(bytes: Uint8Array, offset: number, length: number): string {
+  const end = offset + length;
+  let out = '';
+  let i = offset;
+  while (i < end) {
+    const b0 = bytes[i++]!;
+    if ((b0 & 0x80) === 0) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 0xe0) === 0xc0 && i < end) {
+      const b1 = bytes[i++]! & 0x3f;
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | b1);
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < end) {
+      const b1 = bytes[i++]! & 0x3f;
+      const b2 = bytes[i++]! & 0x3f;
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | (b1 << 6) | b2);
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < end) {
+      const b1 = bytes[i++]! & 0x3f;
+      const b2 = bytes[i++]! & 0x3f;
+      const b3 = bytes[i++]! & 0x3f;
+      const cp = (((b0 & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3) - 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return out;
+}
+
 export function encodeControlIntent(
   seq: number,
   clientTimeMs: number,
@@ -116,6 +255,61 @@ export function decodeControlIntent(buf: ArrayBuffer): ControlIntentFrame {
       thruster: dv.getInt8(11) / 100,
     },
   };
+}
+
+export function encodeCommand(cmd: ClientCommand): ArrayBuffer {
+  const buf = new ArrayBuffer(4);
+  const dv = new DataView(buf);
+  dv.setUint8(0, OP_COMMAND);
+  if (cmd.kind === 'setLoadCondition') {
+    const loadIdx = WIRE_LOAD_IDS.indexOf(cmd.loadId);
+    dv.setUint8(1, 0);
+    dv.setUint8(2, loadIdx >= 0 ? loadIdx : 2);
+    dv.setUint8(3, 0);
+  } else if (cmd.kind === 'lockAction') {
+    const actionIdx = WIRE_LOCK_ACTIONS.indexOf(cmd.action);
+    const lockByte = cmd.lockId ? WIRE_LOCK_IDS.indexOf(cmd.lockId) + 1 : 0;
+    dv.setUint8(1, 1);
+    dv.setUint8(2, actionIdx >= 0 ? actionIdx : 0);
+    dv.setUint8(3, lockByte >= 0 ? lockByte : 0);
+  } else {
+    dv.setUint8(1, 2);
+    dv.setUint8(2, 0);
+    dv.setUint8(3, 0);
+  }
+  return buf;
+}
+
+export function decodeCommand(buf: ArrayBuffer): ClientCommand {
+  const dv = new DataView(buf);
+  if (dv.byteLength < 4 || dv.getUint8(0) !== OP_COMMAND) {
+    throw new Error(`Invalid C2S_COMMAND frame (len=${dv.byteLength})`);
+  }
+  const kindCode = dv.getUint8(1);
+  const arg0 = dv.getUint8(2);
+  const arg1 = dv.getUint8(3);
+  if (kindCode === 0) {
+    const loadId = WIRE_LOAD_IDS[arg0];
+    if (!loadId) throw new Error(`Invalid C2S_COMMAND loadId code: ${arg0}`);
+    return { kind: 'setLoadCondition', loadId };
+  }
+  if (kindCode === 1) {
+    const action = WIRE_LOCK_ACTIONS[arg0];
+    if (!action) throw new Error(`Invalid C2S_COMMAND lockAction code: ${arg0}`);
+    if (arg1 === 0) {
+      if (action === 'select') {
+        throw new Error('Invalid C2S_COMMAND: lockAction select requires lockId');
+      }
+      return { kind: 'lockAction', action };
+    }
+    const lockId = WIRE_LOCK_IDS[arg1 - 1];
+    if (!lockId) throw new Error(`Invalid C2S_COMMAND lockId code: ${arg1}`);
+    return { kind: 'lockAction', action, lockId };
+  }
+  if (kindCode === 2) {
+    return { kind: 'toggleCoupling' };
+  }
+  throw new Error(`Invalid C2S_COMMAND kind code: ${kindCode}`);
 }
 
 export function encodeClockPing(clientSendMs: number): ArrayBuffer {
@@ -234,6 +428,9 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
   const localHsM = dv.getUint16(12, true) / 1000;
   const vCount = dv.getUint8(14);
   const cCount = dv.getUint8(15);
+  if (dv.byteLength < 18 + vCount * 42 + cCount * 10) {
+    throw new Error(`Truncated S2C_LOCAL_SNAPSHOT frame (len=${dv.byteLength})`);
+  }
 
   const vessels: VesselLocalRecord[] = new Array(vCount);
   let off = 18;
@@ -312,6 +509,9 @@ export function decodeAisDigest(buf: ArrayBuffer): AisDigestFrame {
     throw new Error('Invalid S2C_AIS_DIGEST frame');
   }
   const count = dv.getUint16(2, true);
+  if (dv.byteLength < 8 + count * 16) {
+    throw new Error(`Truncated S2C_AIS_DIGEST frame (len=${dv.byteLength})`);
+  }
   const serverTick = dv.getUint32(4, true);
   const vessels: AisWireRecord[] = new Array(count);
   let off = 8;
@@ -327,4 +527,236 @@ export function decodeAisDigest(buf: ArrayBuffer): AisDigestFrame {
     off += 16;
   }
   return { serverTick, vessels };
+}
+
+export function encodeCatalogDelta(frame: CatalogDeltaFrame): ArrayBuffer {
+  const upserts = frame.upserts.slice(0, 65535);
+  const removed = frame.removedNetIds.slice(0, 65535);
+  const encodedStrings = upserts.map((u) => ({
+    defBytes: encodeUtf8(u.defId),
+    vesselBytes: encodeUtf8(u.vesselId),
+    ownerBytes: encodeUtf8(u.ownerActorId),
+  }));
+
+  let totalLen = 10 + removed.length * 2;
+  for (const s of encodedStrings) {
+    totalLen += 20 + s.defBytes.length + s.vesselBytes.length + s.ownerBytes.length;
+  }
+
+  const buf = new ArrayBuffer(totalLen);
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  dv.setUint8(0, OP_CATALOG_DELTA);
+  dv.setUint8(1, frame.isBaseline ? 1 : 0);
+  dv.setUint32(2, frame.serverTick >>> 0, true);
+  dv.setUint16(6, upserts.length, true);
+  dv.setUint16(8, removed.length, true);
+
+  let off = 10;
+  for (let i = 0; i < upserts.length; i++) {
+    const entry = upserts[i]!;
+    const strs = encodedStrings[i]!;
+    const loadIdx = Math.max(0, WIRE_LOAD_IDS.indexOf(entry.loadId)) & 0x03;
+    const couplingCode = entry.coupling ? (COUPLING_TYPES.indexOf(entry.coupling) + 1) & 0x07 : 0;
+    const entryFlags = loadIdx | (entry.isNpc ? 0x04 : 0) | (couplingCode << 3);
+
+    dv.setUint16(off, entry.netId & 0xffff, true);
+    dv.setUint16(off + 2, (entry.mateNetId ?? 0) & 0xffff, true);
+    dv.setFloat32(off + 4, entry.lengthM, true);
+    dv.setFloat32(off + 8, entry.beamM, true);
+    dv.setFloat32(off + 12, entry.draftM, true);
+    dv.setUint8(off + 16, entryFlags);
+    dv.setUint8(off + 17, strs.defBytes.length);
+    dv.setUint8(off + 18, strs.vesselBytes.length);
+    dv.setUint8(off + 19, strs.ownerBytes.length);
+    off += 20;
+
+    u8.set(strs.defBytes, off);
+    off += strs.defBytes.length;
+    u8.set(strs.vesselBytes, off);
+    off += strs.vesselBytes.length;
+    u8.set(strs.ownerBytes, off);
+    off += strs.ownerBytes.length;
+  }
+
+  for (let i = 0; i < removed.length; i++) {
+    dv.setUint16(off, removed[i]! & 0xffff, true);
+    off += 2;
+  }
+  return buf;
+}
+
+export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
+  const dv = new DataView(buf);
+  if (dv.byteLength < 10 || dv.getUint8(0) !== OP_CATALOG_DELTA) {
+    throw new Error(`Invalid S2C_CATALOG_DELTA frame (len=${dv.byteLength})`);
+  }
+  const u8 = new Uint8Array(buf);
+  const isBaseline = (dv.getUint8(1) & 0x01) !== 0;
+  const serverTick = dv.getUint32(2, true);
+  const upsertCount = dv.getUint16(6, true);
+  const removedCount = dv.getUint16(8, true);
+
+  const upserts: CatalogEntryWireRecord[] = new Array(upsertCount);
+  let off = 10;
+  for (let i = 0; i < upsertCount; i++) {
+    if (off + 20 > dv.byteLength) {
+      throw new Error('Truncated S2C_CATALOG_DELTA record header');
+    }
+    const netId = dv.getUint16(off, true);
+    const mateRaw = dv.getUint16(off + 2, true);
+    const lengthM = dv.getFloat32(off + 4, true);
+    const beamM = dv.getFloat32(off + 8, true);
+    const draftM = dv.getFloat32(off + 12, true);
+    const entryFlags = dv.getUint8(off + 16);
+    const defLen = dv.getUint8(off + 17);
+    const vesselLen = dv.getUint8(off + 18);
+    const ownerLen = dv.getUint8(off + 19);
+    off += 20;
+
+    if (off + defLen + vesselLen + ownerLen > dv.byteLength) {
+      throw new Error('Truncated S2C_CATALOG_DELTA string payload');
+    }
+    const defId = decodeUtf8(u8, off, defLen);
+    off += defLen;
+    const vesselId = decodeUtf8(u8, off, vesselLen);
+    off += vesselLen;
+    const ownerActorId = decodeUtf8(u8, off, ownerLen);
+    off += ownerLen;
+
+    const loadId = WIRE_LOAD_IDS[entryFlags & 0x03] ?? 'loaded';
+    const isNpc = (entryFlags & 0x04) !== 0;
+    const couplingCode = (entryFlags >> 3) & 0x07;
+    const coupling = couplingCode > 0 ? COUPLING_TYPES[couplingCode - 1] : undefined;
+
+    upserts[i] = {
+      netId,
+      vesselId,
+      ownerActorId,
+      defId,
+      lengthM,
+      beamM,
+      draftM,
+      loadId,
+      isNpc,
+      ...(coupling ? { coupling } : {}),
+      ...(mateRaw > 0 ? { mateNetId: mateRaw } : {}),
+    };
+  }
+
+  if (off + removedCount * 2 > dv.byteLength) {
+    throw new Error('Truncated S2C_CATALOG_DELTA removedNetIds');
+  }
+  const removedNetIds: number[] = new Array(removedCount);
+  for (let i = 0; i < removedCount; i++) {
+    removedNetIds[i] = dv.getUint16(off, true);
+    off += 2;
+  }
+
+  return { serverTick, isBaseline, upserts, removedNetIds };
+}
+
+/** Encodes 0x13 S2C_ENV_LOCK_STATE (16 B header + 22 B per lock chamber). */
+export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
+  const cCount = Math.min(frame.chambers.length, 255);
+  const buf = new ArrayBuffer(16 + cCount * 22);
+  const dv = new DataView(buf);
+
+  const lakeIdx = Math.max(0, LAKE_IDS.indexOf(frame.lake)) & 0x0f;
+  const weatherIdx = Math.max(0, WIRE_WEATHER_IDS.indexOf(frame.weatherId)) & 0x0f;
+  const activeLockByte = frame.activeLockId ? Math.max(0, WIRE_LOCK_IDS.indexOf(frame.activeLockId) + 1) : 0;
+
+  dv.setUint8(0, OP_ENV_LOCK_STATE);
+  dv.setUint8(1, lakeIdx | (weatherIdx << 4));
+  dv.setUint32(2, frame.waveSeed >>> 0, true);
+  dv.setUint32(6, frame.simTimeMs >>> 0, true);
+  dv.setInt16(10, clamp(Math.round(frame.waterLevelM * 1000), -32767, 32767), true);
+  dv.setUint8(12, activeLockByte);
+  dv.setUint8(13, cCount);
+  dv.setUint16(14, frame.serverTick & 0xffff, true);
+
+  let off = 16;
+  for (let i = 0; i < cCount; i++) {
+    const ch = frame.chambers[i]!;
+    const lockIdx = Math.max(0, WIRE_LOCK_IDS.indexOf(ch.id)) & 0xff;
+    const phaseIdx = Math.max(0, WIRE_LOCK_PHASES.indexOf(ch.phase)) & 0x0f;
+    const dirBit = ch.direction === 'upbound' ? 0x10 : 0;
+    const moorBit = ch.moored ? 0x20 : 0;
+    const westSig = Math.max(0, WIRE_LOCK_SIGNALS.indexOf(ch.westSignal)) & 0x03;
+    const eastSig = Math.max(0, WIRE_LOCK_SIGNALS.indexOf(ch.eastSignal)) & 0x03;
+
+    dv.setUint8(off, lockIdx);
+    dv.setUint8(off + 1, phaseIdx | dirBit | moorBit);
+    dv.setUint8(off + 2, westSig | (eastSig << 2));
+    dv.setUint8(off + 3, 0);
+    dv.setInt16(off + 4, clamp(Math.round(ch.waterElevationM * 1000), -32767, 32767), true);
+    dv.setUint16(off + 6, clamp(Math.round(ch.westGateOpen * 65535), 0, 65535), true);
+    dv.setUint16(off + 8, clamp(Math.round(ch.eastGateOpen * 65535), 0, 65535), true);
+    dv.setUint16(off + 10, clamp(Math.round(ch.progress * 65535), 0, 65535), true);
+    dv.setFloat32(off + 12, ch.remainingS, true);
+    dv.setUint16(off + 16, (ch.ownerNetId ?? 0) & 0xffff, true);
+    dv.setUint16(off + 18, (ch.mooredNetId ?? 0) & 0xffff, true);
+    dv.setUint16(off + 20, 0, true);
+    off += 22;
+  }
+
+  return buf;
+}
+
+export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
+  const dv = new DataView(buf);
+  if (dv.byteLength < 16 || dv.getUint8(0) !== OP_ENV_LOCK_STATE) {
+    throw new Error(`Invalid S2C_ENV_LOCK_STATE frame (len=${dv.byteLength})`);
+  }
+  const lakeWeather = dv.getUint8(1);
+  const lake = LAKE_IDS[lakeWeather & 0x0f] ?? 'stclair';
+  const weatherId = WIRE_WEATHER_IDS[(lakeWeather >> 4) & 0x0f] ?? 'moderate';
+  const waveSeed = dv.getUint32(2, true);
+  const simTimeMs = dv.getUint32(6, true);
+  const waterLevelM = dv.getInt16(10, true) / 1000;
+  const activeLockByte = dv.getUint8(12);
+  const activeLockId = activeLockByte > 0 ? WIRE_LOCK_IDS[activeLockByte - 1] : undefined;
+  const cCount = dv.getUint8(13);
+  const serverTick = dv.getUint16(14, true);
+
+  if (dv.byteLength < 16 + cCount * 22) {
+    throw new Error(`Truncated S2C_ENV_LOCK_STATE frame (len=${dv.byteLength})`);
+  }
+
+  const chambers: EnvLockChamberWireRecord[] = new Array(cCount);
+  let off = 16;
+  for (let i = 0; i < cCount; i++) {
+    const id = WIRE_LOCK_IDS[dv.getUint8(off)] ?? 'poe';
+    const phaseFlags = dv.getUint8(off + 1);
+    const sigFlags = dv.getUint8(off + 2);
+    const ownerRaw = dv.getUint16(off + 16, true);
+    const mooredRaw = dv.getUint16(off + 18, true);
+    chambers[i] = {
+      id,
+      phase: WIRE_LOCK_PHASES[phaseFlags & 0x0f] ?? 'idle',
+      direction: (phaseFlags & 0x10) !== 0 ? 'upbound' : 'downbound',
+      moored: (phaseFlags & 0x20) !== 0,
+      westSignal: WIRE_LOCK_SIGNALS[sigFlags & 0x03] ?? 'red',
+      eastSignal: WIRE_LOCK_SIGNALS[(sigFlags >> 2) & 0x03] ?? 'red',
+      waterElevationM: dv.getInt16(off + 4, true) / 1000,
+      westGateOpen: dv.getUint16(off + 6, true) / 65535,
+      eastGateOpen: dv.getUint16(off + 8, true) / 65535,
+      progress: dv.getUint16(off + 10, true) / 65535,
+      remainingS: dv.getFloat32(off + 12, true),
+      ...(ownerRaw > 0 ? { ownerNetId: ownerRaw } : {}),
+      ...(mooredRaw > 0 ? { mooredNetId: mooredRaw } : {}),
+    };
+    off += 22;
+  }
+
+  return {
+    lake,
+    weatherId,
+    waveSeed,
+    simTimeMs,
+    waterLevelM,
+    ...(activeLockId ? { activeLockId } : {}),
+    serverTick,
+    chambers,
+  };
 }
