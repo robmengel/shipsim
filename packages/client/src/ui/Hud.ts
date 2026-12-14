@@ -360,6 +360,17 @@ export class Hud {
     this.help.style.display = this.helpVisible ? '' : 'none';
   }
 
+  setOnlineMode(online: boolean): void {
+    this.timeBtn.disabled = online;
+    this.pauseBtn.disabled = online;
+    this.timeBtn.style.opacity = online ? '0.45' : '';
+    this.pauseBtn.style.opacity = online ? '0.45' : '';
+    this.timeBtn.style.pointerEvents = online ? 'none' : '';
+    this.pauseBtn.style.pointerEvents = online ? 'none' : '';
+    this.timeBtn.title = online ? 'Time scale disabled in online mode' : '';
+    this.pauseBtn.title = online ? 'Pause disabled in online mode' : '';
+  }
+
   update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string): void {
     if (!world || !v) return;
 
