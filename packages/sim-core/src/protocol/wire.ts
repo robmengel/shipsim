@@ -3,6 +3,7 @@
 
 import type {
   ControlInput,
+  CouplingSnapshot,
   CouplingStatus,
   CouplingType,
   LoadConditionId,
@@ -10,6 +11,7 @@ import type {
   LockId,
   LockPhase,
   LockSignal,
+  VesselSnapshot,
 } from '../shared/types';
 import { clamp, wrap2Pi } from '../sim/core/math';
 import type { WeatherId } from '../sim/environment/Weather';
@@ -758,5 +760,71 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
     ...(activeLockId ? { activeLockId } : {}),
     serverTick,
     chambers,
+  };
+}
+
+export function vesselSnapshotToLocalRecord(
+  netId: number,
+  v: VesselSnapshot,
+  maxRudderRad: number,
+  isMoored = false,
+): VesselLocalRecord {
+  const safeMaxRudder = Math.max(0.01, maxRudderRad);
+  const stateFlags =
+    (v.damage.isGrounded ? 0x01 : 0) |
+    (v.damage.isBroken ? 0x02 : 0) |
+    (v.damage.isSunk ? 0x04 : 0) |
+    (v.damage.girderHogging ? 0x08 : 0) |
+    (isMoored ? 0x10 : 0);
+
+  return {
+    netId,
+    east: v.east,
+    north: v.north,
+    heading: v.heading,
+    u: v.u,
+    v: v.v,
+    r: v.r,
+    heave: v.heave,
+    surfaceY: v.surfaceY,
+    pitch: v.pitch,
+    roll: v.roll,
+    rpm0: v.rpm[0] ?? 0,
+    rpm1: v.rpm[1] ?? 0,
+    rudder0: v.rudder[0] ?? 0,
+    thruster: v.thruster,
+    cmdThrottle: v.input.throttle,
+    cmdRudderNorm: clamp(v.input.rudder / safeMaxRudder, -1, 1),
+    stateFlags,
+    hullIntegrity: v.damage.hullIntegrity,
+    floodFraction: v.damage.floodFraction,
+    girderStress: v.damage.girderStress,
+  };
+}
+
+export function vesselSnapshotToAisRecord(netId: number, v: VesselSnapshot): AisWireRecord {
+  return {
+    netId,
+    east: v.east,
+    north: v.north,
+    cog: v.cog,
+    sog: v.sog,
+    navFlags: v.damage.isGrounded ? 1 : 0,
+  };
+}
+
+export function couplingSnapshotToWireRecord(
+  tugNetId: number,
+  bargeNetId: number,
+  c: CouplingSnapshot,
+): CouplingWireRecord {
+  return {
+    tugNetId,
+    bargeNetId,
+    type: c.type,
+    status: c.status,
+    loadRatio: c.loadRatio,
+    relPitchRad: c.relPitchRad,
+    fatigue: c.fatigue,
   };
 }

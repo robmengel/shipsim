@@ -11,28 +11,18 @@ import {
   WIRE_LOAD_IDS,
   WIRE_LOCK_ACTIONS,
   WIRE_LOCK_IDS,
-  WIRE_WEATHER_IDS,
   decodeClockPing,
   decodeCommand,
   decodeControlIntent,
-  encodeAisDigest,
   encodeCatalogDelta,
   encodeClockPong,
-  encodeEnvLockState,
-  encodeLocalSnapshot,
-  type AisWireRecord,
   type CatalogEntryWireRecord,
   type ClientCommand,
-  type CouplingWireRecord,
-  type EnvLockChamberWireRecord,
-  type VesselLocalRecord,
   type WireLockAction,
 } from '@shipsim/sim-core/protocol/wire';
 import { SIM_CONSTANTS } from '@shipsim/sim-core/shared/constants';
 import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import type { CouplingType, LoadConditionId, LockId } from '@shipsim/sim-core/shared/types';
-import { DEG } from '@shipsim/sim-core/shared/units';
-import type { WeatherId } from '@shipsim/sim-core/sim/environment/Weather';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { ShardWorker, type ShardClientHandle } from './ShardWorker.js';
@@ -135,7 +125,6 @@ export class Gateway {
   private readonly graceByToken = new Map<string, GraceEntry>();
   private readonly graceByActor = new Map<string, GraceEntry>();
   private readonly shardCatalogs = new Map<LakeId, Map<number, CatalogEntryWireRecord>>();
-  private readonly vesselNetIdsByShard = new Map<LakeId, Map<string, number>>();
   private readonly vesselDefs = new Map<string, VesselDefinition>();
   private readonly spawnsById = new Map<string, ServerSpawnPreset>();
   private readonly spawnsByLake = new Map<LakeId, ServerSpawnPreset[]>();
@@ -188,9 +177,6 @@ export class Gateway {
     this.shards.set(lake, shard);
     if (!this.shardCatalogs.has(lake)) {
       this.shardCatalogs.set(lake, new Map());
-    }
-    if (!this.vesselNetIdsByShard.has(lake)) {
-      this.vesselNetIdsByShard.set(lake, new Map());
     }
   }
 
@@ -439,7 +425,30 @@ export class Gateway {
     this.ensureAuthoritativeCatalogLoaded();
     const rawId = typeof requestedDefId === 'string' && requestedDefId.length > 0 ? requestedDefId : '';
     const catalog = this.getOrCreateShardCatalog(lake);
-    const netMap = this.getOrCreateShardVesselNetMap(lake);
+    const makeRecord = (
+      netId: number,
+      vesselId: string,
+      def: VesselDefinition,
+      coupling?: CouplingType,
+      mateNetId?: number,
+    ): CatalogEntryWireRecord => {
+      const live = shard.world.vessels.get(vesselId);
+      const rec: CatalogEntryWireRecord = {
+        netId,
+        vesselId,
+        ownerActorId: actorId,
+        defId: def.id,
+        lengthM: live?.L ?? def.dimensions.length,
+        beamM: live?.B ?? def.dimensions.beam,
+        draftM: live?.def.dimensions.draft ?? def.dimensions.draft,
+        loadId,
+        isNpc: false,
+        ...(coupling ? { coupling } : {}),
+        ...(mateNetId !== undefined ? { mateNetId } : {}),
+      };
+      catalog.set(netId, rec);
+      return rec;
+    };
 
     const tbSpec = SERVER_TUG_BARGE_CHOICES[rawId];
     if (tbSpec) {
@@ -458,38 +467,8 @@ export class Gateway {
           loadId,
         );
         const unit = shard.world.units.get(actorId);
-        const tugVessel = unit?.tug;
-        const bargeVessel = unit?.barge;
-        const tugEntry: CatalogEntryWireRecord = {
-          netId: tugNetId,
-          vesselId: tugVessel?.id ?? `${actorId}:tug`,
-          ownerActorId: actorId,
-          defId: tugDef.id,
-          lengthM: tugVessel?.L ?? tugDef.dimensions.length,
-          beamM: tugVessel?.B ?? tugDef.dimensions.beam,
-          draftM: tugVessel?.def.dimensions.draft ?? tugDef.dimensions.draft,
-          loadId,
-          isNpc: false,
-          coupling: tbSpec.coupling,
-          mateNetId: bargeNetId,
-        };
-        const bargeEntry: CatalogEntryWireRecord = {
-          netId: bargeNetId,
-          vesselId: unit?.bargeId ?? `${actorId}:barge`,
-          ownerActorId: actorId,
-          defId: bargeDef.id,
-          lengthM: bargeVessel?.L ?? bargeDef.dimensions.length,
-          beamM: bargeVessel?.B ?? bargeDef.dimensions.beam,
-          draftM: bargeVessel?.def.dimensions.draft ?? bargeDef.dimensions.draft,
-          loadId,
-          isNpc: false,
-          coupling: tbSpec.coupling,
-          mateNetId: tugNetId,
-        };
-        catalog.set(tugNetId, tugEntry);
-        catalog.set(bargeNetId, bargeEntry);
-        netMap.set(tugEntry.vesselId, tugNetId);
-        netMap.set(bargeEntry.vesselId, bargeNetId);
+        const tugEntry = makeRecord(tugNetId, unit?.tug.id ?? `${actorId}:tug`, tugDef, tbSpec.coupling, bargeNetId);
+        const bargeEntry = makeRecord(bargeNetId, unit?.bargeId ?? `${actorId}:barge`, bargeDef, tbSpec.coupling, tugNetId);
         return { netIds: [tugNetId, bargeNetId], upserts: [tugEntry, bargeEntry] };
       }
     }
@@ -499,21 +478,7 @@ export class Gateway {
       this.vesselDefs.get(SIM_CONSTANTS.defaultVesselId)!;
     const clonedDef = structuredClone(baseDef);
     const netId = shard.spawnPlayerVessel(actorId, clonedDef, spawn, loadId);
-    const spawned = shard.world.vessels.get(actorId);
-    const entry: CatalogEntryWireRecord = {
-      netId,
-      vesselId: actorId,
-      ownerActorId: actorId,
-      defId: clonedDef.id,
-      lengthM: spawned?.L ?? clonedDef.dimensions.length,
-      beamM: spawned?.B ?? clonedDef.dimensions.beam,
-      draftM: spawned?.def.dimensions.draft ?? clonedDef.dimensions.draft,
-      loadId,
-      isNpc: false,
-    };
-    catalog.set(netId, entry);
-    netMap.set(actorId, netId);
-    return { netIds: [netId], upserts: [entry] };
+    return { netIds: [netId], upserts: [makeRecord(netId, actorId, clonedDef)] };
   }
 
   private getOrCreateShardCatalog(lake: LakeId): Map<number, CatalogEntryWireRecord> {
@@ -525,35 +490,24 @@ export class Gateway {
     return map;
   }
 
-  private getOrCreateShardVesselNetMap(lake: LakeId): Map<string, number> {
-    let map = this.vesselNetIdsByShard.get(lake);
-    if (!map) {
-      map = new Map();
-      this.vesselNetIdsByShard.set(lake, map);
-    }
-    return map;
-  }
-
   private removeCatalogEntriesForNetIds(lake: LakeId, netIds: number[], serverTick: number): void {
     const catalog = this.shardCatalogs.get(lake);
-    const netMap = this.vesselNetIdsByShard.get(lake);
     const removed: number[] = [];
     for (const netId of netIds) {
-      const existing = catalog?.get(netId);
-      if (existing) {
-        catalog!.delete(netId);
-        netMap?.delete(existing.vesselId);
+      if (catalog?.delete(netId)) {
         removed.push(netId);
       }
     }
     if (removed.length > 0) {
-      const frame = encodeCatalogDelta({
-        serverTick,
-        isBaseline: false,
-        upserts: [],
-        removedNetIds: removed,
-      });
-      this.broadcastToLake(lake, frame);
+      this.broadcastToLake(
+        lake,
+        encodeCatalogDelta({
+          serverTick,
+          isBaseline: false,
+          upserts: [],
+          removedNetIds: removed,
+        }),
+      );
     }
   }
 
@@ -565,150 +519,57 @@ export class Gateway {
     }
   }
 
-  private buildEnvLockFrame(shard: ShardWorker, viewerActorId: string): ArrayBuffer {
-    const snap = shard.world.snapshot(1, false, viewerActorId);
-    const rawWeather = shard.world.env.preset.id as WeatherId;
-    const weatherId: WeatherId = WIRE_WEATHER_IDS.includes(rawWeather) ? rawWeather : 'moderate';
-    const chambers: EnvLockChamberWireRecord[] = (snap.locks?.locks ?? []).map((ch) => ({
-      id: ch.id,
-      phase: ch.phase,
-      direction: ch.direction,
-      waterElevationM: ch.waterElevationM,
-      westGateOpen: ch.westGateOpen,
-      eastGateOpen: ch.eastGateOpen,
-      westSignal: ch.westSignal,
-      eastSignal: ch.eastSignal,
-      progress: ch.progress,
-      remainingS: ch.remainingS,
-      moored: ch.moored,
-    }));
+  private activateSession(
+    shard: ShardWorker,
+    ws: WebSocket,
+    clientId: string,
+    actorId: string,
+    sessionToken: string,
+    lake: LakeId,
+    netIds: number[],
+    upserts?: CatalogEntryWireRecord[],
+  ): ConnectedSession {
+    const handle: ShardClientHandle = {
+      clientId,
+      actorId,
+      netIds,
+      lastAckSeq: 0,
+      sendBinary: (frame) => {
+        if (ws.readyState === ws.OPEN) {
+          ws.send(frame);
+        }
+      },
+    };
+    const session: ConnectedSession = { clientId, actorId, sessionToken, lake, ws, handle };
+    this.sessions.set(clientId, session);
+    this.activeByToken.set(sessionToken, session);
+    this.activeByActor.set(actorId, session);
+    shard.registerClient(handle);
 
-    return encodeEnvLockState({
-      lake: shard.world.lake,
-      weatherId,
-      waveSeed: shard.world.env.seed,
-      simTimeMs: Math.round(shard.world.time * 1000),
-      waterLevelM: shard.world.waterLevelM,
-      ...(snap.locks?.activeLockId ? { activeLockId: snap.locks.activeLockId } : {}),
-      serverTick: shard.serverTick,
-      chambers,
-    });
-  }
+    if (upserts && upserts.length > 0) {
+      this.broadcastToLake(
+        lake,
+        encodeCatalogDelta({
+          serverTick: shard.serverTick,
+          isBaseline: false,
+          upserts,
+          removedNetIds: [],
+        }),
+        clientId,
+      );
+    }
 
-  private sendBaselineHydration(shard: ShardWorker, session: ConnectedSession): void {
-    const catalog = this.getOrCreateShardCatalog(session.lake);
-    const netMap = this.getOrCreateShardVesselNetMap(session.lake);
-
-    // 1. Baseline 0x12 S2C_CATALOG_DELTA
+    ws.send(JSON.stringify({ type: 'joined', clientId, actorId, sessionToken, lake, netIds }));
     session.handle.sendBinary(
       encodeCatalogDelta({
         serverTick: shard.serverTick,
         isBaseline: true,
-        upserts: [...catalog.values()],
+        upserts: [...this.getOrCreateShardCatalog(lake).values()],
         removedNetIds: [],
       }),
     );
-
-    // 2. Baseline 0x13 S2C_ENV_LOCK_STATE (weather/wave seed + lock chambers)
-    session.handle.sendBinary(this.buildEnvLockFrame(shard, session.actorId));
-
-    // 3. Initial 0x10 S2C_LOCAL_SNAPSHOT + 0x11 S2C_AIS_DIGEST
-    const snap = shard.world.snapshot(1, false, session.actorId);
-    const mooredSet = new Set<string>();
-    const isViewerMoored = snap.locks?.locks.some((l) => l.moored) ?? false;
-    if (isViewerMoored) {
-      mooredSet.add(session.actorId);
-      const unit = shard.world.units.get(session.actorId);
-      if (unit) {
-        mooredSet.add(unit.tug.id);
-        mooredSet.add(unit.bargeId);
-      }
-    }
-
-    const vessels: VesselLocalRecord[] = [];
-    const aisVessels: AisWireRecord[] = [];
-    for (const v of snap.vessels) {
-      const netId = netMap.get(v.id);
-      if (netId === undefined) continue;
-      const vesselObj = shard.world.vessels.get(v.id);
-      const maxAngleDeg = vesselObj?.def.driveUnits[0]?.rudder.maxAngleDeg ?? 35;
-      const maxRudderRad = Math.max(0.01, maxAngleDeg * DEG);
-      const cmdRudderNorm = Math.max(-1, Math.min(1, v.input.rudder / maxRudderRad));
-      const flags =
-        (v.damage.isGrounded ? 0x01 : 0) |
-        (v.damage.isBroken ? 0x02 : 0) |
-        (v.damage.isSunk ? 0x04 : 0) |
-        (v.damage.girderHogging ? 0x08 : 0) |
-        (mooredSet.has(v.id) ? 0x10 : 0);
-
-      vessels.push({
-        netId,
-        east: v.east,
-        north: v.north,
-        heading: v.heading,
-        u: v.u,
-        v: v.v,
-        r: v.r,
-        heave: v.heave,
-        surfaceY: v.surfaceY,
-        pitch: v.pitch,
-        roll: v.roll,
-        rpm0: v.rpm[0] ?? 0,
-        rpm1: v.rpm[1] ?? 0,
-        rudder0: v.rudder[0] ?? 0,
-        thruster: v.thruster,
-        cmdThrottle: v.input.throttle,
-        cmdRudderNorm,
-        stateFlags: flags,
-        hullIntegrity: v.damage.hullIntegrity,
-        floodFraction: v.damage.floodFraction,
-        girderStress: v.damage.girderStress,
-      });
-
-      aisVessels.push({
-        netId,
-        east: v.east,
-        north: v.north,
-        cog: v.cog,
-        sog: v.sog,
-        navFlags: v.damage.isGrounded ? 1 : 0,
-      });
-    }
-
-    const couplings: CouplingWireRecord[] = [];
-    for (const c of snap.couplings) {
-      const tugNetId = netMap.get(c.tugId);
-      const bargeNetId = netMap.get(c.bargeId);
-      if (tugNetId === undefined || bargeNetId === undefined) continue;
-      couplings.push({
-        tugNetId,
-        bargeNetId,
-        type: c.type,
-        status: c.status,
-        loadRatio: c.loadRatio,
-        relPitchRad: c.relPitchRad,
-        fatigue: c.fatigue,
-      });
-    }
-
-    session.handle.sendBinary(
-      encodeLocalSnapshot({
-        lake: shard.world.lake,
-        serverTick: shard.serverTick,
-        simTimeMs: Math.round(snap.simTime * 1000),
-        lastAckSeq: session.handle.lastAckSeq,
-        localHsM: snap.hsM,
-        vessels,
-        couplings,
-      }),
-    );
-
-    session.handle.sendBinary(
-      encodeAisDigest({
-        serverTick: shard.serverTick,
-        vessels: aisVessels,
-      }),
-    );
+    shard.sendHydrationSnapshots(session.handle);
+    return session;
   }
 
   private handleJoin(clientId: string, ws: WebSocket, msg: Record<string, unknown>): ConnectedSession | null {
@@ -764,47 +625,10 @@ export class Gateway {
       clearTimeout(grace.timer);
       this.graceByToken.delete(grace.sessionToken);
       this.graceByActor.delete(grace.actorId);
-
-      const handle: ShardClientHandle = {
-        clientId,
-        actorId: grace.actorId,
-        netIds: grace.netIds,
-        lastAckSeq: 0,
-        sendBinary: (frame) => {
-          if (ws.readyState === ws.OPEN) {
-            ws.send(frame);
-          }
-        },
-      };
-
-      const session: ConnectedSession = {
-        clientId,
-        actorId: grace.actorId,
-        sessionToken: grace.sessionToken,
-        lake: grace.lake,
-        ws,
-        handle,
-      };
-      this.sessions.set(clientId, session);
-      this.activeByToken.set(session.sessionToken, session);
-      this.activeByActor.set(session.actorId, session);
-      shard.registerClient(handle);
       console.log(
-        `[Gateway] Reconnected ${clientId} (${session.actorId}) on '${session.lake}' (netIds=[${session.handle.netIds.join(',')}])`,
+        `[Gateway] Reconnected ${clientId} (${grace.actorId}) on '${grace.lake}' (netIds=[${grace.netIds.join(',')}])`,
       );
-
-      ws.send(
-        JSON.stringify({
-          type: 'joined',
-          clientId,
-          actorId: session.actorId,
-          sessionToken: session.sessionToken,
-          lake: session.lake,
-          netIds: session.handle.netIds,
-        }),
-      );
-      this.sendBaselineHydration(shard, session);
-      return session;
+      return this.activateSession(shard, ws, clientId, grace.actorId, grace.sessionToken, grace.lake, grace.netIds);
     }
 
     // Fresh join path: resolve shard, authoritative vessel/unit catalog entry, and authoritative spawn.
@@ -827,51 +651,10 @@ export class Gateway {
     const spawn = this.resolveAuthoritativeSpawn(lake, msg.spawnId);
     const requestedDefId = msg.defId ?? msg.vesselChoiceId;
     const { netIds, upserts } = this.spawnAuthoritativeChoice(lake, shard, actorId, requestedDefId, spawn, loadId);
-
-    const handle: ShardClientHandle = {
-      clientId,
-      actorId,
-      netIds,
-      lastAckSeq: 0,
-      sendBinary: (frame) => {
-        if (ws.readyState === ws.OPEN) {
-          ws.send(frame);
-        }
-      },
-    };
-
-    const session: ConnectedSession = { clientId, actorId, sessionToken, lake, ws, handle };
-    this.sessions.set(clientId, session);
-    this.activeByToken.set(sessionToken, session);
-    this.activeByActor.set(actorId, session);
-    shard.registerClient(handle);
     console.log(
       `[Gateway] Joined ${clientId} (${actorId}) on '${lake}' vessel='${String(requestedDefId ?? 'default')}' netIds=[${netIds.join(',')}]`,
     );
-
-    // Notify existing peers on this shard about the newly spawned vessel(s).
-    if (upserts.length > 0) {
-      const delta = encodeCatalogDelta({
-        serverTick: shard.serverTick,
-        isBaseline: false,
-        upserts,
-        removedNetIds: [],
-      });
-      this.broadcastToLake(lake, delta, clientId);
-    }
-
-    ws.send(
-      JSON.stringify({
-        type: 'joined',
-        clientId,
-        actorId,
-        sessionToken,
-        lake,
-        netIds,
-      }),
-    );
-    this.sendBaselineHydration(shard, session);
-    return session;
+    return this.activateSession(shard, ws, clientId, actorId, sessionToken, lake, netIds, upserts);
   }
 
   private handleLeave(session: ConnectedSession): void {
@@ -927,7 +710,7 @@ export class Gateway {
       shard.world.handleLockAction(cmd.action, cmd.lockId, session.actorId);
       for (const peer of this.sessions.values()) {
         if (peer.lake === session.lake) {
-          peer.handle.sendBinary(this.buildEnvLockFrame(shard, peer.actorId));
+          peer.handle.sendBinary(shard.buildEnvLockFrame(peer.actorId));
         }
       }
       return;

@@ -1,9 +1,14 @@
 import { performance } from 'node:perf_hooks';
 import {
+  WIRE_WEATHER_IDS,
+  couplingSnapshotToWireRecord,
   encodeAisDigest,
+  encodeEnvLockState,
   encodeLocalSnapshot,
-  type AisWireRecord,
+  vesselSnapshotToAisRecord,
+  vesselSnapshotToLocalRecord,
   type CouplingWireRecord,
+  type EnvLockChamberWireRecord,
   type VesselLocalRecord,
 } from '@shipsim/sim-core/protocol/wire';
 import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
@@ -344,6 +349,42 @@ export class ShardWorker {
     }
   }
 
+  buildEnvLockFrame(viewerActorId: string): ArrayBuffer {
+    const snap = this.world.snapshot(1, false, viewerActorId);
+    const rawWeather = this.world.env.preset.id as WeatherId;
+    const weatherId: WeatherId = WIRE_WEATHER_IDS.includes(rawWeather) ? rawWeather : 'moderate';
+    const chambers: EnvLockChamberWireRecord[] = (snap.locks?.locks ?? []).map((ch) => ({
+      id: ch.id,
+      phase: ch.phase,
+      direction: ch.direction,
+      waterElevationM: ch.waterElevationM,
+      westGateOpen: ch.westGateOpen,
+      eastGateOpen: ch.eastGateOpen,
+      westSignal: ch.westSignal,
+      eastSignal: ch.eastSignal,
+      progress: ch.progress,
+      remainingS: ch.remainingS,
+      moored: ch.moored,
+    }));
+
+    return encodeEnvLockState({
+      lake: this.world.lake,
+      weatherId,
+      waveSeed: this.world.env.seed,
+      simTimeMs: Math.round(this.world.time * 1000),
+      waterLevelM: this.world.waterLevelM,
+      ...(snap.locks?.activeLockId ? { activeLockId: snap.locks.activeLockId } : {}),
+      serverTick: this.serverTick,
+      chambers,
+    });
+  }
+
+  /** Immediately sends 0x13 env/lock state, 0x10 AOI local snapshot, and 0x11 AIS digest to a newly joined/reconnected client. */
+  sendHydrationSnapshots(client: ShardClientHandle): void {
+    client.sendBinary(this.buildEnvLockFrame(client.actorId));
+    this.emitSnapshots(client);
+  }
+
   stepTick(): void {
     this.drainPendingControlIntents();
     this.streamBathymetryAroundVessels(false);
@@ -351,7 +392,11 @@ export class ShardWorker {
       this.world.step(SUBSTEP_DT_S);
     }
     this.serverTick++;
+    this.emitSnapshots();
+  }
 
+  private emitSnapshots(targetClient?: ShardClientHandle): void {
+    const recipients = targetClient ? [targetClient] : [...this.clients.values()];
     const clientSnapByActor = new Map<string, WorldSnapshot>();
     const localHsByActor = new Map<string, number>();
     const mooredVesselIds = new Set<string>();
@@ -397,7 +442,6 @@ export class ShardWorker {
     const snap = clientSnapByActor.values().next().value ?? this.world.snapshot(1, false);
     const lockCfg = this.world.lockSystem?.config;
 
-    // Rebuild spatial hash grid for interest management.
     const entities: InterestEntity[] = [];
     const vesselSnapByNetId = new Map<number, (typeof snap.vessels)[number]>();
     for (const v of snap.vessels) {
@@ -420,23 +464,18 @@ export class ShardWorker {
     }
     this.interest.rebuild(entities);
 
-    if (this.clients.size === 0) return;
+    if (recipients.length === 0) return;
 
     const simTimeMs = Math.round(snap.simTime * 1000);
-    const aisRecords: AisWireRecord[] = snap.vessels.map((v) => ({
-      netId: this.allocNetId(v.id),
-      east: v.east,
-      north: v.north,
-      cog: v.cog,
-      sog: v.sog,
-      navFlags: v.damage.isGrounded ? 1 : 0,
-    }));
-    const aisFrame = encodeAisDigest({
-      serverTick: this.serverTick,
-      vessels: aisRecords,
-    });
+    const sendAis = targetClient !== undefined || this.serverTick % TICK_HZ === 0;
+    const aisFrame = sendAis
+      ? encodeAisDigest({
+          serverTick: this.serverTick,
+          vessels: snap.vessels.map((v) => vesselSnapshotToAisRecord(this.allocNetId(v.id), v)),
+        })
+      : null;
 
-    for (const client of this.clients.values()) {
+    for (const client of recipients) {
       const visible = new Set<number>();
       for (const netId of client.netIds) {
         for (const visId of this.interest.getTier1Visible(netId)) {
@@ -444,7 +483,6 @@ export class ShardWorker {
         }
       }
 
-      // Resolve couplings first so both hulls of any coupled TugBargeUnit are included atomically.
       const couplings: CouplingWireRecord[] = [];
       for (const c of snap.couplings) {
         const tugNetId = this.vesselNetIds.get(c.tugId);
@@ -453,69 +491,29 @@ export class ShardWorker {
         if (!visible.has(tugNetId) && !visible.has(bargeNetId)) continue;
         visible.add(tugNetId);
         visible.add(bargeNetId);
-        couplings.push({
-          tugNetId,
-          bargeNetId,
-          type: c.type,
-          status: c.status,
-          loadRatio: c.loadRatio,
-          relPitchRad: c.relPitchRad,
-          fatigue: c.fatigue,
-        });
+        couplings.push(couplingSnapshotToWireRecord(tugNetId, bargeNetId, c));
       }
 
       const vessels: VesselLocalRecord[] = [];
       for (const netId of visible) {
         const v = vesselSnapByNetId.get(netId);
         if (!v) continue;
-        const vesselObj = this.world.vessels.get(v.id);
-        const maxAngleDeg = vesselObj?.def.driveUnits[0]?.rudder.maxAngleDeg ?? 35;
-        const maxRudderRad = Math.max(0.01, maxAngleDeg * DEG);
-        const cmdRudderNorm = clamp(v.input.rudder / maxRudderRad, -1, 1);
-        const flags =
-          (v.damage.isGrounded ? 0x01 : 0) |
-          (v.damage.isBroken ? 0x02 : 0) |
-          (v.damage.isSunk ? 0x04 : 0) |
-          (v.damage.girderHogging ? 0x08 : 0) |
-          (mooredVesselIds.has(v.id) ? 0x10 : 0);
-        vessels.push({
-          netId,
-          east: v.east,
-          north: v.north,
-          heading: v.heading,
-          u: v.u,
-          v: v.v,
-          r: v.r,
-          heave: v.heave,
-          surfaceY: v.surfaceY,
-          pitch: v.pitch,
-          roll: v.roll,
-          rpm0: v.rpm[0] ?? 0,
-          rpm1: v.rpm[1] ?? 0,
-          rudder0: v.rudder[0] ?? 0,
-          thruster: v.thruster,
-          cmdThrottle: v.input.throttle,
-          cmdRudderNorm,
-          stateFlags: flags,
-          hullIntegrity: v.damage.hullIntegrity,
-          floodFraction: v.damage.floodFraction,
-          girderStress: v.damage.girderStress,
-        });
+        const maxAngleDeg = this.world.vessels.get(v.id)?.def.driveUnits[0]?.rudder.maxAngleDeg ?? 35;
+        vessels.push(vesselSnapshotToLocalRecord(netId, v, maxAngleDeg * DEG, mooredVesselIds.has(v.id)));
       }
 
-      const snapshotFrame = encodeLocalSnapshot({
-        lake: this.world.lake,
-        serverTick: this.serverTick,
-        simTimeMs,
-        lastAckSeq: client.lastAckSeq,
-        localHsM: localHsByActor.get(client.actorId) ?? snap.hsM,
-        vessels,
-        couplings,
-      });
-
-      client.sendBinary(snapshotFrame);
-      // Send Tier-2 AIS digest every 20 ticks (1 Hz).
-      if (this.serverTick % TICK_HZ === 0) {
+      client.sendBinary(
+        encodeLocalSnapshot({
+          lake: this.world.lake,
+          serverTick: this.serverTick,
+          simTimeMs,
+          lastAckSeq: client.lastAckSeq,
+          localHsM: localHsByActor.get(client.actorId) ?? snap.hsM,
+          vessels,
+          couplings,
+        }),
+      );
+      if (aisFrame) {
         client.sendBinary(aisFrame);
       }
     }

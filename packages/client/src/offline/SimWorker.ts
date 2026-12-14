@@ -2,9 +2,11 @@
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
 import {
+  OP_CONTROL_INTENT,
+  couplingSnapshotToWireRecord,
   decodeControlIntent,
   encodeLocalSnapshot,
-  OP_CONTROL_INTENT,
+  vesselSnapshotToLocalRecord,
 } from '@shipsim/sim-core';
 import type {
   BinarySnapshotMeta,
@@ -271,44 +273,11 @@ function loop(): void {
     const wireVessels = snap.vessels.map((v, idx) => {
       const netId = idx + 1;
       idToNetId.set(v.id, netId);
-      const flags =
-        (v.damage.isGrounded ? 0x01 : 0) |
-        (v.damage.isBroken ? 0x02 : 0) |
-        (v.damage.isSunk ? 0x04 : 0) |
-        (v.damage.girderHogging ? 0x08 : 0);
-      return {
-        netId,
-        east: v.east,
-        north: v.north,
-        heading: v.heading,
-        u: v.u,
-        v: v.v,
-        r: v.r,
-        heave: v.heave,
-        surfaceY: v.surfaceY,
-        pitch: v.pitch,
-        roll: v.roll,
-        rpm0: v.rpm[0] ?? 0,
-        rpm1: v.rpm[1] ?? 0,
-        rudder0: v.rudder[0] ?? 0,
-        thruster: v.thruster,
-        cmdThrottle: v.input.throttle,
-        cmdRudderNorm: v.input.rudder,
-        stateFlags: flags,
-        hullIntegrity: v.damage.hullIntegrity,
-        floodFraction: v.damage.floodFraction,
-        girderStress: v.damage.girderStress,
-      };
+      return vesselSnapshotToLocalRecord(netId, v, 1, false);
     });
-    const wireCouplings = snap.couplings.map((c) => ({
-      tugNetId: idToNetId.get(c.tugId) ?? 0,
-      bargeNetId: idToNetId.get(c.bargeId) ?? 0,
-      type: c.type,
-      status: c.status,
-      loadRatio: c.loadRatio,
-      relPitchRad: c.relPitchRad,
-      fatigue: c.fatigue,
-    }));
+    const wireCouplings = snap.couplings.map((c) =>
+      couplingSnapshotToWireRecord(idToNetId.get(c.tugId) ?? 0, idToNetId.get(c.bargeId) ?? 0, c),
+    );
     const frame = encodeLocalSnapshot({
       lake: world.lake,
       serverTick: ++serverTick,
