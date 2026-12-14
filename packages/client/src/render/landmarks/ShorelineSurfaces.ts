@@ -1,8 +1,9 @@
 // Streams and renders merged Overture Maps urban/park/industrial ground surfaces and low-poly trees.
 
 import * as THREE from 'three';
-import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
+import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const SURFACE_CHUNK_MAGIC = 0x53535246; // "SSRF"
 const SURFACE_CLASS_COUNT = 13;
@@ -541,202 +542,20 @@ export function buildSurfaceChunkMesh(
   return chunkGroup;
 }
 
-interface LoadedSurfaceChunk {
-  meta: SurfaceChunkMeta;
-  east: number;
-  north: number;
-  parsed: ParsedSurfaceChunk | null;
-  object: THREE.Group | null;
-}
-
-const LOAD_RADIUS_M = 11_000;
-const UNLOAD_RADIUS_M = 14_500;
-const MAX_CONCURRENT = 6;
-const RECHECK_DIST_M = 250;
-
-export class ShorelineSurfaceStreamer {
-  readonly group = new THREE.Group();
-  private readonly surfaceMaterial = createSurfaceMaterial();
-  private readonly treeMaterial = createTreeMaterial();
-
-  private loadGen = 0;
-  private baseUrl: string | null = null;
-  private geo: Geo | null = null;
-  private draper: TerrainDraper | null = null;
-  private entries: LoadedSurfaceChunk[] = [];
-  private readonly inFlight = new Set<string>();
-  private lastCheckX = Number.NaN;
-  private lastCheckZ = Number.NaN;
-  private lastCamX = Number.NaN;
-  private lastCamZ = Number.NaN;
-
+export class ShorelineSurfaceStreamer extends ShorelineChunkStreamer<ParsedSurfaceChunk> {
   constructor() {
-    this.group.name = 'shoreline-surfaces';
-  }
-
-  setLake(_lake: LakeId, geo: Geo, baseUrl: string | null): void {
-    const gen = ++this.loadGen;
-    this.clearMeshes();
-    this.entries = [];
-    this.inFlight.clear();
-    this.geo = geo;
-    this.baseUrl = baseUrl;
-    this.draper = null;
-    this.lastCheckX = Number.NaN;
-    this.lastCheckZ = Number.NaN;
-
-    if (!baseUrl) return;
-
-    void fetch(`${baseUrl}/manifest.json`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<SurfaceManifest>;
-      })
-      .then((manifest) => {
-        if (gen !== this.loadGen) return;
-        this.entries = manifest.chunks.map((meta) => {
-          const [east, north] = geo.toLocal({ lat: meta.lat, lon: meta.lon });
-          return { meta, east, north, parsed: null, object: null };
-        });
-        this.lastCheckX = Number.NaN;
-        this.lastCheckZ = Number.NaN;
-        if (Number.isFinite(this.lastCamX) && Number.isFinite(this.lastCamZ)) {
-          this.refresh(this.lastCamX, this.lastCamZ);
-        }
-      })
-      .catch(() => {
-        if (gen === this.loadGen) {
-          this.entries = [];
-        }
-      });
-  }
-
-  setTerrainDraper(draper: TerrainDraper | null): void {
-    this.draper = draper;
-    if (!this.geo) return;
-    for (const entry of this.entries) {
-      if (!entry.parsed) continue;
-      if (entry.object) {
-        this.group.remove(entry.object);
-        this.disposeChunkObject(entry.object);
-        entry.object = null;
-      }
-      const obj = buildSurfaceChunkMesh(entry.parsed, this.geo, this.surfaceMaterial, this.treeMaterial, draper);
-      if (obj) {
-        entry.object = obj;
-        obj.name = `surfaces-${entry.meta.key}`;
-        this.group.add(obj);
-      }
-    }
-  }
-
-  setWaterLevel(waterLevelM: number): void {
-    this.group.position.y = -waterLevelM;
-  }
-
-  updateCamera(camera: THREE.Camera): void {
-    const camX = camera.position.x;
-    const camZ = camera.position.z;
-    this.lastCamX = camX;
-    this.lastCamZ = camZ;
-
-    if (this.entries.length === 0) return;
-
-    if (Number.isFinite(this.lastCheckX) && Number.isFinite(this.lastCheckZ)) {
-      const moved = Math.hypot(camX - this.lastCheckX, camZ - this.lastCheckZ);
-      if (moved < RECHECK_DIST_M) return;
-    }
-    this.refresh(camX, camZ);
-  }
-
-  private disposeChunkObject(obj: THREE.Group): void {
-    obj.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
+    const surfaceMaterial = createSurfaceMaterial();
+    const treeMaterial = createTreeMaterial();
+    super({
+      groupName: 'shoreline-surfaces',
+      filePrefix: 's',
+      meshPrefix: 'surfaces',
+      loadRadiusM: 11_000,
+      unloadRadiusM: 14_500,
+      retainParsed: true,
+      materials: [surfaceMaterial, treeMaterial],
+      parseChunk: parseSurfaceChunk,
+      buildObject: (parsed, geo, draper) => buildSurfaceChunkMesh(parsed, geo, surfaceMaterial, treeMaterial, draper),
     });
-  }
-
-  private refresh(camX: number, camZ: number): void {
-    this.lastCheckX = camX;
-    this.lastCheckZ = camZ;
-    const camEast = camX;
-    const camNorth = -camZ;
-
-    const toLoad: Array<{ entry: LoadedSurfaceChunk; dist: number }> = [];
-    for (const entry of this.entries) {
-      const dist = Math.hypot(entry.east - camEast, entry.north - camNorth);
-      if (dist > UNLOAD_RADIUS_M) {
-        if (entry.object) {
-          this.group.remove(entry.object);
-          this.disposeChunkObject(entry.object);
-          entry.object = null;
-        }
-        entry.parsed = null;
-        continue;
-      }
-      if (dist <= LOAD_RADIUS_M && !entry.object && !entry.parsed && !this.inFlight.has(entry.meta.key)) {
-        toLoad.push({ entry, dist });
-      }
-    }
-
-    if (toLoad.length === 0 || !this.baseUrl || !this.geo) return;
-    toLoad.sort((a, b) => a.dist - b.dist);
-
-    const availSlots = Math.max(0, MAX_CONCURRENT - this.inFlight.size);
-    const batch = toLoad.slice(0, availSlots);
-    const gen = this.loadGen;
-    const baseUrl = this.baseUrl;
-    const geo = this.geo;
-
-    for (const { entry } of batch) {
-      const key = entry.meta.key;
-      this.inFlight.add(key);
-      void fetch(`${baseUrl}/s_${key}.bin`)
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.arrayBuffer();
-        })
-        .then((buf) => {
-          if (gen !== this.loadGen) return;
-          const parsed = parseSurfaceChunk(buf);
-          entry.parsed = parsed;
-          const obj = buildSurfaceChunkMesh(parsed, geo, this.surfaceMaterial, this.treeMaterial, this.draper);
-          if (obj) {
-            entry.object = obj;
-            obj.name = `surfaces-${key}`;
-            this.group.add(obj);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (gen === this.loadGen) {
-            this.inFlight.delete(key);
-            if (Number.isFinite(this.lastCamX) && Number.isFinite(this.lastCamZ)) {
-              this.refresh(this.lastCamX, this.lastCamZ);
-            }
-          }
-        });
-    }
-  }
-
-  private clearMeshes(): void {
-    for (const entry of this.entries) {
-      if (entry.object) {
-        this.group.remove(entry.object);
-        this.disposeChunkObject(entry.object);
-        entry.object = null;
-      }
-      entry.parsed = null;
-    }
-    this.group.clear();
-  }
-
-  dispose(): void {
-    this.loadGen++;
-    this.clearMeshes();
-    this.entries = [];
-    this.inFlight.clear();
-    this.surfaceMaterial.dispose();
-    this.treeMaterial.dispose();
   }
 }

@@ -1,8 +1,9 @@
 // Streams and renders merged vertex-colored shoreline roads extracted from Overture Maps.
 
 import * as THREE from 'three';
-import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
+import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
 
@@ -341,200 +342,26 @@ export function buildRoadChunkMesh(
   return mesh;
 }
 
-interface LoadedRoadChunk {
-  meta: RoadChunkMeta;
-  east: number;
-  north: number;
-  parsed: ParsedRoadChunk | null;
-  mesh: THREE.Mesh | null;
-}
-
-const LOAD_RADIUS_M = 9_000;
-const UNLOAD_RADIUS_M = 12_000;
-const MAX_CONCURRENT = 6;
-const RECHECK_DIST_M = 250;
-
-export class ShorelineRoadStreamer {
-  readonly group = new THREE.Group();
-  private readonly material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-
-  private loadGen = 0;
-  private baseUrl: string | null = null;
-  private geo: Geo | null = null;
-  private draper: TerrainDraper | null = null;
-  private entries: LoadedRoadChunk[] = [];
-  private readonly inFlight = new Set<string>();
-  private lastCheckX = Number.NaN;
-  private lastCheckZ = Number.NaN;
-  private lastCamX = Number.NaN;
-  private lastCamZ = Number.NaN;
-
+export class ShorelineRoadStreamer extends ShorelineChunkStreamer<ParsedRoadChunk> {
   constructor() {
-    this.group.name = 'shoreline-roads';
-  }
-
-  setLake(_lake: LakeId, geo: Geo, baseUrl: string | null): void {
-    const gen = ++this.loadGen;
-    this.clearMeshes();
-    this.entries = [];
-    this.inFlight.clear();
-    this.geo = geo;
-    this.baseUrl = baseUrl;
-    this.draper = null;
-    this.lastCheckX = Number.NaN;
-    this.lastCheckZ = Number.NaN;
-
-    if (!baseUrl) return;
-
-    void fetch(`${baseUrl}/manifest.json`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<RoadManifest>;
-      })
-      .then((manifest) => {
-        if (gen !== this.loadGen) return;
-        this.entries = manifest.chunks.map((meta) => {
-          const [east, north] = geo.toLocal({ lat: meta.lat, lon: meta.lon });
-          return { meta, east, north, parsed: null, mesh: null };
-        });
-        this.lastCheckX = Number.NaN;
-        this.lastCheckZ = Number.NaN;
-        if (Number.isFinite(this.lastCamX) && Number.isFinite(this.lastCamZ)) {
-          this.refresh(this.lastCamX, this.lastCamZ);
-        }
-      })
-      .catch(() => {
-        if (gen === this.loadGen) {
-          this.entries = [];
-        }
-      });
-  }
-
-  setTerrainDraper(draper: TerrainDraper | null): void {
-    this.draper = draper;
-    if (!this.geo) return;
-    for (const entry of this.entries) {
-      if (!entry.parsed) continue;
-      if (entry.mesh) {
-        this.group.remove(entry.mesh);
-        entry.mesh.geometry.dispose();
-        entry.mesh = null;
-      }
-      const mesh = buildRoadChunkMesh(entry.parsed, this.geo, this.material, draper);
-      if (mesh) {
-        entry.mesh = mesh;
-        mesh.name = `roads-${entry.meta.key}`;
-        this.group.add(mesh);
-      }
-    }
-  }
-
-  setWaterLevel(waterLevelM: number): void {
-    this.group.position.y = -waterLevelM;
-  }
-
-  updateCamera(camera: THREE.Camera): void {
-    const camX = camera.position.x;
-    const camZ = camera.position.z;
-    this.lastCamX = camX;
-    this.lastCamZ = camZ;
-
-    if (this.entries.length === 0) return;
-
-    if (Number.isFinite(this.lastCheckX) && Number.isFinite(this.lastCheckZ)) {
-      const moved = Math.hypot(camX - this.lastCheckX, camZ - this.lastCheckZ);
-      if (moved < RECHECK_DIST_M) return;
-    }
-    this.refresh(camX, camZ);
-  }
-
-  private refresh(camX: number, camZ: number): void {
-    this.lastCheckX = camX;
-    this.lastCheckZ = camZ;
-    const camEast = camX;
-    const camNorth = -camZ;
-
-    const toLoad: Array<{ entry: LoadedRoadChunk; dist: number }> = [];
-    for (const entry of this.entries) {
-      const dist = Math.hypot(entry.east - camEast, entry.north - camNorth);
-      if (dist > UNLOAD_RADIUS_M) {
-        if (entry.mesh) {
-          this.group.remove(entry.mesh);
-          entry.mesh.geometry.dispose();
-          entry.mesh = null;
-        }
-        entry.parsed = null;
-        continue;
-      }
-      if (dist <= LOAD_RADIUS_M && !entry.mesh && !entry.parsed && !this.inFlight.has(entry.meta.key)) {
-        toLoad.push({ entry, dist });
-      }
-    }
-
-    if (toLoad.length === 0 || !this.baseUrl || !this.geo) return;
-    toLoad.sort((a, b) => a.dist - b.dist);
-
-    const availSlots = Math.max(0, MAX_CONCURRENT - this.inFlight.size);
-    const batch = toLoad.slice(0, availSlots);
-    const gen = this.loadGen;
-    const baseUrl = this.baseUrl;
-    const geo = this.geo;
-
-    for (const { entry } of batch) {
-      const key = entry.meta.key;
-      this.inFlight.add(key);
-      void fetch(`${baseUrl}/r_${key}.bin`)
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.arrayBuffer();
-        })
-        .then((buf) => {
-          if (gen !== this.loadGen) return;
-          const parsed = parseRoadChunk(buf);
-          entry.parsed = parsed;
-          const mesh = buildRoadChunkMesh(parsed, geo, this.material, this.draper);
-          if (mesh) {
-            entry.mesh = mesh;
-            mesh.name = `roads-${key}`;
-            this.group.add(mesh);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (gen === this.loadGen) {
-            this.inFlight.delete(key);
-            if (Number.isFinite(this.lastCamX) && Number.isFinite(this.lastCamZ)) {
-              this.refresh(this.lastCamX, this.lastCamZ);
-            }
-          }
-        });
-    }
-  }
-
-  private clearMeshes(): void {
-    for (const entry of this.entries) {
-      if (entry.mesh) {
-        this.group.remove(entry.mesh);
-        entry.mesh.geometry.dispose();
-        entry.mesh = null;
-      }
-      entry.parsed = null;
-    }
-    this.group.clear();
-  }
-
-  dispose(): void {
-    this.loadGen++;
-    this.clearMeshes();
-    this.entries = [];
-    this.inFlight.clear();
-    this.material.dispose();
+    const material = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    super({
+      groupName: 'shoreline-roads',
+      filePrefix: 'r',
+      meshPrefix: 'roads',
+      loadRadiusM: 9_000,
+      unloadRadiusM: 12_000,
+      retainParsed: true,
+      materials: [material],
+      parseChunk: parseRoadChunk,
+      buildObject: (parsed, geo, draper) => buildRoadChunkMesh(parsed, geo, material, draper),
+    });
   }
 }
