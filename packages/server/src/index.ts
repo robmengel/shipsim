@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { LAKE_IDS } from '@shipsim/sim-core/protocol/wire';
 import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { Gateway } from './Gateway.js';
-import { ShardWorker } from './ShardWorker.js';
+import { DEFAULT_MP_TIME_SCALE, ShardWorker } from './ShardWorker.js';
 
 function resolveBathymetryRoot(): string {
   const fromCwd = resolve(process.cwd(), 'public/data/bathymetry');
@@ -17,6 +17,8 @@ function resolveBathymetryRoot(): string {
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? '0.0.0.0';
+const rawTimeScale = process.env.TIME_SCALE ? Number(process.env.TIME_SCALE) : DEFAULT_MP_TIME_SCALE;
+const timeScale = Number.isFinite(rawTimeScale) && rawTimeScale >= 1 ? Math.round(rawTimeScale) : DEFAULT_MP_TIME_SCALE;
 
 const requestedLakes = process.env.LAKES
   ? process.env.LAKES.split(',')
@@ -32,7 +34,7 @@ async function main(): Promise<void> {
   const shards: ShardWorker[] = [];
 
   for (const lake of activeLakes) {
-    const shard = new ShardWorker({ lake, dataRoot });
+    const shard = new ShardWorker({ lake, dataRoot, timeScale });
     await shard.init();
     shard.start();
     gateway.registerShard(lake, shard);
@@ -41,7 +43,7 @@ async function main(): Promise<void> {
 
   const boundPort = await gateway.start();
   console.log(
-    `[shipsim-server] Listening on ws://${host === '0.0.0.0' ? 'localhost' : host}:${boundPort} (shards: ${activeLakes.join(', ')})`,
+    `[shipsim-server] Listening on ws://${host === '0.0.0.0' ? 'localhost' : host}:${boundPort} (${timeScale}x time, shards: ${activeLakes.join(', ')})`,
   );
 
   const shutdown = async (signal: string) => {

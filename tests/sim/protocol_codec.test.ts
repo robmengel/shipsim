@@ -4,19 +4,23 @@ import {
   decodeClockPing,
   decodeClockPong,
   decodeControlIntent,
+  decodeEnvLockState,
   decodeLocalSnapshot,
   encodeAisDigest,
   encodeClockPing,
   encodeClockPong,
   encodeControlIntent,
+  encodeEnvLockState,
   encodeLocalSnapshot,
   OP_AIS_DIGEST,
   OP_CLOCK_PING,
   OP_CLOCK_PONG,
   OP_CONTROL_INTENT,
+  OP_ENV_LOCK_STATE,
   OP_LOCAL_SNAPSHOT,
 } from '@shipsim/sim-core';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
+import { ClockSync } from '../../packages/client/src/net/ClockSync';
 import { SnapshotBuffer } from '../../packages/client/src/net/SnapshotBuffer';
 
 describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
@@ -231,5 +235,61 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
     sb.push(makeWorld(1, true, makeVessel(0, 10, 0.1, 10)), 3000);
     expect(sb.interpolatedSimTime(3500)).toBe(1);
     expect(sb.interpolated(3500)[0]!.heading).toBe(0.1);
+  });
+
+  it('round-trips S2C_ENV_LOCK_STATE (0x13) with 2x shard timeScale and lock chambers', () => {
+    const buf = encodeEnvLockState({
+      lake: 'soo',
+      weatherId: 'moderate',
+      waveSeed: 20261214,
+      simTimeMs: 120_000,
+      waterLevelM: 0.35,
+      timeScale: 2,
+      activeLockId: 'poe',
+      serverTick: 1200,
+      chambers: [
+        {
+          id: 'poe',
+          phase: 'transferring',
+          direction: 'upbound',
+          waterElevationM: 3.2,
+          westGateOpen: 0,
+          eastGateOpen: 0,
+          westSignal: 'red',
+          eastSignal: 'red',
+          progress: 0.5,
+          remainingS: 30,
+          moored: true,
+        },
+      ],
+    });
+    expect(buf.byteLength).toBe(16 + 22);
+    expect(new DataView(buf).getUint8(0)).toBe(OP_ENV_LOCK_STATE);
+
+    const decoded = decodeEnvLockState(buf);
+    expect(decoded.lake).toBe('soo');
+    expect(decoded.weatherId).toBe('moderate');
+    expect(decoded.timeScale).toBe(2);
+    expect(decoded.activeLockId).toBe('poe');
+    expect(decoded.waterLevelM).toBeCloseTo(0.35, 3);
+    expect(decoded.chambers[0]!.moored).toBe(true);
+  });
+
+  it('ClockSync tracks 2x global server simTime with zero drift across pongs', () => {
+    const sync = new ClockSync();
+    sync.setTimeScale(2);
+    expect(sync.getTimeScale()).toBe(2);
+
+    // At client t = 1000 ms -> recv at 1040 ms (40 ms RTT, 20 ms one-way = 0.04 s sim transit):
+    // Server sampled simTime = 500.00 s at t = 1020 ms -> at t = 1040 ms server is at 500.04 s.
+    sync.recordPong(1000, 500.0, 1040);
+    expect(sync.getEstServerSimTime(1040)).toBeCloseTo(500.04, 6);
+
+    // 2 wall-clock seconds later (t = 3040 ms), a 2x server has advanced by +4.00 sim seconds.
+    expect(sync.getEstServerSimTime(3040)).toBeCloseTo(504.04, 6);
+
+    // Second pong 2 s later confirms zero offset drift.
+    sync.recordPong(3000, 504.0, 3040);
+    expect(sync.getEstServerSimTime(3040)).toBeCloseTo(504.04, 6);
   });
 });

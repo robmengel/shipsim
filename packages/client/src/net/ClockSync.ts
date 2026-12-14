@@ -4,21 +4,58 @@
 export interface ClockSample {
   rttMs: number;
   offsetS: number;
+  serverSimTimeS: number;
   receivedAtMs: number;
 }
 
 const MAX_SAMPLES = 8;
-// Maximum slew rate in seconds of offset adjustment per second of wall-clock time.
+// Maximum slew rate in seconds of offset adjustment per second of simulation time.
 const MAX_SLEW_RATE_S_PER_S = 0.05;
-// If offset error exceeds this threshold (e.g. initial connect or server reset), snap immediately.
+// If offset error exceeds this threshold (scaled by timeScale), snap immediately.
 const SNAP_THRESHOLD_S = 2.0;
 
 export class ClockSync {
   private readonly samples: ClockSample[] = [];
+  private timeScale = 1;
   private targetOffsetS = 0;
   private currentOffsetS = 0;
   private lastSlewMs = 0;
   private synced = false;
+
+  private computeOffsetS(serverSimTimeS: number, rttMs: number, clientRecvMs: number): number {
+    const oneWayWallS = rttMs / 2000;
+    return serverSimTimeS + (oneWayWallS - clientRecvMs / 1000) * this.timeScale;
+  }
+
+  private selectBestOffsetS(): number {
+    let best = this.samples[0]!;
+    for (let i = 1; i < this.samples.length; i++) {
+      if (this.samples[i]!.rttMs < best.rttMs) {
+        best = this.samples[i]!;
+      }
+    }
+    return best.offsetS;
+  }
+
+  /**
+   * Configures the authoritative shard simulation rate (sim-seconds per wall-clock second).
+   * Re-projects any buffered RTT samples so clock estimation stays continuous without drift.
+   */
+  setTimeScale(scale: number): void {
+    const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    if (safeScale === this.timeScale) return;
+    this.timeScale = safeScale;
+    if (this.samples.length === 0) return;
+    for (const s of this.samples) {
+      s.offsetS = this.computeOffsetS(s.serverSimTimeS, s.rttMs, s.receivedAtMs);
+    }
+    this.targetOffsetS = this.selectBestOffsetS();
+    this.currentOffsetS = this.targetOffsetS;
+  }
+
+  getTimeScale(): number {
+    return this.timeScale;
+  }
 
   /**
    * Record a 0x14 S2C_CLOCK_PONG response.
@@ -32,28 +69,21 @@ export class ClockSync {
     clientRecvMs: number = performance.now(),
   ): void {
     const rttMs = Math.max(0, clientRecvMs - clientSendMs);
-    const oneWayS = rttMs / 2000;
-    const offsetS = serverSimTimeS + oneWayS - clientRecvMs / 1000;
+    const offsetS = this.computeOffsetS(serverSimTimeS, rttMs, clientRecvMs);
 
-    this.samples.push({ rttMs, offsetS, receivedAtMs: clientRecvMs });
+    this.samples.push({ rttMs, offsetS, serverSimTimeS, receivedAtMs: clientRecvMs });
     if (this.samples.length > MAX_SAMPLES) {
       this.samples.shift();
     }
 
     // Min-RTT NTP filter: select the sample with the lowest round-trip time.
-    let best = this.samples[0]!;
-    for (let i = 1; i < this.samples.length; i++) {
-      if (this.samples[i]!.rttMs < best.rttMs) {
-        best = this.samples[i]!;
-      }
-    }
-    this.targetOffsetS = best.offsetS;
+    this.targetOffsetS = this.selectBestOffsetS();
 
     if (!this.synced) {
       this.currentOffsetS = this.targetOffsetS;
       this.lastSlewMs = clientRecvMs;
       this.synced = true;
-    } else if (Math.abs(this.targetOffsetS - this.currentOffsetS) > SNAP_THRESHOLD_S) {
+    } else if (Math.abs(this.targetOffsetS - this.currentOffsetS) > SNAP_THRESHOLD_S * this.timeScale) {
       this.currentOffsetS = this.targetOffsetS;
       this.lastSlewMs = clientRecvMs;
     }
@@ -70,7 +100,7 @@ export class ClockSync {
 
     const diff = this.targetOffsetS - this.currentOffsetS;
     if (diff !== 0 && dtS > 0) {
-      const maxStep = MAX_SLEW_RATE_S_PER_S * dtS;
+      const maxStep = MAX_SLEW_RATE_S_PER_S * this.timeScale * dtS;
       if (Math.abs(diff) <= maxStep) {
         this.currentOffsetS = this.targetOffsetS;
       } else {
@@ -78,7 +108,7 @@ export class ClockSync {
       }
     }
 
-    return nowMs / 1000 + this.currentOffsetS;
+    return (nowMs / 1000) * this.timeScale + this.currentOffsetS;
   }
 
   /**

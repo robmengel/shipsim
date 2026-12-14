@@ -162,6 +162,7 @@ export interface EnvLockStateFrame {
   waveSeed: number;
   simTimeMs: number;
   waterLevelM: number;
+  timeScale?: number;
   activeLockId?: LockId;
   serverTick: number;
   chambers: EnvLockChamberWireRecord[];
@@ -666,14 +667,15 @@ export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
 
   const lakeIdx = Math.max(0, LAKE_IDS.indexOf(frame.lake)) & 0x0f;
   const weatherIdx = Math.max(0, WIRE_WEATHER_IDS.indexOf(frame.weatherId)) & 0x0f;
-  const activeLockByte = frame.activeLockId ? Math.max(0, WIRE_LOCK_IDS.indexOf(frame.activeLockId) + 1) : 0;
+  const activeLockCode = (frame.activeLockId ? Math.max(0, WIRE_LOCK_IDS.indexOf(frame.activeLockId) + 1) : 0) & 0x0f;
+  const timeScaleCode = clamp(Math.round(frame.timeScale ?? 1), 1, 15) & 0x0f;
 
   dv.setUint8(0, OP_ENV_LOCK_STATE);
   dv.setUint8(1, lakeIdx | (weatherIdx << 4));
   dv.setUint32(2, frame.waveSeed >>> 0, true);
   dv.setUint32(6, frame.simTimeMs >>> 0, true);
   dv.setInt16(10, clamp(Math.round(frame.waterLevelM * 1000), -32767, 32767), true);
-  dv.setUint8(12, activeLockByte);
+  dv.setUint8(12, activeLockCode | (timeScaleCode << 4));
   dv.setUint8(13, cCount);
   dv.setUint16(14, frame.serverTick & 0xffff, true);
 
@@ -716,8 +718,11 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
   const waveSeed = dv.getUint32(2, true);
   const simTimeMs = dv.getUint32(6, true);
   const waterLevelM = dv.getInt16(10, true) / 1000;
-  const activeLockByte = dv.getUint8(12);
-  const activeLockId = activeLockByte > 0 ? WIRE_LOCK_IDS[activeLockByte - 1] : undefined;
+  const lockAndScale = dv.getUint8(12);
+  const activeLockCode = lockAndScale & 0x0f;
+  const activeLockId = activeLockCode > 0 ? WIRE_LOCK_IDS[activeLockCode - 1] : undefined;
+  const rawScale = (lockAndScale >> 4) & 0x0f;
+  const timeScale = rawScale > 0 ? rawScale : 1;
   const cCount = dv.getUint8(13);
   const serverTick = dv.getUint16(14, true);
 
@@ -757,6 +762,7 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
     waveSeed,
     simTimeMs,
     waterLevelM,
+    timeScale,
     ...(activeLockId ? { activeLockId } : {}),
     serverTick,
     chambers,

@@ -26,7 +26,7 @@ import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import type { CouplingType, LoadConditionId, LockId } from '@shipsim/sim-core/shared/types';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
-import { ShardWorker, type ShardClientHandle } from './ShardWorker.js';
+import { DEFAULT_MP_TIME_SCALE, ShardWorker, type ShardClientHandle } from './ShardWorker.js';
 
 const DISCONNECT_GRACE_MS = 90_000;
 
@@ -198,10 +198,12 @@ export class Gateway {
             'cache-control': 'no-store',
             'access-control-allow-origin': '*',
           });
+          const firstShard = this.shards.values().next().value as ShardWorker | undefined;
           res.end(
             JSON.stringify({
               ok: true,
               players: this.sessions.size,
+              timeScale: firstShard?.timeScale ?? DEFAULT_MP_TIME_SCALE,
               shards: [...this.shards.keys()],
             }),
           );
@@ -588,7 +590,17 @@ export class Gateway {
       );
     }
 
-    ws.send(JSON.stringify({ type: 'joined', clientId, actorId, sessionToken, lake, netIds }));
+    ws.send(
+      JSON.stringify({
+        type: 'joined',
+        clientId,
+        actorId,
+        sessionToken,
+        lake,
+        netIds,
+        timeScale: shard.timeScale,
+      }),
+    );
     session.handle.sendBinary(
       encodeCatalogDelta({
         serverTick: shard.serverTick,

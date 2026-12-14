@@ -251,7 +251,7 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
                 <h2 class="lp-card-title">Multiplayer</h2>
                 <span class="lp-badge warn" data-slot="mp-badge">CHECKING...</span>
               </div>
-              <p class="lp-desc">Shared authoritative Great Lakes shards at 20 Hz.</p>
+              <p class="lp-desc">Shared authoritative Great Lakes shards at 20 Hz · 2× global time.</p>
               <ul class="lp-list">
                 <li>Sail together through Soo &amp; Chicago locks</li>
                 <li>Shared wakes, hull-to-hull collisions &amp; AIS radar</li>

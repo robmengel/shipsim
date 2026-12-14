@@ -506,7 +506,7 @@ export class Hud {
       const shipCount = world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
       const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
       this.status.innerHTML = `
-        <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}${pingTag}</div>
+        <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}${pingTag}</div>
         <div class="lbl">${hh}:${mm}:${ss} · cam: ${cameraMode}</div>`;
     } else {
       this.status.innerHTML = `

@@ -58,6 +58,7 @@ export interface WsJoinedSessionInfo {
   sessionToken: string;
   lake: LakeId;
   netIds: number[];
+  timeScale: number;
 }
 
 export interface WsErrorInfo {
@@ -78,6 +79,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private sessionInfo: WsJoinedSessionInfo | null = null;
   private sessionToken: string | null = null;
   private lastJoinOptions: WsJoinOptions | null = null;
+  private shardTimeScale = 2;
   private latestEnvLock: EnvLockStateFrame | null = null;
   private latestEnvironment: Environment | null = null;
   private latestWaveKey = '';
@@ -99,6 +101,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private jsonMessageCb: (msg: Record<string, unknown>) => void = () => {};
 
   constructor(wsUrl: string, joinOptions?: WsJoinOptions) {
+    this.clockSync.setTimeScale(this.shardTimeScale);
     this.ws = new WebSocket(wsUrl);
     this.ws.binaryType = 'arraybuffer';
 
@@ -286,12 +289,17 @@ export class WsSessionTransport implements SimSessionTransport {
       if (token) {
         this.sessionToken = token;
       }
+      if (typeof msg.timeScale === 'number' && Number.isFinite(msg.timeScale) && msg.timeScale >= 1) {
+        this.shardTimeScale = msg.timeScale;
+        this.clockSync.setTimeScale(this.shardTimeScale);
+      }
       const info: WsJoinedSessionInfo = {
         clientId: typeof msg.clientId === 'string' ? msg.clientId : '',
         actorId: typeof msg.actorId === 'string' ? msg.actorId : '',
         sessionToken: token,
         lake: (typeof msg.lake === 'string' ? msg.lake : SIM_CONSTANTS.defaultLake) as LakeId,
         netIds: Array.isArray(msg.netIds) ? msg.netIds.filter((n): n is number => typeof n === 'number') : [],
+        timeScale: this.shardTimeScale,
       };
       this.sessionInfo = info;
       this.pendingBaselineHydration = true;
@@ -352,6 +360,10 @@ export class WsSessionTransport implements SimSessionTransport {
       case OP_ENV_LOCK_STATE: {
         const envState = decodeEnvLockState(buf);
         this.latestEnvLock = envState;
+        if (envState.timeScale && envState.timeScale >= 1) {
+          this.shardTimeScale = envState.timeScale;
+          this.clockSync.setTimeScale(this.shardTimeScale);
+        }
         this.pendingBaselineHydration = true;
         const waveKey = `${envState.lake}:${envState.weatherId}:${envState.waveSeed}`;
         if (waveKey !== this.latestWaveKey || !this.latestEnvironment) {
@@ -524,7 +536,7 @@ export class WsSessionTransport implements SimSessionTransport {
 
     return {
       simTime: frame.simTimeMs / 1000,
-      timeScale: 1,
+      timeScale: this.shardTimeScale,
       paused: false,
       weatherId: env.preset.id,
       hsM: frame.localHsM,

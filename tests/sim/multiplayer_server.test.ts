@@ -4,7 +4,9 @@ import WebSocket from 'ws';
 import { Gateway } from '../../packages/server/src/Gateway';
 import { ShardWorker } from '../../packages/server/src/ShardWorker';
 import {
+  OP_ENV_LOCK_STATE,
   OP_LOCAL_SNAPSHOT,
+  decodeEnvLockState,
   decodeLocalSnapshot,
   encodeControlIntent,
 } from '@shipsim/sim-core/protocol/wire';
@@ -117,6 +119,7 @@ describe('multiplayer server integration', () => {
 
     const joined1Promise = waitForJson(ws1, (m) => m.type === 'joined');
     const joined2Promise = waitForJson(ws2, (m) => m.type === 'joined');
+    const env1Promise = waitForBinaryOp(ws1, OP_ENV_LOCK_STATE);
 
     ws1.send(
       JSON.stringify({
@@ -135,10 +138,13 @@ describe('multiplayer server integration', () => {
       }),
     );
 
-    const [joined1, joined2] = await Promise.all([joined1Promise, joined2Promise]);
+    const [joined1, joined2, env1Buf] = await Promise.all([joined1Promise, joined2Promise, env1Promise]);
     expect(joined1.actorId).toBeTruthy();
     expect(joined2.actorId).toBeTruthy();
     expect(joined1.actorId).not.toBe(joined2.actorId);
+    expect(joined1.timeScale).toBe(2);
+    expect(decodeEnvLockState(env1Buf).timeScale).toBe(2);
+    expect(shard.timeScale).toBe(2);
     expect(shard.world.vessels.size).toBe(2);
 
     // Send 0x01 control intent from client 1
@@ -164,5 +170,16 @@ describe('multiplayer server integration', () => {
     ws2.close();
     await new Promise((r) => setTimeout(r, 250));
     expect(shard.world.vessels.size).toBe(1);
+  });
+
+  it('advances authoritative simulation time at 2x wall-clock tick rate by default', () => {
+    shard = new ShardWorker({ lake: 'stclair' });
+    expect(shard.timeScale).toBe(2);
+    const t0 = shard.world.time;
+    // 20 ticks = 1.0 s of 20 Hz wall-clock ticks -> 2.0 s of simulation time at 2x warp.
+    for (let i = 0; i < 20; i++) {
+      shard.stepTick();
+    }
+    expect(shard.world.time - t0).toBeCloseTo(2.0, 5);
   });
 });

@@ -27,8 +27,9 @@ import { InterestManager, type InterestEntity } from './InterestManager.js';
 const TICK_HZ = 20;
 const TICK_DT_S = 1 / TICK_HZ;
 const TICK_INTERVAL_MS = 1000 / TICK_HZ; // 50 ms
-const SUBSTEPS_PER_TICK = 3;
-const SUBSTEP_DT_S = TICK_DT_S / SUBSTEPS_PER_TICK; // 1/60 s
+const BASE_SUBSTEPS_PER_TICK = 3;
+const SUBSTEP_DT_S = TICK_DT_S / BASE_SUBSTEPS_PER_TICK; // 1/60 s
+export const DEFAULT_MP_TIME_SCALE = 2;
 const MAX_CATCHUP_STEPS = 4;
 const MAX_BUFFERED_INTENTS_PER_ACTOR = 32;
 const BATHY_STREAM_MOVE_THRESHOLD_SQ_M = 500 * 500; // Re-stream tiles every 500 m of travel (~31 km window)
@@ -54,6 +55,7 @@ export interface ShardClientHandle {
 
 export interface ShardWorkerOptions {
   lake: LakeId;
+  timeScale?: number;
   weather?: WeatherId;
   seed?: number;
   waterLevelM?: number;
@@ -66,12 +68,14 @@ export interface ShardWorkerOptions {
 
 /**
  * Authoritative 20 Hz simulation shard for a single lake.
- * Runs 3x 1/60 s physics substeps per tick, maintains spatial interest sets,
- * streams bathymetry tiles around active vessels, drains u16-validated control
- * intents at tick boundaries, and encodes S2C_LOCAL_SNAPSHOT (0x10) / S2C_AIS_DIGEST (0x11).
+ * Runs fixed 1/60 s physics substeps scaled by `timeScale` (default 2x = 6 substeps / 50 ms tick),
+ * maintains spatial interest sets, streams bathymetry tiles around active vessels, drains
+ * u16-validated control intents at tick boundaries, and encodes S2C_LOCAL_SNAPSHOT (0x10) / S2C_AIS_DIGEST (0x11).
  */
 export class ShardWorker {
   readonly world: World;
+  readonly timeScale: number;
+  private readonly substepsPerTick: number;
   readonly interest = new InterestManager();
   lastTileError: unknown = null;
   private tileLoader: TileLoader | null = null;
@@ -90,6 +94,8 @@ export class ShardWorker {
   serverTick = 0;
 
   constructor(private readonly opts: ShardWorkerOptions) {
+    this.timeScale = clamp(Math.round(opts.timeScale ?? DEFAULT_MP_TIME_SCALE), 1, 15);
+    this.substepsPerTick = BASE_SUBSTEPS_PER_TICK * this.timeScale;
     this.world = new World(
       opts.lake,
       null,
@@ -350,7 +356,7 @@ export class ShardWorker {
   }
 
   buildEnvLockFrame(viewerActorId: string): ArrayBuffer {
-    const snap = this.world.snapshot(1, false, viewerActorId);
+    const snap = this.world.snapshot(this.timeScale, false, viewerActorId);
     const rawWeather = this.world.env.preset.id as WeatherId;
     const weatherId: WeatherId = WIRE_WEATHER_IDS.includes(rawWeather) ? rawWeather : 'moderate';
     const chambers: EnvLockChamberWireRecord[] = (snap.locks?.locks ?? []).map((ch) => ({
@@ -373,6 +379,7 @@ export class ShardWorker {
       waveSeed: this.world.env.seed,
       simTimeMs: Math.round(this.world.time * 1000),
       waterLevelM: this.world.waterLevelM,
+      timeScale: this.timeScale,
       ...(snap.locks?.activeLockId ? { activeLockId: snap.locks.activeLockId } : {}),
       serverTick: this.serverTick,
       chambers,
@@ -388,7 +395,7 @@ export class ShardWorker {
   stepTick(): void {
     this.drainPendingControlIntents();
     this.streamBathymetryAroundVessels(false);
-    for (let i = 0; i < SUBSTEPS_PER_TICK; i++) {
+    for (let i = 0; i < this.substepsPerTick; i++) {
       this.world.step(SUBSTEP_DT_S);
     }
     this.serverTick++;
@@ -404,7 +411,7 @@ export class ShardWorker {
 
     for (const client of this.clients.values()) {
       if (clientSnapByActor.has(client.actorId)) continue;
-      const actorSnap = this.world.snapshot(1, false, client.actorId);
+      const actorSnap = this.world.snapshot(this.timeScale, false, client.actorId);
       clientSnapByActor.set(client.actorId, actorSnap);
 
       const unit = this.world.units.get(client.actorId);
