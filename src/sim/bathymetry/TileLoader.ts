@@ -1,7 +1,8 @@
-// Streams quantized int16 bathymetry tiles from public/data/bathymetry on demand.
+// Streams quantized int16 bathymetry tiles on demand via an injected BathymetrySource.
 
 import { clamp } from '../core/math';
-import { DepthField, type BathymetryInsetManifest, type BathymetryManifest } from './DepthField';
+import type { BathymetrySource } from './BathymetrySource';
+import { DepthField, type BathymetryInsetManifest } from './DepthField';
 
 export class TileLoader {
   private field: DepthField | null = null;
@@ -9,12 +10,10 @@ export class TileLoader {
   private readonly pendingInsets = new Set<string>();
   onTilesLoaded?: () => void;
 
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly source: BathymetrySource) {}
 
   async init(centerLat?: number, centerLon?: number, radiusDeg = 0.28): Promise<DepthField> {
-    const res = await fetch(`${this.baseUrl}/manifest.json`);
-    if (!res.ok) throw new Error(`Failed to load bathymetry manifest: ${res.status}`);
-    const manifest = (await res.json()) as BathymetryManifest;
+    const manifest = await this.source.loadManifest();
     const df = new DepthField(manifest);
     this.field = df;
 
@@ -95,10 +94,8 @@ export class TileLoader {
     if (df.hasInset(inset.id) || this.pendingInsets.has(inset.id)) return false;
     this.pendingInsets.add(inset.id);
     try {
-      const res = await fetch(`${this.baseUrl}/${inset.file}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status} loading inset ${inset.id}`);
-      const buf = await res.arrayBuffer();
-      df.setInset(inset, new Int16Array(buf));
+      const data = await this.source.loadInset(inset);
+      df.setInset(inset, data);
       return true;
     } finally {
       this.pendingInsets.delete(inset.id);
@@ -112,10 +109,8 @@ export class TileLoader {
     if (df.isTileOmitted(tr, tc) || df.hasTile(tr, tc) || this.pending.has(key)) return false;
     this.pending.add(key);
     try {
-      const res = await fetch(`${this.baseUrl}/t_${tr}_${tc}.bin`);
-      if (!res.ok) throw new Error(`HTTP ${res.status} loading tile (${tr},${tc})`);
-      const buf = await res.arrayBuffer();
-      df.setTile(tr, tc, new Int16Array(buf));
+      const data = await this.source.loadTile(tr, tc);
+      df.setTile(tr, tc, data);
       return true;
     } finally {
       this.pending.delete(key);

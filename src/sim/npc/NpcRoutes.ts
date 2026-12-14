@@ -1,10 +1,9 @@
 // Bathymetry-verified Great Lakes shipping corridors and open-lake deep-water route generation for NPC vessels.
 
-import type { LatLon } from '../../render/landmarks/Bridges';
 import { clamp, wrap2Pi } from '../core/math';
 import type { DepthField } from '../bathymetry/DepthField';
 import { lockToWorld, worldToLock } from '../locks/SooLocksSpec';
-import type { Geo, LakeId } from '../world/Geo';
+import type { Geo, LakeId, LatLon } from '../world/Geo';
 
 export interface NpcRoutePlan {
   east: number;

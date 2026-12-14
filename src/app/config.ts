@@ -1,7 +1,10 @@
 // Global tunables.
 
+import { LAKE_LABELS, SIM_CONSTANTS } from '../shared/constants';
 import type { CouplingType } from '../shared/types';
 import type { LakeId } from '../sim/world/Geo';
+
+export { LAKE_LABELS };
 
 export interface VesselChoice {
   id: string;
@@ -18,16 +21,6 @@ export interface VesselChoice {
 const RAW_BASE = import.meta.env?.BASE_URL ?? '/';
 const BASE_URL = RAW_BASE.endsWith('/') ? RAW_BASE : `${RAW_BASE}/`;
 export const assetUrl = (path: string): string => `${BASE_URL}${path.replace(/^\/+/, '')}`;
-
-export const LAKE_LABELS: Record<LakeId, string> = {
-  stclair: 'Lake St. Clair',
-  soo: 'Soo Locks (St. Marys River)',
-  erie: 'Lake Erie',
-  huron: 'Lake Huron',
-  michigan: 'Lake Michigan',
-  superior: 'Lake Superior',
-  ontario: 'Lake Ontario',
-};
 
 export const bathymetryUrlForLake = (lake: LakeId): string => assetUrl(`data/bathymetry/${lake}`);
 
@@ -68,18 +61,18 @@ export const CONFIG = {
     },
     { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json') },
   ] satisfies VesselChoice[],
-  defaultVesselId: 'edmund-fitzgerald',
+  defaultVesselId: SIM_CONSTANTS.defaultVesselId,
   portsFile: assetUrl('data/ports/ports.json'),
   bathymetryUrl: assetUrl('data/bathymetry/stclair'),
-  spawnId: 'stclair-windmill-pt',
+  spawnId: SIM_CONSTANTS.defaultSpawnId,
   defaultWeatherId: 'auto' as const,
   defaultLoadId: 'loaded' as const,
   defaultWaterLevelId: 'summer' as const,
-  timeScales: [1, 2, 4, 8, 16],
+  timeScales: [...SIM_CONSTANTS.timeScales],
   /** Rudder wheel slew when holding A/D (deg/s). */
-  rudderInputRateDeg: 20,
+  rudderInputRateDeg: SIM_CONSTANTS.rudderInputRateDeg,
   /** Engine order step per W/S press. */
-  throttleStep: 0.1,
+  throttleStep: SIM_CONSTANTS.throttleStep,
   render: {
     maxPixelRatio: 2,
     far: 40_000,

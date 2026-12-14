@@ -9,6 +9,7 @@ import type { VesselSnapshot, WorldSnapshot } from '../shared/types';
 import { DEG } from '../shared/units';
 import type { DepthField } from '../sim/bathymetry/DepthField';
 import { TileLoader } from '../sim/bathymetry/TileLoader';
+import { HttpBathymetrySource } from './HttpBathymetrySource';
 import { WEATHER_MENU_IDS, WEATHER_PRESETS, type WeatherId } from '../sim/environment/Weather';
 import {
   CHICAGO_RIVER_POOL_M,
@@ -321,7 +322,7 @@ export class Game {
       ? this.currentGeo.toLatLon(savedPlayer.east, savedPlayer.north)
       : { lat: spawn.lat, lon: spawn.lon };
     const bathyUrl = new URL(bathymetryUrlForLake(spawn.lake), window.location.href).href;
-    const loader = new TileLoader(bathyUrl);
+    const loader = new TileLoader(new HttpBathymetrySource(bathyUrl));
     loader.onTilesLoaded = () => this.scheduleWindowRefresh();
     this.mainTileLoader = loader;
 

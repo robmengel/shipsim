@@ -9,10 +9,10 @@
 //   P              pause             R      reset
 //   H              toggle help
 
+import { SIM_CONSTANTS } from '../shared/constants';
 import { NEUTRAL_INPUT, type ControlInput } from '../shared/types';
 import { DEG } from '../shared/units';
 import { clamp } from '../sim/core/math';
-import { CONFIG } from '../app/config';
 
 export type UiAction =
   | 'camera'
@@ -80,7 +80,7 @@ export class Controls {
     if (e.repeat) return;
     this.held.add(code);
 
-    const step = CONFIG.throttleStep;
+    const step = SIM_CONSTANTS.throttleStep;
     switch (code) {
       case 'KeyW':
       case 'ArrowUp':
@@ -136,7 +136,7 @@ export class Controls {
     const left = h.has('KeyA') || h.has('ArrowLeft');
     const right = h.has('KeyD') || h.has('ArrowRight');
     if (left !== right) {
-      const rate = CONFIG.rudderInputRateDeg * DEG * dt;
+      const rate = SIM_CONSTANTS.rudderInputRateDeg * DEG * dt;
       this.input.rudder = clamp(this.input.rudder + (right ? rate : -rate), -this.maxRudder, this.maxRudder);
       this.dirty = true;
     }
@@ -168,8 +168,8 @@ export class Controls {
     }
     const ly = dz(gp.axes[1] ?? 0);
     this.gpThrottleAcc += -ly * 0.02;
-    if (Math.abs(this.gpThrottleAcc) >= CONFIG.throttleStep) {
-      this.setThrottle(this.input.throttle + Math.sign(this.gpThrottleAcc) * CONFIG.throttleStep);
+    if (Math.abs(this.gpThrottleAcc) >= SIM_CONSTANTS.throttleStep) {
+      this.setThrottle(this.input.throttle + Math.sign(this.gpThrottleAcc) * SIM_CONSTANTS.throttleStep);
       this.gpThrottleAcc = 0;
     }
   }

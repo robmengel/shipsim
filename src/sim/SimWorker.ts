@@ -3,6 +3,7 @@
 
 import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '../shared/messages';
 import type { LoadConditionId, SavedWorldState } from '../shared/types';
+import { HttpBathymetrySource } from '../app/HttpBathymetrySource';
 import { TileLoader } from './bathymetry/TileLoader';
 import { FixedStep } from './core/FixedStep';
 import type { WeatherId } from './environment/Weather';
@@ -97,7 +98,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
           ? new Geo(LAKE_ORIGINS[msg.lake]).toLatLon(v0.east, v0.north)
           : { lat: msg.spawn.lat, lon: msg.spawn.lon };
         if (msg.bathymetryUrl) {
-          tileLoader = new TileLoader(msg.bathymetryUrl);
+          tileLoader = new TileLoader(new HttpBathymetrySource(msg.bathymetryUrl));
           await tileLoader.init(initCenter.lat, initCenter.lon, TILE_RADIUS_DEG);
         } else {
           tileLoader = null;
