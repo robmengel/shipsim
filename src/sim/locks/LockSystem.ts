@@ -60,6 +60,8 @@ interface ChamberRuntime {
   phaseDurationS: number;
   moored: boolean;
   moorVesselId: string | null;
+  ownerActorId: string | null;
+  mooredActorId: string | null;
   moorAnchorS: number;
   moorAnchorT: number;
   moorAnchorPsi: number;
@@ -75,10 +77,11 @@ export class LockSystem {
   private readonly staticWalls: WallSegment[];
   private activeWalls: WallSegment[];
   private readonly chambers: Partial<Record<LockId, ChamberRuntime>> = {};
+  private readonly actorActiveLock = new Map<string, LockId>();
   private activeLockId: LockId;
   private lastClearance: LockClearanceSnapshot | null = null;
-  private lastWallContact = false;
-  private lastGateStrike = false;
+  private readonly wallContactVessels = new Set<string>();
+  private readonly gateStrikeVessels = new Set<string>();
   private cachedMooringLines: [number, number, number, number, number, number][] = [];
 
   constructor(readonly config: LockComplexConfig = SOO_LOCK_CONFIG) {
@@ -114,6 +117,8 @@ export class LockSystem {
       phaseDurationS: 0,
       moored: false,
       moorVesselId: null,
+      ownerActorId: null,
+      mooredActorId: null,
       moorAnchorS: 0,
       moorAnchorT: spec.tCenterM,
       moorAnchorPsi: (this.config.headingDeg * Math.PI) / 180,
@@ -123,6 +128,10 @@ export class LockSystem {
 
   getActiveWalls(): readonly WallSegment[] {
     return this.activeWalls;
+  }
+
+  getActiveLockId(actorId = 'player'): LockId {
+    return this.actorActiveLock.get(actorId) ?? this.activeLockId;
   }
 
   isVesselMoored(vesselId: string): boolean {
@@ -182,20 +191,23 @@ export class LockSystem {
   }
 
   /** Auto-prepare lock gate & pool when spawning near the lock; leave standby if distant or oversized. */
-  autoPrepareForSpawn(east: number, north: number, lengthM: number, beamM: number): void {
+  autoPrepareForSpawn(east: number, north: number, lengthM: number, beamM: number, actorId = 'player'): void {
     const [s, t] = this.worldToLock(east, north);
     if (this.config.complexId === 'chicago') {
       const id = this.config.defaultLockId;
       this.activeLockId = id;
+      this.actorActiveLock.set(actorId, id);
       const ch = this.chambers[id]!;
       const nearLock = Math.hypot(s, t) <= this.config.hudRevealDistM;
       const fits = this.vesselFits(id, lengthM, beamM).fits;
       ch.moored = false;
       ch.moorVesselId = null;
+      ch.mooredActorId = null;
       ch.phaseElapsedS = 0;
       ch.phaseDurationS = 0;
       if (!nearLock || !fits) {
         ch.phase = 'idle';
+        ch.ownerActorId = null;
         ch.direction = s <= 25 ? 'downbound' : 'upbound';
         ch.waterElevationM = this.config.eastPoolM;
         ch.startWaterM = ch.waterElevationM;
@@ -205,6 +217,7 @@ export class LockSystem {
       } else {
         const dir: LockDirection = s <= 25 ? 'downbound' : 'upbound';
         ch.direction = dir;
+        ch.ownerActorId = actorId;
         ch.phase = 'ready_enter';
         ch.waterElevationM = dir === 'downbound' ? this.config.westPoolM : this.config.eastPoolM;
         ch.startWaterM = ch.waterElevationM;
@@ -218,11 +231,14 @@ export class LockSystem {
 
     const fitsPoe = this.vesselFits('poe', lengthM, beamM).fits;
     this.activeLockId = fitsPoe || !this.vesselFits('macarthur', lengthM, beamM).fits ? 'poe' : 'macarthur';
+    this.actorActiveLock.set(actorId, this.activeLockId);
     const dir: LockDirection = s <= 25 ? 'downbound' : 'upbound';
     const ch = this.chambers[this.activeLockId]!;
     ch.direction = dir;
     ch.moored = false;
     ch.moorVesselId = null;
+    ch.mooredActorId = null;
+    ch.ownerActorId = actorId;
     ch.phase = 'ready_enter';
     ch.phaseElapsedS = 0;
     ch.phaseDurationS = 0;
@@ -238,6 +254,8 @@ export class LockSystem {
       other.phase = 'idle';
       other.moored = false;
       other.moorVesselId = null;
+      other.mooredActorId = null;
+      other.ownerActorId = null;
       other.westGateOpen = 0;
       other.eastGateOpen = 0;
       other.waterElevationM = this.config.westPoolM;
@@ -264,15 +282,19 @@ export class LockSystem {
     return { fits: true };
   }
 
-  selectLock(lockId: LockId, vessels?: readonly LockVesselPose[]): void {
+  selectLock(lockId: LockId, vessels?: readonly LockVesselPose[], actorId = 'player'): void {
     const ch = this.chambers[lockId];
     if (!ch) return;
-    this.activeLockId = lockId;
+    this.actorActiveLock.set(actorId, lockId);
+    if (actorId === 'player') {
+      this.activeLockId = lockId;
+    }
     for (const id of this.config.lockIds) {
       if (id === lockId) continue;
       const other = this.chambers[id];
-      if (other && !other.moored) {
+      if (other && !other.moored && (other.ownerActorId === null || other.ownerActorId === actorId)) {
         other.phase = 'idle';
+        other.ownerActorId = null;
         other.phaseElapsedS = 0;
         other.phaseDurationS = 0;
       }
@@ -281,17 +303,33 @@ export class LockSystem {
       if (ch.phase === 'idle') {
         const primary = vessels[0]!;
         const fit = this.vesselFits(lockId, primary.L, primary.B);
-        if (fit.fits) this.requestLock(lockId, primary.east, primary.north, primary.L, primary.B, primary.psi);
+        if (fit.fits) this.requestLock(lockId, primary.east, primary.north, primary.L, primary.B, primary.psi, actorId);
       }
     }
   }
 
-  requestLock(lockId: LockId, east: number, north: number, lengthM: number, beamM: number, psi?: number): boolean {
+  requestLock(
+    lockId: LockId,
+    east: number,
+    north: number,
+    lengthM: number,
+    beamM: number,
+    psi?: number,
+    actorId = 'player',
+  ): boolean {
     const ch = this.chambers[lockId];
     if (!ch) return false;
-    this.activeLockId = lockId;
+    if (ch.ownerActorId !== null && ch.ownerActorId !== actorId && ch.phase !== 'idle') return false;
     if (!this.vesselFits(lockId, lengthM, beamM).fits) return false;
-    if (ch.moored || ch.phase === 'closing_entry' || ch.phase === 'transferring') return false;
+    if (ch.moored || ch.phase === 'closing_entry' || ch.phase === 'transferring' || ch.phase === 'opening_exit') {
+      return false;
+    }
+
+    this.actorActiveLock.set(actorId, lockId);
+    if (actorId === 'player') {
+      this.activeLockId = lockId;
+    }
+    ch.ownerActorId = actorId;
 
     const [s] = this.worldToLock(east, north);
     const axRad = (this.config.headingDeg * Math.PI) / 180;
@@ -329,23 +367,24 @@ export class LockSystem {
     return true;
   }
 
-  toggleMoor(vessels: readonly LockVesselPose[]): boolean {
-    const ch = this.chambers[this.activeLockId];
+  toggleMoor(vessels: readonly LockVesselPose[], actorId = 'player'): boolean {
+    const ch = this.chambers[this.getActiveLockId(actorId)];
     if (!ch) return false;
     const unitPose = this.combinedUnitPose(vessels);
     if (!unitPose) return false;
 
     if (ch.moored) {
+      if (ch.mooredActorId !== null && ch.mooredActorId !== actorId) return false;
       if (ch.phase === 'closing_entry' || ch.phase === 'transferring' || ch.phase === 'opening_exit') {
         return false; // Hold lines tight while chamber is in motion!
       }
       ch.moored = false;
       ch.moorVesselId = null;
-      this.cachedMooringLines = [];
+      ch.mooredActorId = null;
       return true;
     }
 
-    const clr = this.computeClearance(ch, unitPose, vessels);
+    const clr = this.computeClearance(ch, unitPose, vessels, actorId);
     if (!clr.canMoor) return false;
 
     const primary = vessels[0]!;
@@ -355,6 +394,8 @@ export class LockSystem {
 
     ch.moored = true;
     ch.moorVesselId = primary.id;
+    ch.mooredActorId = actorId;
+    ch.ownerActorId = actorId;
     ch.moorAnchorS = s;
     ch.moorAnchorT = clampedT;
     ch.moorAnchorPsi = primary.psi;
@@ -369,10 +410,58 @@ export class LockSystem {
     return true;
   }
 
+  /** Releases lock reservations and moorings held by a disconnecting or despawned actor. */
+  releaseActor(actorId: string): void {
+    this.actorActiveLock.delete(actorId);
+    let touched = false;
+    for (const id of this.config.lockIds) {
+      const ch = this.chambers[id];
+      if (!ch) continue;
+      if (ch.mooredActorId === actorId || ch.ownerActorId === actorId) {
+        ch.moored = false;
+        ch.moorVesselId = null;
+        ch.mooredActorId = null;
+        ch.ownerActorId = null;
+        if (ch.phase !== 'idle') {
+          ch.phase = 'idle';
+          ch.phaseElapsedS = 0;
+          ch.phaseDurationS = 0;
+          ch.westGateOpen = 0;
+          ch.eastGateOpen = 0;
+        }
+        touched = true;
+      }
+    }
+    if (touched) {
+      this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
+    }
+  }
+
+  private isGateSillOccupied(ch: ChamberRuntime, sGate: number, allPoses: readonly LockVesselPose[]): boolean {
+    for (const v of allPoses) {
+      if (v.id === ch.moorVesselId) continue;
+      const [vs, vt] = this.worldToLock(v.east, v.north);
+      if (Math.abs(vs - sGate) < v.L * 0.5 + 6 && Math.abs(vt - ch.spec.tCenterM) < ch.spec.widthM * 0.5 + 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Advance gates, water-level transfers, signals, auto-reset, and wall geometry. */
-  step(dt: number, vessels: readonly LockVesselPose[]): void {
-    this.lastWallContact = false;
-    this.lastGateStrike = false;
+  step(
+    dt: number,
+    vesselsOrGroups: readonly LockVesselPose[] | ReadonlyMap<string, readonly LockVesselPose[]>,
+  ): void {
+    this.wallContactVessels.clear();
+    this.gateStrikeVessels.clear();
+    const poseGroups: ReadonlyMap<string, readonly LockVesselPose[]> = Array.isArray(vesselsOrGroups)
+      ? new Map([['player', vesselsOrGroups]])
+      : (vesselsOrGroups as ReadonlyMap<string, readonly LockVesselPose[]>);
+    const allPoses: LockVesselPose[] = [];
+    for (const grp of poseGroups.values()) {
+      for (const v of grp) allPoses.push(v);
+    }
     const gateDur = this.config.gateDurationS;
     const transferDur = this.config.transferDurationS;
 
@@ -419,6 +508,11 @@ export class LockSystem {
           break;
         }
         case 'closing_entry': {
+          const sGate = down ? -ch.spec.lengthM / 2 : ch.spec.lengthM / 2;
+          if (this.isGateSillOccupied(ch, sGate, allPoses)) {
+            ch.phaseElapsedS = Math.max(0, ch.phaseElapsedS - dt);
+            break;
+          }
           const p = clamp(ch.phaseElapsedS / gateDur, 0, 1);
           if (down) ch.westGateOpen = 1 - p;
           else ch.eastGateOpen = 1 - p;
@@ -456,16 +550,24 @@ export class LockSystem {
           break;
         }
         case 'ready_exit': {
-          // Once the ship sails cleanly out beyond the exit gate, close gates and return to idle
-          const pose = this.combinedUnitPose(vessels);
-          if (pose && !ch.moored && id === this.activeLockId) {
+          // Once the occupying ship sails cleanly out beyond the exit gate (and no other hull remains inside), close gates
+          const ownerId = ch.ownerActorId ?? 'player';
+          const ownerPoses = poseGroups.get(ownerId) ?? poseGroups.values().next().value ?? [];
+          const pose = this.combinedUnitPose(ownerPoses);
+          const hs = ch.spec.lengthM / 2;
+          const hw = ch.spec.widthM / 2;
+          const anyInside = allPoses.some((v) => {
+            const [vs, vt] = this.worldToLock(v.east, v.north);
+            return Math.abs(vs) <= hs + 2 && Math.abs(vt - ch.spec.tCenterM) <= hw + 1;
+          });
+          if (pose && !ch.moored && !anyInside) {
             const [s] = this.worldToLock(pose.east, pose.north);
-            const hs = ch.spec.lengthM / 2;
             const cleared = down ? s > hs + pose.L / 2 + 25 : s < -(hs + pose.L / 2 + 25);
             if (cleared) {
               ch.phase = 'idle';
               ch.westGateOpen = 0;
               ch.eastGateOpen = 0;
+              ch.ownerActorId = null;
             }
           }
           break;
@@ -477,15 +579,15 @@ export class LockSystem {
 
     this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
 
-    const pose = this.combinedUnitPose(vessels);
     const activeCh = this.chambers[this.activeLockId];
+    const primaryPoses = poseGroups.get('player') ?? allPoses;
+    const pose = this.combinedUnitPose(primaryPoses);
     if (pose && activeCh) {
-      this.lastClearance = this.computeClearance(activeCh, pose, vessels);
-      this.updateMooringLineEndpoints(activeCh, pose, vessels);
+      this.lastClearance = this.computeClearance(activeCh, pose, primaryPoses, 'player');
     } else {
       this.lastClearance = null;
-      this.cachedMooringLines = [];
     }
+    this.rebuildMooringLines(allPoses);
   }
 
   /** Compute wall collision, mooring hold, and piston blockage factor for one Vessel. */
@@ -507,8 +609,8 @@ export class LockSystem {
       this.activeWalls,
       this.config,
     );
-    if (wall.wallContact) this.lastWallContact = true;
-    if (wall.gateStrike) this.lastGateStrike = true;
+    if (wall.wallContact) this.wallContactVessels.add(vessel.id);
+    if (wall.gateStrike) this.gateStrikeVessels.add(vessel.id);
 
     let X = wall.X;
     let Y = wall.Y;
@@ -584,6 +686,7 @@ export class LockSystem {
     ch: ChamberRuntime,
     pose: LockVesselPose,
     vessels: readonly LockVesselPose[],
+    actorId = 'player',
   ): LockClearanceSnapshot {
     const primary = vessels[0] ?? pose;
     const fit = this.vesselFits(ch.spec.id, pose.L, pose.B);
@@ -617,10 +720,14 @@ export class LockSystem {
 
     const canMoor =
       !ch.moored &&
+      (!ch.ownerActorId || ch.ownerActorId === actorId) &&
       insideStopBox &&
       speed < 0.45 &&
       (ch.phase === 'ready_enter' || ch.phase === 'opening_entry');
-    const canCastOff = ch.moored && (ch.phase === 'ready_exit' || ch.phase === 'ready_enter');
+    const canCastOff =
+      ch.moored &&
+      (!ch.mooredActorId || ch.mooredActorId === actorId) &&
+      (ch.phase === 'ready_exit' || ch.phase === 'ready_enter');
 
     return {
       lockId: ch.spec.id,
@@ -637,48 +744,45 @@ export class LockSystem {
       canMoor,
       canCastOff,
       approachSpeedMs: speed,
-      wallContact: this.lastWallContact,
-      gateStrike: this.lastGateStrike,
+      wallContact: vessels.some((v) => this.wallContactVessels.has(v.id)),
+      gateStrike: vessels.some((v) => this.gateStrikeVessels.has(v.id)),
       distToLockM: Math.hypot(s, tRel),
     };
   }
 
-  private updateMooringLineEndpoints(
-    ch: ChamberRuntime,
-    pose: LockVesselPose,
-    vessels: readonly LockVesselPose[],
-  ): void {
-    const primary = vessels[0] ?? pose;
-    if (!ch.moored) {
-      this.cachedMooringLines = [];
-      return;
-    }
-
-    const hw = ch.spec.widthM / 2;
-    const bollardY = this.config.bollardY;
-    const deckY = ch.waterElevationM + clamp(primary.L * 0.035, 2.5, 5.5);
-    const sinP = Math.sin(primary.psi);
-    const cosP = Math.cos(primary.psi);
-    const [sShip] = this.worldToLock(primary.east, primary.north);
-
-    // 4 mooring lines: bow port/stbd, stern port/stbd angled to wall bollards
-    const pts: readonly [xFrac: number, yFrac: number, sOff: number, tSide: -1 | 1][] = [
-      [0.42, -0.44, 18, -1],
-      [0.42, 0.44, 18, 1],
-      [-0.42, -0.44, -18, -1],
-      [-0.42, 0.44, -18, 1],
-    ];
-
+  private rebuildMooringLines(allPoses: readonly LockVesselPose[]): void {
     const lines: [number, number, number, number, number, number][] = [];
-    for (const [xf, yf, sOff, tSide] of pts) {
-      const px = xf * primary.L;
-      const py = yf * primary.B;
-      const se = primary.east + px * sinP + py * cosP;
-      const sn = primary.north + px * cosP - py * sinP;
-      const bolS = clamp(sShip + xf * primary.L + sOff, -ch.spec.lengthM / 2 + 4, ch.spec.lengthM / 2 - 4);
-      const bolT = ch.spec.tCenterM + tSide * (hw + 1.4);
-      const [be, bn] = this.lockToWorld(bolS, bolT);
-      lines.push([se, sn, deckY, be, bn, bollardY]);
+    for (const id of this.config.lockIds) {
+      const ch = this.chambers[id];
+      if (!ch || !ch.moored || !ch.moorVesselId) continue;
+      const primary = allPoses.find((v) => v.id === ch.moorVesselId);
+      if (!primary) continue;
+
+      const hw = ch.spec.widthM / 2;
+      const bollardY = this.config.bollardY;
+      const deckY = ch.waterElevationM + clamp(primary.L * 0.035, 2.5, 5.5);
+      const sinP = Math.sin(primary.psi);
+      const cosP = Math.cos(primary.psi);
+      const [sShip] = this.worldToLock(primary.east, primary.north);
+
+      // 4 mooring lines: bow port/stbd, stern port/stbd angled to wall bollards
+      const pts: readonly [xFrac: number, yFrac: number, sOff: number, tSide: -1 | 1][] = [
+        [0.42, -0.44, 18, -1],
+        [0.42, 0.44, 18, 1],
+        [-0.42, -0.44, -18, -1],
+        [-0.42, 0.44, -18, 1],
+      ];
+
+      for (const [xf, yf, sOff, tSide] of pts) {
+        const px = xf * primary.L;
+        const py = yf * primary.B;
+        const se = primary.east + px * sinP + py * cosP;
+        const sn = primary.north + px * cosP - py * sinP;
+        const bolS = clamp(sShip + xf * primary.L + sOff, -ch.spec.lengthM / 2 + 4, ch.spec.lengthM / 2 - 4);
+        const bolT = ch.spec.tCenterM + tSide * (hw + 1.4);
+        const [be, bn] = this.lockToWorld(bolS, bolT);
+        lines.push([se, sn, deckY, be, bn, bollardY]);
+      }
     }
     this.cachedMooringLines = lines;
   }
@@ -748,30 +852,33 @@ export class LockSystem {
       if (sc.moored && primary) {
         ch.moored = true;
         ch.moorVesselId = primary.id;
+        ch.mooredActorId = 'player';
+        ch.ownerActorId = 'player';
         [ch.moorAnchorS, ch.moorAnchorT] = this.worldToLock(primary.east, primary.north);
         ch.moorAnchorPsi = primary.psi;
       } else {
         ch.moored = false;
         ch.moorVesselId = null;
+        ch.mooredActorId = null;
+        ch.ownerActorId = sc.phase !== 'idle' ? 'player' : null;
       }
     }
 
     this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
     const pose = this.combinedUnitPose(vessels);
     const activeCh = this.chambers[this.activeLockId];
-    if (pose && activeCh) {
-      this.lastClearance = this.computeClearance(activeCh, pose, vessels);
-      this.updateMooringLineEndpoints(activeCh, pose, vessels);
-    } else {
-      this.lastClearance = null;
-      this.cachedMooringLines = [];
-    }
+    this.lastClearance = pose && activeCh ? this.computeClearance(activeCh, pose, vessels, 'player') : null;
+    this.rebuildMooringLines(vessels);
   }
 
-  snapshot(vessels: readonly LockVesselPose[]): LockComplexSnapshot {
+  snapshotForActor(actorId: string, vessels: readonly LockVesselPose[]): LockComplexSnapshot {
+    const activeId = this.getActiveLockId(actorId);
     const pose = this.combinedUnitPose(vessels);
-    const activeCh = this.chambers[this.activeLockId];
-    this.lastClearance = pose && activeCh ? this.computeClearance(activeCh, pose, vessels) : null;
+    const activeCh = this.chambers[activeId];
+    const clearance = pose && activeCh ? this.computeClearance(activeCh, pose, vessels, actorId) : null;
+    if (actorId === 'player') {
+      this.lastClearance = clearance;
+    }
 
     const locks: LockChamberSnapshot[] = [];
     for (const id of this.config.lockIds) {
@@ -816,10 +923,14 @@ export class LockSystem {
       negDirLabel: this.config.negDirLabel,
       hudRevealDistM: this.config.hudRevealDistM,
       transferDurationS: this.config.transferDurationS,
-      activeLockId: this.activeLockId,
+      activeLockId: activeId,
       locks,
-      clearance: this.lastClearance,
+      clearance,
       mooringLines: this.cachedMooringLines,
     };
+  }
+
+  snapshot(vessels: readonly LockVesselPose[]): LockComplexSnapshot {
+    return this.snapshotForActor('player', vessels);
   }
 }

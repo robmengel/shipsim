@@ -53,6 +53,9 @@ export class World implements NpcWorldHost {
   readonly npcManager = new NpcManager();
   private readonly baseVesselDefs = new Map<string, VesselDefinition>();
   private readonly baseUnitDefs = new Map<string, UnitSpawnBase>();
+  private readonly actorLoadIds = new Map<string, LoadConditionId>();
+  /** True in single-player; disable on live multiplayer shards so joining players never alter active locks. */
+  autoPrepareLocksOnSpawn = true;
   depthField: DepthField | null = null;
   readonly env: Environment;
   readonly lockSystem: LockSystem | null;
@@ -94,14 +97,25 @@ export class World implements NpcWorldHost {
     this.refreshZeroStep();
   }
 
-  setLoadCondition(loadId: LoadConditionId): void {
-    this.loadId = loadId;
-    const unitVesselIds = new Set<string>();
+  getLoadCondition(actorId = 'player'): LoadConditionId {
+    return this.actorLoadIds.get(actorId) ?? this.loadId;
+  }
 
+  setLoadCondition(loadId: LoadConditionId, actorId?: string): void {
+    if (actorId === undefined || actorId === 'player') {
+      this.loadId = loadId;
+    }
+    if (actorId !== undefined) {
+      this.actorLoadIds.set(actorId, loadId);
+    }
+
+    const unitVesselIds = new Set<string>();
     for (const [id, oldUnit] of this.units) {
       if (id.startsWith('npc:')) continue;
       unitVesselIds.add(oldUnit.tug.id);
       unitVesselIds.add(oldUnit.bargeId);
+      if (actorId !== undefined && id !== actorId) continue;
+      this.actorLoadIds.set(id, loadId);
       const base = this.baseUnitDefs.get(id);
       if (!base) continue;
 
@@ -126,6 +140,8 @@ export class World implements NpcWorldHost {
 
     for (const [id, oldVessel] of this.vessels) {
       if (id.startsWith('npc:') || unitVesselIds.has(id)) continue;
+      if (actorId !== undefined && id !== actorId) continue;
+      this.actorLoadIds.set(id, loadId);
       const baseDef = this.baseVesselDefs.get(id);
       if (!baseDef) continue;
       const loadedDef = applyLoadCondition(baseDef, loadId);
@@ -197,35 +213,55 @@ export class World implements NpcWorldHost {
     }
   }
 
-  private lockPoses(): LockVesselPose[] {
-    const poses: LockVesselPose[] = [];
-    for (const v of this.vessels.values()) {
-      if (v.id.startsWith('npc:')) continue;
-      poses.push({
-        id: v.id,
-        east: v.state.east,
-        north: v.state.north,
-        psi: v.state.psi,
-        u: v.state.u,
-        v: v.state.v,
-        r: v.state.r,
-        L: v.L,
-        B: v.B,
-        massKg: v.mass,
-        setThrottle: (t: number) => {
-          v.input.throttle = t;
-        },
-      });
-    }
-    return poses;
+  private toLockPose(v: Vessel): LockVesselPose {
+    return {
+      id: v.id,
+      east: v.state.east,
+      north: v.state.north,
+      psi: v.state.psi,
+      u: v.state.u,
+      v: v.state.v,
+      r: v.state.r,
+      L: v.L,
+      B: v.B,
+      massKg: v.mass,
+      setThrottle: (t: number) => {
+        v.input.throttle = t;
+      },
+    };
   }
 
-  handleLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId): void {
+  private actorLockPoses(actorId: string): LockVesselPose[] {
+    const unit = this.units.get(actorId);
+    if (unit) {
+      return [this.toLockPose(unit.tug), this.toLockPose(unit.barge)];
+    }
+    const v = this.vessels.get(actorId);
+    return v ? [this.toLockPose(v)] : [];
+  }
+
+  private allActorLockPoseGroups(): Map<string, LockVesselPose[]> {
+    const groups = new Map<string, LockVesselPose[]>();
+    const unitVesselIds = new Set<string>();
+    for (const [id, unit] of this.units) {
+      if (id.startsWith('npc:')) continue;
+      unitVesselIds.add(unit.tug.id);
+      unitVesselIds.add(unit.bargeId);
+      groups.set(id, [this.toLockPose(unit.tug), this.toLockPose(unit.barge)]);
+    }
+    for (const [id, v] of this.vessels) {
+      if (id.startsWith('npc:') || unitVesselIds.has(id)) continue;
+      groups.set(id, [this.toLockPose(v)]);
+    }
+    return groups;
+  }
+
+  handleLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId, actorId = 'player'): void {
     if (!this.lockSystem) return;
-    const poses = this.lockPoses();
+    const poses = this.actorLockPoses(actorId);
     const primary = poses[0];
     if (action === 'select' && lockId) {
-      this.lockSystem.selectLock(lockId, poses);
+      this.lockSystem.selectLock(lockId, poses, actorId);
     } else if (action === 'request' && primary) {
       this.lockSystem.requestLock(
         lockId ?? this.lockSystem.config.defaultLockId,
@@ -234,15 +270,26 @@ export class World implements NpcWorldHost {
         primary.L,
         primary.B,
         primary.psi,
+        actorId,
       );
     } else if (action === 'toggleMoor') {
-      this.lockSystem.toggleMoor(poses);
+      this.lockSystem.toggleMoor(poses, actorId);
     }
   }
 
-  private spawnVesselInternal(id: string, def: VesselDefinition, spawn: SpawnSpec, isPlayer: boolean): Vessel {
+  private spawnVesselInternal(
+    id: string,
+    def: VesselDefinition,
+    spawn: SpawnSpec,
+    isPlayer: boolean,
+    loadId?: LoadConditionId,
+  ): Vessel {
     this.baseVesselDefs.set(id, def);
-    const loadedDef = isPlayer ? applyLoadCondition(def, this.loadId) : def;
+    const effLoad = loadId ?? this.loadId;
+    if (isPlayer) {
+      this.actorLoadIds.set(id, effLoad);
+    }
+    const loadedDef = isPlayer ? applyLoadCondition(def, effLoad) : def;
     const [east, north] = this.geo.toLocal(spawn);
     const v = new Vessel(id, loadedDef, {
       east,
@@ -252,8 +299,8 @@ export class World implements NpcWorldHost {
       v: 0,
       r: 0,
     });
-    if (isPlayer) {
-      this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B);
+    if (isPlayer && this.autoPrepareLocksOnSpawn) {
+      this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B, id);
     }
     if (this.depthField || this.lockSystem) {
       // Populate initial depth/UKC/surfaceY immediately for the first snapshot.
@@ -263,8 +310,8 @@ export class World implements NpcWorldHost {
     return v;
   }
 
-  spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
-    return this.spawnVesselInternal(id, def, spawn, true);
+  spawnVessel(id: string, def: VesselDefinition, spawn: SpawnSpec, loadId?: LoadConditionId): Vessel {
+    return this.spawnVesselInternal(id, def, spawn, true, loadId);
   }
 
   spawnNpcVessel(id: string, def: VesselDefinition, spawn: SpawnSpec): Vessel {
@@ -279,9 +326,14 @@ export class World implements NpcWorldHost {
     spawn: SpawnSpec,
     hawserLengthM: number,
     isPlayer: boolean,
+    loadId?: LoadConditionId,
   ): TugBargeUnit {
     this.baseUnitDefs.set(id, { tugDef, bargeDef, coupling, hawserLengthM });
-    const loadedBargeDef = isPlayer ? applyLoadCondition(bargeDef, this.loadId) : bargeDef;
+    const effLoad = loadId ?? this.loadId;
+    if (isPlayer) {
+      this.actorLoadIds.set(id, effLoad);
+    }
+    const loadedBargeDef = isPlayer ? applyLoadCondition(bargeDef, effLoad) : bargeDef;
     const [east, north] = this.geo.toLocal(spawn);
     const unit = new TugBargeUnit(
       id,
@@ -291,9 +343,9 @@ export class World implements NpcWorldHost {
       { east, north, psi: spawn.headingDeg * DEG, speedKn: spawn.speedKn },
       hawserLengthM,
     );
-    if (isPlayer) {
+    if (isPlayer && this.autoPrepareLocksOnSpawn) {
       const spanLen = unit.tug.L + unit.barge.L;
-      this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B));
+      this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B), id);
     }
     unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
     this.units.set(id, unit);
@@ -309,8 +361,9 @@ export class World implements NpcWorldHost {
     coupling: CouplingType,
     spawn: SpawnSpec,
     hawserLengthM = 90,
+    loadId?: LoadConditionId,
   ): TugBargeUnit {
-    return this.spawnTugBargeInternal(id, tugDef, bargeDef, coupling, spawn, hawserLengthM, true);
+    return this.spawnTugBargeInternal(id, tugDef, bargeDef, coupling, spawn, hawserLengthM, true, loadId);
   }
 
   spawnNpcTugBarge(
@@ -325,6 +378,8 @@ export class World implements NpcWorldHost {
   }
 
   despawnVesselOrUnit(id: string): void {
+    this.actorLoadIds.delete(id);
+    this.lockSystem?.releaseActor(id);
     const unit = this.units.get(id);
     if (unit) {
       this.vessels.delete(unit.tug.id);
@@ -445,7 +500,7 @@ export class World implements NpcWorldHost {
     }
 
     if (saved.locks && this.lockSystem) {
-      this.lockSystem.restoreState(saved.locks, this.lockPoses());
+      this.lockSystem.restoreState(saved.locks, this.actorLockPoses('player'));
     }
 
     this.refreshZeroStep();
@@ -466,7 +521,7 @@ export class World implements NpcWorldHost {
 
   step(dt: number): void {
     this.npcManager.update(dt, this);
-    this.lockSystem?.step(dt, this.lockPoses());
+    this.lockSystem?.step(dt, this.allActorLockPoseGroups());
     this.updateWakeSources();
     const unitVesselIds = new Set<string>();
     const coupledPairs = new Set<string>();
@@ -485,11 +540,12 @@ export class World implements NpcWorldHost {
     this.time += dt;
   }
 
-  snapshot(timeScale: number, paused: boolean): WorldSnapshot {
-    const lockSnap = this.lockSystem ? this.lockSystem.snapshot(this.lockPoses()) : undefined;
-    const player = this.vessels.get('player');
-    const localHsM = player
-      ? this.env.localHsM(this.geo, player.state.east, player.state.north)
+  snapshot(timeScale: number, paused: boolean, viewerActorId = 'player'): WorldSnapshot {
+    const viewerPoses = this.actorLockPoses(viewerActorId);
+    const lockSnap = this.lockSystem ? this.lockSystem.snapshotForActor(viewerActorId, viewerPoses) : undefined;
+    const viewer = this.vessels.get(viewerActorId) ?? this.vessels.get('player');
+    const localHsM = viewer
+      ? this.env.localHsM(this.geo, viewer.state.east, viewer.state.north)
       : this.env.preset.hsM;
     return {
       simTime: this.time,
@@ -500,7 +556,7 @@ export class World implements NpcWorldHost {
       windKn: this.env.preset.windKn,
       windFromDeg: this.env.preset.windFromDeg,
       waterLevelM: this.waterLevelM,
-      loadId: this.loadId,
+      loadId: this.getLoadCondition(viewerActorId),
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
       couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
       ...(lockSnap ? { locks: lockSnap } : {}),
