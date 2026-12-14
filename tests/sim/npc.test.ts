@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../../src/app/config';
-import { extractSavedWorldState } from '../../src/app/SessionStore';
-import type { NpcFleetEntry } from '../../src/shared/messages';
-import { KNOT } from '../../src/shared/units';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { collisionPairKey, resolveVesselCollisions } from '../../src/sim/damage/Collision';
-import { worldToLock } from '../../src/sim/locks/SooLocksSpec';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import type { LakeId } from '../../src/sim/world/Geo';
-import type { PortsFile } from '../../src/sim/world/Ports';
+import { CONFIG } from '../../packages/client/src/app/config';
+import { extractSavedWorldState } from '../../packages/client/src/app/SessionStore';
+import type { NpcFleetEntry } from '@shipsim/sim-core/shared/messages';
+import { KNOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { collisionPairKey, resolveVesselCollisions } from '@shipsim/sim-core/sim/damage/Collision';
+import { worldToLock } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const loadPublicJson = <T>(urlPath: string): T => {
   const rel = urlPath.replace(/^\/+/, '');

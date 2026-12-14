@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEG, FOOT, KNOT } from '../../src/shared/units';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { applyLoadCondition, LOAD_IDS, WATER_LEVEL_BY_ID } from '../../src/sim/vessel/Loading';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import type { PortsFile } from '../../src/sim/world/Ports';
+import { DEG, FOOT, KNOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { applyLoadCondition, LOAD_IDS, WATER_LEVEL_BY_ID } from '@shipsim/sim-core/sim/vessel/Loading';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),

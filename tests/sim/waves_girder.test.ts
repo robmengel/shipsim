@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEG, FOOT, KNOT, mToFt } from '../../src/shared/units';
-import { Environment } from '../../src/sim/environment/Environment';
+import { DEG, FOOT, KNOT, mToFt } from '@shipsim/sim-core/shared/units';
+import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
 import {
   computeLocalWaveHsM,
   LAKE_MAX_HS_M,
@@ -9,19 +9,19 @@ import {
   WEATHER_IDS,
   WEATHER_MENU_IDS,
   WEATHER_PRESETS,
-} from '../../src/sim/environment/Weather';
-import { buildWaveComponents, sampleWave, shoreWaveAttenuation } from '../../src/sim/environment/Waves';
+} from '@shipsim/sim-core/sim/environment/Weather';
+import { buildWaveComponents, sampleWave, shoreWaveAttenuation } from '@shipsim/sim-core/sim/environment/Waves';
 import {
   computePlaningState,
   computeVesselWakeSource,
   computeWakeInteractionForces,
   sampleSingleWake,
-} from '../../src/sim/hydro/WakePhysics';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import { applyLoadCondition } from '../../src/sim/vessel/Loading';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
+} from '@shipsim/sim-core/sim/hydro/WakePhysics';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import { applyLoadCondition } from '@shipsim/sim-core/sim/vessel/Loading';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 const huronDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),

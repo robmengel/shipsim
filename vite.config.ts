@@ -5,9 +5,10 @@ export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
   resolve: {
     alias: {
-      '@sim': fileURLToPath(new URL('./src/sim', import.meta.url)),
-      '@render': fileURLToPath(new URL('./src/render', import.meta.url)),
-      '@shared': fileURLToPath(new URL('./src/shared', import.meta.url)),
+      '@shipsim/sim-core': fileURLToPath(new URL('./packages/sim-core/src', import.meta.url)),
+      '@sim': fileURLToPath(new URL('./packages/sim-core/src/sim', import.meta.url)),
+      '@render': fileURLToPath(new URL('./packages/client/src/render', import.meta.url)),
+      '@shared': fileURLToPath(new URL('./packages/sim-core/src/shared', import.meta.url)),
     },
   },
   worker: { format: 'es' },

@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
-import { FOOT, KNOT } from '../../src/shared/units';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { LockSystem } from '../../src/sim/locks/LockSystem';
+import { buildTerrainMesh } from '../../packages/client/src/render/terrain/Terrain';
+import { FOOT, KNOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { LockSystem } from '@shipsim/sim-core/sim/locks/LockSystem';
 import {
   lockToWorld,
   SOO_AXIS_E,
@@ -13,11 +13,11 @@ import {
   SOO_TRANSFER_DURATION_S,
   SOO_UPPER_POOL_M,
   worldToLock,
-} from '../../src/sim/locks/SooLocksSpec';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
-import type { PortsFile } from '../../src/sim/world/Ports';
+} from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),

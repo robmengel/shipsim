@@ -5,9 +5,9 @@ import {
   bridgeChartSegmentLocal,
   buildLakeBridges,
   GREAT_LAKES_BRIDGES,
-} from '../../src/render/landmarks/Bridges';
-import { buildLakeBuildings } from '../../src/render/landmarks/Buildings';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
+} from '../../packages/client/src/render/landmarks/Bridges';
+import { buildLakeBuildings } from '../../packages/client/src/render/landmarks/Buildings';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 describe('Great Lakes 3D bridges & chart landmarks', () => {
   it('registers all 11 Great Lakes bridges with accurate navigational clearances', () => {

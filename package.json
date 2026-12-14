@@ -2,16 +2,19 @@
   "name": "shipsim",
   "version": "0.1.0",
   "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
   "description": "Great Lakes freighter & tug-barge simulator",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "host": "vite --host",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "serve": "npm run build && vite preview --host --port 5173",
     "test": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p packages/sim-core/tsconfig.json --noEmit && tsc -p packages/client/tsconfig.json --noEmit && tsc --noEmit",
     "data:stclair": "python3 data-pipeline/fetch_bathymetry.py --lake stclair && python3 data-pipeline/fetch_bathymetry.py --lake huron && python3 data-pipeline/fetch_dem.py --lake stclair && python3 data-pipeline/fetch_dem.py --lake huron && python3 data-pipeline/build_tiles.py --lake stclair && python3 data-pipeline/build_tiles.py --lake huron && python3 data-pipeline/build_shorelines.py --lake stclair && python3 data-pipeline/build_shorelines.py --lake huron && python3 data-pipeline/build_ports.py",
     "data:bathy": "python3 data-pipeline/fetch_bathymetry.py --lake all && python3 data-pipeline/fetch_dem.py --lake all && python3 data-pipeline/build_tiles.py --lake all",
     "data:all": "python3 data-pipeline/fetch_bathymetry.py --lake all && python3 data-pipeline/fetch_dem.py --lake all && python3 data-pipeline/build_tiles.py --lake all && python3 data-pipeline/build_shorelines.py && python3 data-pipeline/build_ports.py"

@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { extractSavedWorldState } from '../../src/app/SessionStore';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
+import { extractSavedWorldState } from '../../packages/client/src/app/SessionStore';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import {
   checkLakeTransition,
   findNearestSpawnInLake,
   reprojectSavedWorldState,
   reprojectTrail,
-} from '../../src/sim/world/LakeTransitions';
-import type { PortsFile } from '../../src/sim/world/Ports';
+} from '@shipsim/sim-core/sim/world/LakeTransitions';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),

@@ -3,9 +3,9 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEG, KNOT } from '../../src/shared/units';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
+import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
 const def: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),

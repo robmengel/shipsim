@@ -11,12 +11,12 @@ import {
   createBuildingMaterial,
   parseBuildingChunk,
   type BuildingManifest,
-} from '../../src/render/landmarks/ShorelineBuildings';
-import { buildShorelineClip } from '../../src/render/terrain/ShorelineClip';
-import type { ShorelineData, ShorelinePolygon } from '../../src/render/terrain/ShorelineMesh';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { worldToLock } from '../../src/sim/locks/SooLocksSpec';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
+} from '../../packages/client/src/render/landmarks/ShorelineBuildings';
+import { buildShorelineClip } from '../../packages/client/src/render/terrain/ShorelineClip';
+import type { ShorelineData, ShorelinePolygon } from '../../packages/client/src/render/terrain/ShorelineMesh';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { worldToLock } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 function pointInRing(lon: number, lat: number, ring: readonly [number, number][]): boolean {
   let inside = false;

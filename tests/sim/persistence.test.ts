@@ -1,20 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../../src/app/config';
+import { CONFIG } from '../../packages/client/src/app/config';
 import {
   clearPersistedSession,
   extractSavedWorldState,
   loadPersistedSession,
   savePersistedSession,
   SESSION_STORAGE_KEY,
-} from '../../src/app/SessionStore';
-import { FOOT } from '../../src/shared/units';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { WATER_LEVEL_BY_ID } from '../../src/sim/vessel/Loading';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import type { LakeId } from '../../src/sim/world/Geo';
-import type { PortsFile } from '../../src/sim/world/Ports';
+} from '../../packages/client/src/app/SessionStore';
+import { FOOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { WATER_LEVEL_BY_ID } from '@shipsim/sim-core/sim/vessel/Loading';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),

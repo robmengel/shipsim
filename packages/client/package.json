@@ -1,0 +1,10 @@
+{
+  "name": "@shipsim/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@shipsim/sim-core": "*",
+    "three": "^0.170.0"
+  }
+}

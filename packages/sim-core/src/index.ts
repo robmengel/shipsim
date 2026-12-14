@@ -1,0 +1,10 @@
+export { World } from './sim/World';
+export { Geo, LAKE_ORIGINS, type LakeId, type LatLon } from './sim/world/Geo';
+export { DepthField, type BathymetryInsetManifest, type BathymetryManifest, type GridBounds } from './sim/bathymetry/DepthField';
+export { TileLoader } from './sim/bathymetry/TileLoader';
+export type { BathymetrySource } from './sim/bathymetry/BathymetrySource';
+export { FixedStep } from './sim/core/FixedStep';
+export { LAKE_LABELS, SIM_CONSTANTS } from './shared/constants';
+export * from './shared/units';
+export * from './shared/types';
+export * from './shared/messages';

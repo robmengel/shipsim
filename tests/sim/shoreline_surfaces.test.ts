@@ -5,7 +5,7 @@ import {
   buildRoadChunkMesh,
   parseRoadChunk,
   ROAD_CHUNK_MAGIC,
-} from '../../src/render/landmarks/ShorelineRoads';
+} from '../../packages/client/src/render/landmarks/ShorelineRoads';
 import {
   buildSurfaceChunkMesh,
   createSurfaceMaterial,
@@ -13,14 +13,14 @@ import {
   parseSurfaceChunk,
   SURFACE_CHUNK_MAGIC,
   type SurfaceManifest,
-} from '../../src/render/landmarks/ShorelineSurfaces';
-import { buildShorelineClip, buildShorelineDeckMask } from '../../src/render/terrain/ShorelineClip';
-import { DECK_TOP_M, type ShorelineData, type ShorelinePolygon } from '../../src/render/terrain/ShorelineMesh';
-import { buildTerrainMeshWithDraper } from '../../src/render/terrain/Terrain';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { worldToLock } from '../../src/sim/locks/SooLocksSpec';
-import { WATER_LEVEL_BY_ID } from '../../src/sim/vessel/Loading';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
+} from '../../packages/client/src/render/landmarks/ShorelineSurfaces';
+import { buildShorelineClip, buildShorelineDeckMask } from '../../packages/client/src/render/terrain/ShorelineClip';
+import { DECK_TOP_M, type ShorelineData, type ShorelinePolygon } from '../../packages/client/src/render/terrain/ShorelineMesh';
+import { buildTerrainMeshWithDraper } from '../../packages/client/src/render/terrain/Terrain';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { worldToLock } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { WATER_LEVEL_BY_ID } from '@shipsim/sim-core/sim/vessel/Loading';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 function pointInRing(lon: number, lat: number, ring: readonly [number, number][]): boolean {
   let inside = false;

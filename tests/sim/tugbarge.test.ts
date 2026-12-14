@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEG, KNOT } from '../../src/shared/units';
-import { clamp, wrapPi } from '../../src/sim/core/math';
-import { Environment } from '../../src/sim/environment/Environment';
-import { notchGeometry } from '../../src/sim/tugbarge/couplings/RigidNotch';
-import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '../../src/sim/tugbarge/couplings/Hawser';
-import { TugBargeUnit } from '../../src/sim/tugbarge/TugBargeUnit';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
+import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
+import { clamp, wrapPi } from '@shipsim/sim-core/sim/core/math';
+import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
+import { notchGeometry } from '@shipsim/sim-core/sim/tugbarge/couplings/RigidNotch';
+import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '@shipsim/sim-core/sim/tugbarge/couplings/Hawser';
+import { TugBargeUnit } from '@shipsim/sim-core/sim/tugbarge/TugBargeUnit';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
 
 const tugDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),

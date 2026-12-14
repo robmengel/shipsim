@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { lockToWorld, SOO_LOCK_CONFIG } from '../../src/sim/locks/SooLocksSpec';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { lockToWorld, SOO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
 
 const huronDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),

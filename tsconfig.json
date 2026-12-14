@@ -10,10 +10,12 @@
     "resolveJsonModule": true,
     "baseUrl": ".",
     "paths": {
-      "@sim/*": ["src/sim/*"],
-      "@render/*": ["src/render/*"],
-      "@shared/*": ["src/shared/*"]
+      "@shipsim/sim-core": ["packages/sim-core/src/index.ts"],
+      "@shipsim/sim-core/*": ["packages/sim-core/src/*"],
+      "@sim/*": ["packages/sim-core/src/sim/*"],
+      "@render/*": ["packages/client/src/render/*"],
+      "@shared/*": ["packages/sim-core/src/shared/*"]
     }
   },
-  "include": ["src", "tests"]
+  "include": ["packages/sim-core/src", "packages/client/src", "tests"]
 }

@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildVesselMesh } from '../../src/render/vessels/VesselMesh';
-import { DEG, KNOT } from '../../src/shared/units';
-import { Environment } from '../../src/sim/environment/Environment';
-import { computePlaningState, computeVesselWakeSource } from '../../src/sim/hydro/WakePhysics';
-import { CHICAGO_LOCK_CONFIG } from '../../src/sim/locks/ChicagoLockSpec';
-import { LockSystem } from '../../src/sim/locks/LockSystem';
-import { SOO_LOCK_CONFIG } from '../../src/sim/locks/SooLocksSpec';
-import { applyLoadCondition } from '../../src/sim/vessel/Loading';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { Geo, LAKE_ORIGINS } from '../../src/sim/world/Geo';
+import { buildVesselMesh } from '../../packages/client/src/render/vessels/VesselMesh';
+import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
+import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
+import { computePlaningState, computeVesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
+import { CHICAGO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
+import { LockSystem } from '@shipsim/sim-core/sim/locks/LockSystem';
+import { SOO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { applyLoadCondition } from '@shipsim/sim-core/sim/vessel/Loading';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
 
 const markVDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/mark-v-soc.json', import.meta.url), 'utf8'),

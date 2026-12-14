@@ -1,23 +1,23 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '../../src/app/config';
+import { CONFIG } from '../../packages/client/src/app/config';
 import {
   extractSavedWorldState,
   loadPersistedSession,
   savePersistedSession,
-} from '../../src/app/SessionStore';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
+} from '../../packages/client/src/app/SessionStore';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import {
   CHICAGO_LAKE_POOL_M,
   CHICAGO_LOCK_CONFIG,
   CHICAGO_RIVER_POOL_M,
   CHICAGO_TRANSFER_DURATION_S,
   worldToChicagoLock,
-} from '../../src/sim/locks/ChicagoLockSpec';
-import { LockSystem } from '../../src/sim/locks/LockSystem';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import type { PortsFile } from '../../src/sim/world/Ports';
+} from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
+import { LockSystem } from '@shipsim/sim-core/sim/locks/LockSystem';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const clairDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),

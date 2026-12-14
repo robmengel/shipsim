@@ -1,19 +1,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildShorelineClip } from '../../src/render/terrain/ShorelineClip';
-import type { ShorelineData } from '../../src/render/terrain/ShorelineMesh';
-import { buildTerrainMesh } from '../../src/render/terrain/Terrain';
-import { DEG, KNOT } from '../../src/shared/units';
-import { DepthField, type BathymetryManifest } from '../../src/sim/bathymetry/DepthField';
-import { FixedStep } from '../../src/sim/core/FixedStep';
-import { computeSquat } from '../../src/sim/hydro/Squat';
-import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M } from '../../src/sim/locks/SooLocksSpec';
-import { Vessel } from '../../src/sim/vessel/Vessel';
-import type { VesselDefinition } from '../../src/sim/vessel/VesselDefinition';
-import { World } from '../../src/sim/World';
-import { Geo, LAKE_ORIGINS, type LakeId } from '../../src/sim/world/Geo';
-import type { PortsFile } from '../../src/sim/world/Ports';
+import { buildShorelineClip } from '../../packages/client/src/render/terrain/ShorelineClip';
+import type { ShorelineData } from '../../packages/client/src/render/terrain/ShorelineMesh';
+import { buildTerrainMesh } from '../../packages/client/src/render/terrain/Terrain';
+import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { FixedStep } from '@shipsim/sim-core/sim/core/FixedStep';
+import { computeSquat } from '@shipsim/sim-core/sim/hydro/Squat';
+import { SOO_AXIS_E, SOO_AXIS_N, SOO_UPPER_POOL_M } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const def: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
