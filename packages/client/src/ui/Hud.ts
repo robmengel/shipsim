@@ -112,8 +112,8 @@ Q/E      bow thruster port/stbd
 L        lock / tie lines
 U        uncouple / couple
 C camera   [ ] time   P pause
-M chart    -/= zoom   R reset
-H hide help · drag to orbit`;
+M chart    Tab lake map  -/= zoom
+R reset    H hide help · drag to orbit`;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -509,7 +509,10 @@ export class Hud {
     const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
     const ss = String(t % 60).padStart(2, '0');
     if (this.isOnline) {
-      const shipCount = world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
+      const shipCount =
+        world.aisContacts && world.aisContacts.length > 0
+          ? world.aisContacts.filter((c) => !c.isBarge).length
+          : world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
       const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
       this.status.innerHTML = `
         <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}</div>

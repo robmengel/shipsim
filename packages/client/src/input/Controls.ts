@@ -25,6 +25,7 @@ export type UiAction =
   | 'reset'
   | 'help'
   | 'chart'
+  | 'chartExpand'
   | 'chartZoomIn'
   | 'chartZoomOut';
 
@@ -38,6 +39,7 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyR: 'reset',
   KeyH: 'help',
   KeyM: 'chart',
+  Tab: 'chartExpand',
   Equal: 'chartZoomIn',
   Minus: 'chartZoomOut',
 };
@@ -76,7 +78,7 @@ export class Controls {
     if (e.metaKey || e.ctrlKey) return;
     if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
     const code = e.code;
-    if (code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
+    if (code === 'Space' || code === 'Tab' || code.startsWith('Arrow')) e.preventDefault();
     if (e.repeat) return;
     this.held.add(code);
 

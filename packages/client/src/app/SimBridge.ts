@@ -121,11 +121,16 @@ export class SimBridge {
   private onlineDefId?: string;
   private onlineSpawnId?: string;
   private onlineLoadId?: LoadConditionId;
+  private onlineUsername?: string;
   private savedInit: SavedInitCall | null = null;
   onWaveField: (info: WaveFieldInfo) => void = () => {};
   onModeChanged?: (isOnline: boolean) => void;
+  onPlayerEvent?: (ev: { kind: 'join' | 'leave'; username: string; defId: string }) => void;
 
-  constructor(wsUrl?: string | null) {
+  constructor(wsUrl?: string | null, username?: string) {
+    if (username !== undefined) {
+      this.setUsername(username);
+    }
     if (wsUrl !== undefined) {
       this.mpEnabled = wsUrl !== null;
       this.explicitWsUrl = wsUrl;
@@ -150,6 +155,11 @@ export class SimBridge {
 
   get isOnline(): boolean {
     return this.mpEnabled;
+  }
+
+  setUsername(username: string): void {
+    const trimmed = username.trim().slice(0, 16);
+    this.onlineUsername = trimmed || undefined;
   }
 
   getActiveServerUrl(): string | null {
@@ -250,6 +260,7 @@ export class SimBridge {
       });
 
       transport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
+      transport.onPlayerEvent((ev) => this.onPlayerEvent?.(ev));
       transport.onError((err) => console.warn('[SimBridge online error]', err.code ?? '', err.message));
 
       transport.onWaveField((info) => {
@@ -306,6 +317,7 @@ export class SimBridge {
           ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
           ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
           ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+          ...(this.onlineUsername ? { username: this.onlineUsername } : {}),
           ...(this.onlineSessionToken ? { sessionToken: this.onlineSessionToken } : {}),
         },
         gen,
@@ -347,7 +359,11 @@ export class SimBridge {
       return { waveComponents: [], hsM: 0, seed: 0 };
     }
 
-    const info = await this.openOnlineAttempt(targetUrl, joinOpts, gen);
+    const effectiveJoinOpts: WsJoinOptions = {
+      ...joinOpts,
+      ...(joinOpts.username ?? this.onlineUsername ? { username: joinOpts.username ?? this.onlineUsername } : {}),
+    };
+    const info = await this.openOnlineAttempt(targetUrl, effectiveJoinOpts, gen);
     if (info) return info;
 
     if (allowOfflineFallback && gen === this.onlineConnectGen) {
@@ -397,6 +413,7 @@ export class SimBridge {
           ...(playerChoiceId ? { defId: playerChoiceId } : {}),
           ...(spawnId ? { spawnId } : {}),
           ...(loadId ? { loadId } : {}),
+          ...(this.onlineUsername ? { username: this.onlineUsername } : {}),
         },
         true,
       );
@@ -436,6 +453,7 @@ export class SimBridge {
           ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
           ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
           ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+          ...(this.onlineUsername ? { username: this.onlineUsername } : {}),
         },
         false,
       );
@@ -483,6 +501,7 @@ export class SimBridge {
           defId: choiceId,
           ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
           ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+          ...(this.onlineUsername ? { username: this.onlineUsername } : {}),
         },
         false,
       );
@@ -562,6 +581,7 @@ export class SimBridge {
           ...(this.onlineDefId ? { defId: this.onlineDefId } : {}),
           ...(this.onlineSpawnId ? { spawnId: this.onlineSpawnId } : {}),
           ...(this.onlineLoadId ? { loadId: this.onlineLoadId } : {}),
+          ...(this.onlineUsername ? { username: this.onlineUsername } : {}),
         },
         false,
       );

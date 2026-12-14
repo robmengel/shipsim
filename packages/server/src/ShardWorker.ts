@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import {
   WIRE_WEATHER_IDS,
   couplingSnapshotToWireRecord,
@@ -7,11 +10,12 @@ import {
   encodeLocalSnapshot,
   vesselSnapshotToAisRecord,
   vesselSnapshotToLocalRecord,
+  type CatalogEntryWireRecord,
   type CouplingWireRecord,
   type EnvLockChamberWireRecord,
   type VesselLocalRecord,
 } from '@shipsim/sim-core/protocol/wire';
-import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
+import type { NpcFleetEntry, SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import { NEUTRAL_INPUT, type ControlInput, type CouplingType, type LoadConditionId, type WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { DEG } from '@shipsim/sim-core/shared/units';
 import type { BathymetrySource } from '@shipsim/sim-core/sim/bathymetry/BathymetrySource';
@@ -33,6 +37,30 @@ export const DEFAULT_MP_TIME_SCALE = 2;
 const MAX_CATCHUP_STEPS = 4;
 const MAX_BUFFERED_INTENTS_PER_ACTOR = 32;
 const BATHY_STREAM_MOVE_THRESHOLD_SQ_M = 500 * 500; // Re-stream tiles every 500 m of travel (~31 km window)
+const DEFAULT_SERVER_NPC_VESSEL_IDS = ['huron-carrier', 'clair-runner', 'edmund-fitzgerald'] as const;
+
+export interface ShardCatalogChangeDelta {
+  upserts: CatalogEntryWireRecord[];
+  removedNetIds: number[];
+}
+
+function resolveVesselDataDir(dataRoot?: string): string | null {
+  const candidates: string[] = [];
+  if (dataRoot) {
+    candidates.push(resolve(dataRoot, '../vessels'));
+    candidates.push(join(dataRoot, 'vessels'));
+  }
+  candidates.push(resolve(process.cwd(), 'public/data/vessels'));
+  const here = dirname(fileURLToPath(import.meta.url));
+  candidates.push(resolve(here, '../../../public/data/vessels'));
+
+  for (const dir of candidates) {
+    if (existsSync(join(dir, `${DEFAULT_SERVER_NPC_VESSEL_IDS[0]}.json`))) {
+      return dir;
+    }
+  }
+  return null;
+}
 
 /** RFC 1982 serial number arithmetic for 16-bit unsigned sequence numbers. */
 function isNewerU16Seq(seq: number, lastSeq: number): boolean {
@@ -64,6 +92,9 @@ export interface ShardWorkerOptions {
   bathymetrySource?: BathymetrySource;
   strictBathymetry?: boolean;
   onTileError?: (err: unknown) => void;
+  spawnNpcs?: boolean;
+  npcFleet?: readonly NpcFleetEntry[];
+  onCatalogChange?: (delta: ShardCatalogChangeDelta) => void;
 }
 
 /**
@@ -86,6 +117,9 @@ export class ShardWorker {
   private readonly clients = new Map<string, ShardClientHandle>();
   private readonly vesselNetIds = new Map<string, number>();
   private readonly netIdToVesselId = new Map<number, string>();
+  private readonly npcCatalogByVesselId = new Map<string, CatalogEntryWireRecord>();
+  private catalogChangeListener: ((delta: ShardCatalogChangeDelta) => void) | null;
+  private npcFleetSpawned = false;
   private nextNetId = 1;
   private running = false;
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,6 +128,7 @@ export class ShardWorker {
   serverTick = 0;
 
   constructor(private readonly opts: ShardWorkerOptions) {
+    this.catalogChangeListener = opts.onCatalogChange ?? null;
     this.timeScale = clamp(Math.round(opts.timeScale ?? DEFAULT_MP_TIME_SCALE), 1, 15);
     this.substepsPerTick = BASE_SUBSTEPS_PER_TICK * this.timeScale;
     this.world = new World(
@@ -136,6 +171,100 @@ export class ShardWorker {
         throw err;
       }
     }
+
+    this.ensureNpcFleetSpawned();
+  }
+
+  setCatalogChangeListener(cb: ((delta: ShardCatalogChangeDelta) => void) | null): void {
+    this.catalogChangeListener = cb;
+  }
+
+  private loadDefaultNpcFleet(): NpcFleetEntry[] {
+    const vesselsDir = resolveVesselDataDir(this.opts.dataRoot);
+    if (!vesselsDir) return [];
+    const fleet: NpcFleetEntry[] = [];
+    for (const id of DEFAULT_SERVER_NPC_VESSEL_IDS) {
+      const filePath = join(vesselsDir, `${id}.json`);
+      if (!existsSync(filePath)) continue;
+      try {
+        const def = JSON.parse(readFileSync(filePath, 'utf8')) as VesselDefinition;
+        fleet.push({ choiceId: id, vessel: def });
+      } catch (err) {
+        console.warn(`[ShardWorker:${this.opts.lake}] Failed to load NPC vessel '${id}':`, err);
+      }
+    }
+    return fleet;
+  }
+
+  ensureNpcFleetSpawned(fleetOverride?: readonly NpcFleetEntry[]): void {
+    if (this.opts.spawnNpcs === false || this.npcFleetSpawned) return;
+    this.npcFleetSpawned = true;
+    const fleet = fleetOverride ?? this.opts.npcFleet ?? this.loadDefaultNpcFleet();
+    if (fleet.length === 0) return;
+    this.world.spawnNpcFleet('', fleet);
+    this.syncNpcCatalog(true);
+  }
+
+  getNpcCatalogEntries(): CatalogEntryWireRecord[] {
+    this.syncNpcCatalog(false);
+    return [...this.npcCatalogByVesselId.values()];
+  }
+
+  private syncNpcCatalog(emitCallback: boolean): void {
+    const upserts: CatalogEntryWireRecord[] = [];
+    const removedNetIds: number[] = [];
+    const liveNpcIds = new Set<string>();
+
+    for (const [id, v] of this.world.vessels) {
+      if (!id.startsWith('npc:')) continue;
+      liveNpcIds.add(id);
+      const netId = this.allocNetId(id);
+      const prev = this.npcCatalogByVesselId.get(id);
+      const draftM = v.def.dimensions.draft;
+      if (
+        !prev ||
+        prev.netId !== netId ||
+        prev.defId !== v.def.id ||
+        prev.lengthM !== v.L ||
+        prev.beamM !== v.B ||
+        prev.draftM !== draftM
+      ) {
+        const rec: CatalogEntryWireRecord = {
+          netId,
+          vesselId: id,
+          ownerActorId: '',
+          defId: v.def.id,
+          lengthM: v.L,
+          beamM: v.B,
+          draftM,
+          loadId: this.world.loadId,
+          isNpc: true,
+        };
+        this.npcCatalogByVesselId.set(id, rec);
+        upserts.push(rec);
+      }
+    }
+
+    for (const [id, prev] of [...this.npcCatalogByVesselId.entries()]) {
+      if (liveNpcIds.has(id)) continue;
+      this.npcCatalogByVesselId.delete(id);
+      this.lastStreamedPos.delete(id);
+      this.interest.removeViewer(prev.netId);
+      this.netIdToVesselId.delete(prev.netId);
+      this.vesselNetIds.delete(id);
+      removedNetIds.push(prev.netId);
+    }
+
+    if (emitCallback && (upserts.length > 0 || removedNetIds.length > 0)) {
+      this.catalogChangeListener?.({ upserts, removedNetIds });
+    }
+  }
+
+  private hasPlayerVessels(): boolean {
+    for (const id of this.world.vessels.keys()) {
+      if (!id.startsWith('npc:')) return true;
+    }
+    return false;
   }
 
   private streamBathymetryAroundVessels(force = false): void {
@@ -213,6 +342,7 @@ export class ShardWorker {
   }
 
   registerClient(client: ShardClientHandle): void {
+    this.ensureNpcFleetSpawned();
     const prevAck = this.ackedSeqByActor.get(client.actorId);
     if (prevAck !== undefined) {
       client.lastAckSeq = prevAck;
@@ -393,12 +523,18 @@ export class ShardWorker {
   }
 
   stepTick(): void {
+    if (this.clients.size === 0 && !this.hasPlayerVessels()) {
+      this.world.time += SUBSTEP_DT_S * this.substepsPerTick;
+      this.serverTick++;
+      return;
+    }
     this.drainPendingControlIntents();
     this.streamBathymetryAroundVessels(false);
     for (let i = 0; i < this.substepsPerTick; i++) {
       this.world.step(SUBSTEP_DT_S);
     }
     this.serverTick++;
+    this.syncNpcCatalog(true);
     this.emitSnapshots();
   }
 

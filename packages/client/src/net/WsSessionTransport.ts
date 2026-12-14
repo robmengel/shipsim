@@ -28,6 +28,7 @@ import {
   type WaveFieldInfo,
 } from '@shipsim/sim-core';
 import type {
+  AisContactSnapshot,
   ControlInput,
   CouplingSnapshot,
   LoadConditionId,
@@ -50,6 +51,13 @@ export interface WsJoinOptions {
   spawnId?: string;
   loadId?: LoadConditionId;
   sessionToken?: string;
+  username?: string;
+}
+
+interface PlayerEvent {
+  kind: 'join' | 'leave';
+  username: string;
+  defId: string;
 }
 
 export interface WsJoinedSessionInfo {
@@ -81,6 +89,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private lastJoinOptions: WsJoinOptions | null = null;
   private shardTimeScale = 2;
   private latestEnvLock: EnvLockStateFrame | null = null;
+  private latestAisDigest: AisDigestFrame | null = null;
   private latestEnvironment: Environment | null = null;
   private latestWaveKey = '';
   private latestWaveField: WaveFieldInfo | null = null;
@@ -99,6 +108,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private errorCb: (err: WsErrorInfo) => void = () => {};
   private closeCb: (intentional: boolean) => void = () => {};
   private jsonMessageCb: (msg: Record<string, unknown>) => void = () => {};
+  private playerEventCb: (ev: PlayerEvent) => void = () => {};
 
   constructor(wsUrl: string, joinOptions?: WsJoinOptions) {
     this.clockSync.setTimeScale(this.shardTimeScale);
@@ -156,6 +166,7 @@ export class WsSessionTransport implements SimSessionTransport {
       ...(opts.defId ? { defId: opts.defId } : {}),
       ...(opts.spawnId ? { spawnId: opts.spawnId } : {}),
       ...(opts.loadId ? { loadId: opts.loadId } : {}),
+      ...(opts.username ? { username: opts.username } : {}),
       ...(this.sessionToken ? { sessionToken: this.sessionToken } : {}),
     };
     this.sendOrQueue(JSON.stringify(payload));
@@ -219,6 +230,10 @@ export class WsSessionTransport implements SimSessionTransport {
 
   onJsonMessage(cb: (msg: Record<string, unknown>) => void): void {
     this.jsonMessageCb = cb;
+  }
+
+  onPlayerEvent(cb: (ev: PlayerEvent) => void): void {
+    this.playerEventCb = cb;
   }
 
   leave(): void {
@@ -339,20 +354,80 @@ export class WsSessionTransport implements SimSessionTransport {
         }
         break;
       }
-      case OP_AIS_DIGEST:
-        this.aisDigestCb(decodeAisDigest(buf));
+      case OP_AIS_DIGEST: {
+        const digest = decodeAisDigest(buf);
+        this.latestAisDigest = digest;
+        this.aisDigestCb(digest);
         break;
+      }
       case OP_CATALOG_DELTA: {
         const delta = decodeCatalogDelta(buf);
+        const ownActorId = this.sessionInfo?.actorId;
         if (delta.isBaseline) {
           this.catalog.clear();
+          this.latestAisDigest = null;
           this.pendingBaselineHydration = true;
         }
+        const existedNetIds = new Set<number>();
         for (const entry of delta.upserts) {
+          if (this.catalog.has(entry.netId)) {
+            existedNetIds.add(entry.netId);
+          }
           this.catalog.set(entry.netId, entry);
         }
+
+        const removedEntries: CatalogEntryWireRecord[] = [];
+        for (const netId of delta.removedNetIds) {
+          const prev = this.catalog.get(netId);
+          if (prev) removedEntries.push(prev);
+        }
+
+        const events: PlayerEvent[] = [];
+        if (!delta.isBaseline) {
+          const joinedActors = new Set<string>();
+          for (const entry of delta.upserts) {
+            if (
+              !existedNetIds.has(entry.netId) &&
+              !entry.isNpc &&
+              entry.ownerActorId &&
+              entry.ownerActorId !== ownActorId &&
+              !this.isSecondaryBarge(entry, entry.netId) &&
+              !joinedActors.has(entry.ownerActorId)
+            ) {
+              joinedActors.add(entry.ownerActorId);
+              events.push({
+                kind: 'join',
+                username: entry.ownerName || 'Player',
+                defId: entry.defId,
+              });
+            }
+          }
+
+          const leftActors = new Set<string>();
+          for (const prev of removedEntries) {
+            if (
+              !prev.isNpc &&
+              prev.ownerActorId &&
+              prev.ownerActorId !== ownActorId &&
+              !this.isSecondaryBarge(prev, prev.netId) &&
+              !leftActors.has(prev.ownerActorId)
+            ) {
+              leftActors.add(prev.ownerActorId);
+              events.push({
+                kind: 'leave',
+                username: prev.ownerName || 'Player',
+                defId: prev.defId,
+              });
+            }
+          }
+        }
+
         for (const netId of delta.removedNetIds) {
           this.catalog.delete(netId);
+        }
+
+        for (const ev of events) {
+          this.playerEventCb(ev);
         }
         this.catalogDeltaCb(delta);
         break;
@@ -449,6 +524,24 @@ export class WsSessionTransport implements SimSessionTransport {
     };
   }
 
+  private isSecondaryBarge(
+    cat: CatalogEntryWireRecord | undefined,
+    netId: number,
+    coupledBargeNetIds?: ReadonlySet<number>,
+  ): boolean {
+    const secondaryNetId = this.sessionInfo?.netIds[1];
+    if (secondaryNetId !== undefined && netId === secondaryNetId) return true;
+    if (coupledBargeNetIds?.has(netId)) return true;
+    if (!cat) return false;
+    if (cat.vesselId.endsWith('-barge') || cat.vesselId.endsWith(':barge')) return true;
+    if (cat.coupling !== undefined && cat.mateNetId !== undefined) {
+      if (cat.defId.includes('barge')) return true;
+      const mate = this.catalog.get(cat.mateNetId);
+      if (mate && cat.lengthM > mate.lengthM) return true;
+    }
+    return false;
+  }
+
   private synthesizeWorldSnapshot(frame: LocalSnapshotFrame): WorldSnapshot {
     const geo = this.getGeo(frame.lake);
     const env = this.latestEnvironment ?? new Environment('moderate', 20261204, frame.lake);
@@ -456,11 +549,38 @@ export class WsSessionTransport implements SimSessionTransport {
     const primaryNetId = this.sessionInfo?.netIds[0];
     const secondaryNetId = this.sessionInfo?.netIds[1];
     const primaryCat = primaryNetId !== undefined ? this.catalog.get(primaryNetId) : undefined;
+    const coupledBargeNetIds = new Set<number>(frame.couplings.map((c) => c.bargeNetId));
     const mapVesselId = (netId: number, fallbackId?: string): string => {
       if (primaryNetId !== undefined && netId === primaryNetId) return 'player';
       if (secondaryNetId !== undefined && netId === secondaryNetId) return 'player-barge';
       return fallbackId ?? `net:${netId}`;
     };
+
+    const aisMap = new Map<number, AisContactSnapshot>();
+    if (this.latestAisDigest) {
+      for (const ais of this.latestAisDigest.vessels) {
+        const cat = this.catalog.get(ais.netId);
+        if (this.catalog.size > 0 && !cat) continue;
+        const isSelf = primaryNetId !== undefined && ais.netId === primaryNetId;
+        const isBarge = this.isSecondaryBarge(cat, ais.netId, coupledBargeNetIds);
+        aisMap.set(ais.netId, {
+          id: mapVesselId(ais.netId, cat?.vesselId),
+          netId: ais.netId,
+          defId: cat?.defId ?? SIM_CONSTANTS.defaultVesselId,
+          ...(cat?.ownerName ? { ownerName: cat.ownerName } : {}),
+          ...(cat?.isNpc ? { isNpc: true } : {}),
+          ...(isSelf ? { isSelf: true } : {}),
+          ...(isBarge ? { isBarge: true } : {}),
+          east: ais.east,
+          north: ais.north,
+          cog: ais.cog,
+          sog: ais.sog,
+          lengthM: cat?.lengthM ?? 222.2,
+          beamM: cat?.beamM ?? 22.9,
+          ...((ais.navFlags & 0x01) !== 0 ? { isGrounded: true } : {}),
+        });
+      }
+    }
 
     const vessels: VesselSnapshot[] = frame.vessels.map((v) => {
       const cat = this.catalog.get(v.netId);
@@ -471,13 +591,35 @@ export class WsSessionTransport implements SimSessionTransport {
       const vn = v.u * cosH - v.v * sinH;
       const sog = Math.hypot(ve, vn);
       const cog = sog > 0.01 ? ((Math.atan2(ve, vn) % TWO_PI) + TWO_PI) % TWO_PI : v.heading;
+      const id = mapVesselId(v.netId, cat?.vesselId);
+      const isGrounded = (v.stateFlags & 0x01) !== 0;
+      const isSelf = primaryNetId !== undefined && v.netId === primaryNetId;
+      const isBarge = this.isSecondaryBarge(cat, v.netId, coupledBargeNetIds);
+
+      aisMap.set(v.netId, {
+        id,
+        netId: v.netId,
+        defId: cat?.defId ?? SIM_CONSTANTS.defaultVesselId,
+        ...(cat?.ownerName ? { ownerName: cat.ownerName } : {}),
+        ...(cat?.isNpc ? { isNpc: true } : {}),
+        ...(isSelf ? { isSelf: true } : {}),
+        ...(isBarge ? { isBarge: true } : {}),
+        east: v.east,
+        north: v.north,
+        cog,
+        sog,
+        lengthM: cat?.lengthM ?? 222.2,
+        beamM: cat?.beamM ?? 22.9,
+        ...(isGrounded ? { isGrounded: true } : {}),
+      });
 
       return {
-        id: mapVesselId(v.netId, cat?.vesselId),
+        id,
         defId: cat?.defId ?? SIM_CONSTANTS.defaultVesselId,
         lengthM: cat?.lengthM ?? 222.2,
         beamM: cat?.beamM ?? 22.9,
         ...(cat?.isNpc ? { isNpc: true } : {}),
+        ...(cat?.ownerName ? { ownerName: cat.ownerName } : {}),
         east: v.east,
         north: v.north,
         lat,
@@ -502,7 +644,7 @@ export class WsSessionTransport implements SimSessionTransport {
           girderStress: v.girderStress,
           girderHogging: (v.stateFlags & 0x08) !== 0,
           structuralFatigue: 0,
-          isGrounded: (v.stateFlags & 0x01) !== 0,
+          isGrounded,
           isBroken: (v.stateFlags & 0x02) !== 0,
           isSunk: (v.stateFlags & 0x04) !== 0,
         },
@@ -533,6 +675,7 @@ export class WsSessionTransport implements SimSessionTransport {
     });
 
     const lockSnap = envLock ? this.buildLockComplexSnapshot(frame.lake, envLock) : undefined;
+    const aisContacts: AisContactSnapshot[] = Array.from(aisMap.values());
 
     return {
       simTime: frame.simTimeMs / 1000,
@@ -546,6 +689,7 @@ export class WsSessionTransport implements SimSessionTransport {
       loadId: primaryCat?.loadId ?? SIM_CONSTANTS.defaultLoadId,
       vessels,
       couplings,
+      aisContacts,
       ...(lockSnap ? { locks: lockSnap } : {}),
     };
   }

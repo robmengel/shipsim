@@ -37,6 +37,7 @@ export interface VesselSnapshot {
   lengthM: number;
   beamM: number;
   isNpc?: boolean;
+  ownerName?: string;
   /** Local ENU position (m). */
   east: number;
   north: number;
@@ -179,6 +180,23 @@ export interface LockComplexSnapshot {
   mooringLines: [number, number, number, number, number, number][];
 }
 
+export interface AisContactSnapshot {
+  id: string;
+  netId?: number;
+  defId: string;
+  ownerName?: string;
+  isNpc?: boolean;
+  isSelf?: boolean;
+  isBarge?: boolean;
+  east: number;
+  north: number;
+  cog: number;
+  sog: number;
+  lengthM: number;
+  beamM: number;
+  isGrounded?: boolean;
+}
+
 export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
@@ -192,6 +210,7 @@ export interface WorldSnapshot {
   vessels: VesselSnapshot[];
   couplings: CouplingSnapshot[];
   locks?: LockComplexSnapshot;
+  aisContacts?: AisContactSnapshot[];
 }
 
 export interface SavedVesselState {

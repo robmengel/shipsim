@@ -26,7 +26,22 @@ import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import type { CouplingType, LoadConditionId, LockId } from '@shipsim/sim-core/shared/types';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
-import { DEFAULT_MP_TIME_SCALE, ShardWorker, type ShardClientHandle } from './ShardWorker.js';
+import {
+  DEFAULT_MP_TIME_SCALE,
+  ShardWorker,
+  type ShardCatalogChangeDelta,
+  type ShardClientHandle,
+} from './ShardWorker.js';
+
+export function sanitizeUsername(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .trim()
+    .slice(0, 16)
+    .trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
 
 const DISCONNECT_GRACE_MS = 90_000;
 
@@ -85,6 +100,7 @@ export interface GatewayOptions {
 interface ConnectedSession {
   clientId: string;
   actorId: string;
+  username: string;
   sessionToken: string;
   lake: LakeId;
   ws: WebSocket;
@@ -93,6 +109,7 @@ interface ConnectedSession {
 
 interface GraceEntry {
   actorId: string;
+  username: string;
   sessionToken: string;
   lake: LakeId;
   netIds: number[];
@@ -180,6 +197,10 @@ export class Gateway {
     if (!this.shardCatalogs.has(lake)) {
       this.shardCatalogs.set(lake, new Map());
     }
+    shard.setCatalogChangeListener((delta) => {
+      this.applyShardCatalogDelta(lake, shard.serverTick, delta);
+    });
+    this.syncShardNpcCatalog(lake, shard, false);
   }
 
   getShard(lake: LakeId): ShardWorker | undefined {
@@ -199,10 +220,18 @@ export class Gateway {
             'access-control-allow-origin': '*',
           });
           const firstShard = this.shards.values().next().value as ShardWorker | undefined;
+          const playersByLake: Partial<Record<LakeId, number>> = {};
+          for (const lake of this.shards.keys()) {
+            playersByLake[lake] = 0;
+          }
+          for (const sess of this.sessions.values()) {
+            playersByLake[sess.lake] = (playersByLake[sess.lake] ?? 0) + 1;
+          }
           res.end(
             JSON.stringify({
               ok: true,
               players: this.sessions.size,
+              playersByLake,
               timeScale: firstShard?.timeScale ?? DEFAULT_MP_TIME_SCALE,
               shards: [...this.shards.keys()],
             }),
@@ -372,6 +401,7 @@ export class Gateway {
 
       const entry: GraceEntry = {
         actorId: closed.actorId,
+        username: closed.username,
         sessionToken: closed.sessionToken,
         lake: closed.lake,
         netIds: closed.handle.netIds,
@@ -449,6 +479,7 @@ export class Gateway {
     lake: LakeId,
     shard: ShardWorker,
     actorId: string,
+    username: string,
     requestedDefId: unknown,
     spawn: SpawnSpec,
     loadId: LoadConditionId,
@@ -468,6 +499,7 @@ export class Gateway {
         netId,
         vesselId,
         ownerActorId: actorId,
+        ownerName: username,
         defId: def.id,
         lengthM: live?.L ?? def.dimensions.length,
         beamM: live?.B ?? def.dimensions.beam,
@@ -521,6 +553,78 @@ export class Gateway {
     return map;
   }
 
+  private applyShardCatalogDelta(lake: LakeId, serverTick: number, delta: ShardCatalogChangeDelta): void {
+    const catalog = this.getOrCreateShardCatalog(lake);
+    const upserts: CatalogEntryWireRecord[] = [];
+    const removedNetIds: number[] = [];
+
+    for (const entry of delta.upserts) {
+      catalog.set(entry.netId, entry);
+      upserts.push(entry);
+    }
+    for (const netId of delta.removedNetIds) {
+      if (catalog.delete(netId)) {
+        removedNetIds.push(netId);
+      }
+    }
+
+    if (upserts.length > 0 || removedNetIds.length > 0) {
+      this.broadcastToLake(
+        lake,
+        encodeCatalogDelta({
+          serverTick,
+          isBaseline: false,
+          upserts,
+          removedNetIds,
+        }),
+      );
+    }
+  }
+
+  private syncShardNpcCatalog(lake: LakeId, shard: ShardWorker, broadcast: boolean): void {
+    const catalog = this.getOrCreateShardCatalog(lake);
+    const npcEntries = shard.getNpcCatalogEntries();
+    const liveNpcNetIds = new Set<number>();
+    const upserts: CatalogEntryWireRecord[] = [];
+    const removedNetIds: number[] = [];
+
+    for (const entry of npcEntries) {
+      liveNpcNetIds.add(entry.netId);
+      const existing = catalog.get(entry.netId);
+      if (
+        !existing ||
+        !existing.isNpc ||
+        existing.vesselId !== entry.vesselId ||
+        existing.defId !== entry.defId ||
+        existing.lengthM !== entry.lengthM ||
+        existing.beamM !== entry.beamM ||
+        existing.draftM !== entry.draftM
+      ) {
+        catalog.set(entry.netId, entry);
+        upserts.push(entry);
+      }
+    }
+
+    for (const [netId, existing] of [...catalog.entries()]) {
+      if (existing.isNpc && !liveNpcNetIds.has(netId)) {
+        catalog.delete(netId);
+        removedNetIds.push(netId);
+      }
+    }
+
+    if (broadcast && (upserts.length > 0 || removedNetIds.length > 0)) {
+      this.broadcastToLake(
+        lake,
+        encodeCatalogDelta({
+          serverTick: shard.serverTick,
+          isBaseline: false,
+          upserts,
+          removedNetIds,
+        }),
+      );
+    }
+  }
+
   private removeCatalogEntriesForNetIds(lake: LakeId, netIds: number[], serverTick: number): void {
     const catalog = this.shardCatalogs.get(lake);
     const removed: number[] = [];
@@ -555,6 +659,7 @@ export class Gateway {
     ws: WebSocket,
     clientId: string,
     actorId: string,
+    username: string,
     sessionToken: string,
     lake: LakeId,
     netIds: number[],
@@ -571,11 +676,12 @@ export class Gateway {
         }
       },
     };
-    const session: ConnectedSession = { clientId, actorId, sessionToken, lake, ws, handle };
+    const session: ConnectedSession = { clientId, actorId, username, sessionToken, lake, ws, handle };
+    shard.registerClient(handle);
+    this.syncShardNpcCatalog(lake, shard, false);
     this.sessions.set(clientId, session);
     this.activeByToken.set(sessionToken, session);
     this.activeByActor.set(actorId, session);
-    shard.registerClient(handle);
 
     if (upserts && upserts.length > 0) {
       this.broadcastToLake(
@@ -595,6 +701,7 @@ export class Gateway {
         type: 'joined',
         clientId,
         actorId,
+        username,
         sessionToken,
         lake,
         netIds,
@@ -669,7 +776,16 @@ export class Gateway {
       console.log(
         `[Gateway] Reconnected ${clientId} (${grace.actorId}) on '${grace.lake}' (netIds=[${grace.netIds.join(',')}])`,
       );
-      return this.activateSession(shard, ws, clientId, grace.actorId, grace.sessionToken, grace.lake, grace.netIds);
+      return this.activateSession(
+        shard,
+        ws,
+        clientId,
+        grace.actorId,
+        grace.username,
+        grace.sessionToken,
+        grace.lake,
+        grace.netIds,
+      );
     }
 
     // Fresh join path: resolve shard, authoritative vessel/unit catalog entry, and authoritative spawn.
@@ -687,15 +803,24 @@ export class Gateway {
     }
 
     const actorId = this.mintActorId();
+    const username = sanitizeUsername(msg.username, actorId);
     const sessionToken = this.mintSessionToken();
     const loadId = this.resolveAuthoritativeLoadId(msg.loadId, shard.world.loadId);
     const spawn = this.resolveAuthoritativeSpawn(lake, msg.spawnId);
     const requestedDefId = msg.defId ?? msg.vesselChoiceId;
-    const { netIds, upserts } = this.spawnAuthoritativeChoice(lake, shard, actorId, requestedDefId, spawn, loadId);
-    console.log(
-      `[Gateway] Joined ${clientId} (${actorId}) on '${lake}' vessel='${String(requestedDefId ?? 'default')}' netIds=[${netIds.join(',')}]`,
+    const { netIds, upserts } = this.spawnAuthoritativeChoice(
+      lake,
+      shard,
+      actorId,
+      username,
+      requestedDefId,
+      spawn,
+      loadId,
     );
-    return this.activateSession(shard, ws, clientId, actorId, sessionToken, lake, netIds, upserts);
+    console.log(
+      `[Gateway] Joined ${clientId} (${actorId}, '${username}') on '${lake}' vessel='${String(requestedDefId ?? 'default')}' netIds=[${netIds.join(',')}]`,
+    );
+    return this.activateSession(shard, ws, clientId, actorId, username, sessionToken, lake, netIds, upserts);
   }
 
   private handleLeave(session: ConnectedSession): void {

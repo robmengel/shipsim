@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, afterEach } from 'vitest';
 import WebSocket from 'ws';
-import { Gateway } from '../../packages/server/src/Gateway';
+import { Gateway, sanitizeUsername } from '../../packages/server/src/Gateway';
 import { ShardWorker } from '../../packages/server/src/ShardWorker';
 import {
+  OP_CATALOG_DELTA,
   OP_ENV_LOCK_STATE,
   OP_LOCAL_SNAPSHOT,
+  decodeCatalogDelta,
   decodeEnvLockState,
   decodeLocalSnapshot,
   encodeControlIntent,
@@ -85,6 +87,7 @@ function waitForBinaryOp(ws: WebSocket, expectedOp: number, timeoutMs = 5000): P
 describe('multiplayer server integration', () => {
   let gateway: Gateway | null = null;
   let shard: ShardWorker | null = null;
+  const extraShards: ShardWorker[] = [];
   const sockets: WebSocket[] = [];
 
   afterEach(async () => {
@@ -98,6 +101,10 @@ describe('multiplayer server integration', () => {
       shard.stop();
       shard = null;
     }
+    for (const s of extraShards) {
+      s.stop();
+    }
+    extraShards.length = 0;
     if (gateway) {
       await gateway.stop();
       gateway = null;
@@ -105,7 +112,7 @@ describe('multiplayer server integration', () => {
   });
 
   it('handles 2-client WebSocket connection, 0x01 control intent, 0x10 snapshots, and disconnect cleanup', async () => {
-    shard = new ShardWorker({ lake: 'erie' });
+    shard = new ShardWorker({ lake: 'erie', spawnNpcs: false });
     shard.start();
 
     gateway = new Gateway({ port: 0, host: '127.0.0.1', graceMs: 120 });
@@ -173,7 +180,7 @@ describe('multiplayer server integration', () => {
   });
 
   it('advances authoritative simulation time at 2x wall-clock tick rate by default', () => {
-    shard = new ShardWorker({ lake: 'stclair' });
+    shard = new ShardWorker({ lake: 'stclair', spawnNpcs: false });
     expect(shard.timeScale).toBe(2);
     const t0 = shard.world.time;
     // 20 ticks = 1.0 s of 20 Hz wall-clock ticks -> 2.0 s of simulation time at 2x warp.
@@ -181,5 +188,116 @@ describe('multiplayer server integration', () => {
       shard.stepTick();
     }
     expect(shard.world.time - t0).toBeCloseTo(2.0, 5);
+  });
+
+  it('sanitizes usernames, propagates ownerName in 0x12, preserves across reconnect, and reports playersByLake in /health', async () => {
+    expect(sanitizeUsername('  \u0000Capt\u0007_Mackinac_ExtraLongName  ', 'a_1')).toBe('Capt_Mackinac_Ex');
+    expect(sanitizeUsername('   \u001b\n  ', 'a_2')).toBe('a_2');
+    expect(sanitizeUsername(12345, 'a_3')).toBe('a_3');
+
+    shard = new ShardWorker({ lake: 'erie', spawnNpcs: false });
+    const huronShard = new ShardWorker({ lake: 'huron', spawnNpcs: false });
+    extraShards.push(huronShard);
+    shard.start();
+    huronShard.start();
+
+    gateway = new Gateway({ port: 0, host: '127.0.0.1', graceMs: 500 });
+    gateway.registerShard('erie', shard);
+    gateway.registerShard('huron', huronShard);
+    const port = await gateway.start();
+    const wsUrl = `ws://127.0.0.1:${port}`;
+    const healthUrl = `http://127.0.0.1:${port}/health`;
+
+    const ws1 = await connectClient(wsUrl);
+    const ws2 = await connectClient(wsUrl);
+    sockets.push(ws1, ws2);
+
+    const joined1Promise = waitForJson(ws1, (m) => m.type === 'joined');
+    const catalog1Promise = waitForBinaryOp(ws1, OP_CATALOG_DELTA);
+    const joined2Promise = waitForJson(ws2, (m) => m.type === 'joined');
+
+    ws1.send(JSON.stringify({ type: 'join', lake: 'erie', username: ' \u0000Skipper_1234567890 ' }));
+    ws2.send(JSON.stringify({ type: 'join', lake: 'huron', username: '   ' }));
+
+    const [joined1, catalog1Buf, joined2] = await Promise.all([joined1Promise, catalog1Promise, joined2Promise]);
+    expect(joined1.username).toBe('Skipper_12345678');
+    expect(joined2.username).toBe(joined2.actorId);
+
+    const catalog1 = decodeCatalogDelta(catalog1Buf);
+    expect(catalog1.isBaseline).toBe(true);
+    const p1Entry = catalog1.upserts.find((u) => u.ownerActorId === joined1.actorId);
+    expect(p1Entry?.ownerName).toBe('Skipper_12345678');
+    expect(p1Entry?.isNpc).toBe(false);
+
+    // Check /health reports playersByLake accurately
+    const healthRes = await fetch(healthUrl);
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      players: number;
+      playersByLake: Record<string, number>;
+    };
+    expect(health.ok).toBe(true);
+    expect(health.players).toBe(2);
+    expect(health.playersByLake.erie).toBe(1);
+    expect(health.playersByLake.huron).toBe(1);
+
+    // Disconnect ws1 and reconnect within grace window; username must be preserved
+    ws1.close();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const ws1Re = await connectClient(wsUrl);
+    sockets.push(ws1Re);
+    const rejoinedPromise = waitForJson(ws1Re, (m) => m.type === 'joined');
+    const recatalogPromise = waitForBinaryOp(ws1Re, OP_CATALOG_DELTA);
+    ws1Re.send(JSON.stringify({ type: 'join', lake: 'erie', sessionToken: joined1.sessionToken }));
+
+    const [rejoined, recatalogBuf] = await Promise.all([rejoinedPromise, recatalogPromise]);
+    expect(rejoined.actorId).toBe(joined1.actorId);
+    expect(rejoined.username).toBe('Skipper_12345678');
+    const recatalog = decodeCatalogDelta(recatalogBuf);
+    expect(recatalog.upserts.find((u) => u.ownerActorId === joined1.actorId)?.ownerName).toBe('Skipper_12345678');
+  });
+
+  it('syncs shared server NPC traffic into 0x12 catalog baseline with isNpc=true and no ownerName', async () => {
+    shard = new ShardWorker({
+      lake: 'stclair',
+      spawnNpcs: true,
+      npcFleet: [
+        { choiceId: 'huron-carrier', vessel: huronDef },
+        { choiceId: 'clair-runner', vessel: clairDef },
+      ],
+    });
+    shard.ensureNpcFleetSpawned();
+    shard.start();
+
+    gateway = new Gateway({ port: 0, host: '127.0.0.1', graceMs: 120 });
+    gateway.registerShard('stclair', shard);
+    const port = await gateway.start();
+
+    const ws = await connectClient(`ws://127.0.0.1:${port}`);
+    sockets.push(ws);
+
+    const joinedPromise = waitForJson(ws, (m) => m.type === 'joined');
+    const catalogPromise = waitForBinaryOp(ws, OP_CATALOG_DELTA);
+    ws.send(JSON.stringify({ type: 'join', lake: 'stclair', username: 'PilotOne' }));
+
+    const [joined, catalogBuf] = await Promise.all([joinedPromise, catalogPromise]);
+    const catalog = decodeCatalogDelta(catalogBuf);
+    expect(catalog.isBaseline).toBe(true);
+
+    const playerEntry = catalog.upserts.find((u) => u.ownerActorId === joined.actorId);
+    expect(playerEntry).toBeDefined();
+    expect(playerEntry?.ownerName).toBe('PilotOne');
+    expect(playerEntry?.isNpc).toBe(false);
+
+    const npcEntries = catalog.upserts.filter((u) => u.isNpc);
+    expect(npcEntries.length).toBeGreaterThanOrEqual(2);
+    for (const npc of npcEntries) {
+      expect(npc.ownerName).toBeUndefined();
+      expect(npc.defId).toBeTruthy();
+      expect(npc.lengthM).toBeGreaterThan(0);
+      expect(npc.beamM).toBeGreaterThan(0);
+      expect(npc.draftM).toBeGreaterThan(0);
+    }
   });
 });

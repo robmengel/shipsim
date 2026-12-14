@@ -3,6 +3,7 @@
 import { LAKE_LABELS, type VesselChoice } from '../app/config';
 import type { WeatherPreset } from '@shipsim/sim-core/sim/environment/Weather';
 import type { LoadPreset, WaterLevelPreset } from '@shipsim/sim-core/sim/vessel/Loading';
+import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 
 export interface MenuCallbacks {
@@ -74,6 +75,7 @@ export class Menu {
   readonly loadSelect: HTMLSelectElement;
   readonly waterLevelSelect: HTMLSelectElement;
   private readonly pairRow: HTMLElement;
+  private readonly spawnGroups = new Map<LakeId, HTMLOptGroupElement>();
   private onlineMode = false;
   private loadSupported = true;
 
@@ -110,6 +112,19 @@ export class Menu {
       cb.onSelectSpawn,
       (s) => LAKE_LABELS[s.lake] ?? s.lake,
     );
+    const labelToLake = new Map<string, LakeId>();
+    for (const s of spawns) {
+      const baseLabel = LAKE_LABELS[s.lake] ?? s.lake;
+      if (!labelToLake.has(baseLabel)) {
+        labelToLake.set(baseLabel, s.lake);
+      }
+    }
+    for (const grp of Array.from(this.spawnSelect.querySelectorAll('optgroup'))) {
+      const lake = labelToLake.get(grp.label);
+      if (lake) {
+        this.spawnGroups.set(lake, grp);
+      }
+    }
     this.weatherSelect = makeSelect(
       slot,
       'weather-select',
@@ -158,6 +173,14 @@ export class Menu {
 
   setSelectedSpawn(spawnId: string): void {
     this.spawnSelect.value = spawnId;
+  }
+
+  setLakePlayerCounts(counts: Partial<Record<LakeId, number>>): void {
+    for (const [lake, grp] of this.spawnGroups) {
+      const baseLabel = LAKE_LABELS[lake] ?? lake;
+      const n = counts[lake] ?? 0;
+      grp.label = n > 0 ? `${baseLabel} · ● ${n} online` : baseLabel;
+    }
   }
 
   setOnlineMode(online: boolean): void {

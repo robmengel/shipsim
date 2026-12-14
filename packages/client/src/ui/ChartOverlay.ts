@@ -1,12 +1,19 @@
-// 2D nautical chart minimap with depth-contour shading, shipping channel, wake trail, and own-ship icon.
+// 2D nautical chart minimap + expandable desktop Lake View modal with depth-contour shading,
+// shipping channel, wake trail, full-lake AIS contacts, and clickable vessel roster.
 
-import type { LockComplexSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
+import type {
+  AisContactSnapshot,
+  LockComplexSnapshot,
+  VesselSnapshot,
+  WorldSnapshot,
+} from '@shipsim/sim-core/shared/types';
+import { DEG, msToKn } from '@shipsim/sim-core/shared/units';
+import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
+import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '@shipsim/sim-core/sim/tugbarge/couplings/Hawser';
+import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
 import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
-import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
-import { DEG } from '@shipsim/sim-core/shared/units';
-import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '@shipsim/sim-core/sim/tugbarge/couplings/Hawser';
-import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 interface ChartPolygon {
   outer: [number, number][];
@@ -24,6 +31,24 @@ interface ChartPolyline {
   maxE: number;
   minN: number;
   maxN: number;
+}
+
+interface ChartContact {
+  id: string;
+  defId: string;
+  ownerName?: string;
+  isNpc: boolean;
+  isSelf: boolean;
+  isBarge: boolean;
+  suppressedBarge: boolean;
+  east: number;
+  north: number;
+  heading: number;
+  sog: number;
+  lengthM: number;
+  beamM: number;
+  isGrounded: boolean;
+  isBroken: boolean;
 }
 
 function aabbOf(pts: readonly [number, number][]): { minE: number; maxE: number; minN: number; maxN: number } {
@@ -49,14 +74,63 @@ function toChartPolygon(poly: ShorelinePolygon, geo: Geo, stroke: boolean): Char
   return { outer, holes, stroke, ...aabbOf(outer) };
 }
 
-const RANGES_KM = [0.8, 2, 5, 12, 28];
+function isBargeId(id: string): boolean {
+  return id === 'player-barge' || id.endsWith('-barge') || id.endsWith(':barge');
+}
+
+const COMPACT_RANGES_KM = [0.8, 2, 5, 12, 28];
+const EXPANDED_PRESETS_KM = [2, 5, 12, 28, 60, 150] as const;
 const SIZE_PX = 176;
+const METERS_PER_NM = 1852;
+const DESKTOP_MIN_WIDTH = 681;
+
+const MODAL_CSS = `
+.chart-expand-btn{margin-left:2px}
+@media (max-width:680px){.chart-expand-btn{display:none !important}}
+.chart-modal-backdrop{position:absolute;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(4,12,20,.56);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);pointer-events:auto}
+.chart-modal-backdrop.open{display:flex}
+.chart-modal{width:min(82vw,940px);height:min(80vh,700px);display:flex;flex-direction:column;background:rgba(8,20,31,.93);border:1px solid rgba(140,196,232,.34);border-radius:10px;box-shadow:0 18px 48px rgba(0,0,0,.55);overflow:hidden;color:#e8f1f7}
+.chart-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid rgba(140,196,232,.18);background:rgba(6,15,24,.7);flex-shrink:0}
+.chart-modal-title{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#a8cde6;white-space:nowrap}
+.chart-modal-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.chart-modal-body{flex:1;min-height:0;display:flex}
+.chart-modal-map{flex:1;min-width:0;position:relative;background:#0d2a36;overflow:hidden}
+.chart-modal-canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+.chart-modal-canvas.dragging{cursor:grabbing}
+.chart-modal-side{width:244px;flex-shrink:0;border-left:1px solid rgba(140,196,232,.18);display:flex;flex-direction:column;background:rgba(6,16,25,.72)}
+.chart-roster-head{padding:8px 10px;border-bottom:1px solid rgba(140,196,232,.14);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#9fc3dc;display:flex;justify-content:space-between;align-items:center}
+.chart-roster-sub{font-size:10px;font-weight:500;color:#7da4be;text-transform:none;letter-spacing:0}
+.chart-roster-list{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:4px}
+.chart-roster-sec{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#7ca1ba;padding:4px 4px 2px}
+.chart-roster-row{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:6px;border:1px solid rgba(140,196,232,.14);background:rgba(12,27,40,.72);cursor:pointer;text-align:left;color:inherit;font:inherit;transition:background .12s,border-color .12s}
+.chart-roster-row:hover{background:rgba(24,52,74,.86);border-color:rgba(140,205,240,.42)}
+.chart-roster-row.selected{border-color:rgba(75,227,138,.7);background:rgba(16,44,54,.92)}
+.chart-roster-top{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:#fff;min-width:0}
+.chart-roster-top span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chart-roster-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.chart-roster-dot.player{background:#4be38a;box-shadow:0 0 6px rgba(75,227,138,.8)}
+.chart-roster-dot.npc{background:#35c9d8}
+.chart-roster-meta{font-size:10.5px;color:#9bbbd0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chart-roster-empty{font-size:11px;color:#7d9eb5;padding:10px 6px;text-align:center}
+`;
 
 export class ChartOverlay {
   private readonly root: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly rangeTxt: HTMLElement;
+  private readonly expandBtn: HTMLButtonElement;
+
+  private readonly modalBackdrop: HTMLDivElement;
+  private readonly modalTitle: HTMLSpanElement;
+  private readonly modalCanvasWrap: HTMLDivElement;
+  private readonly modalCanvas: HTMLCanvasElement;
+  private readonly modalCtx: CanvasRenderingContext2D;
+  private readonly presetBtns = new Map<string, HTMLButtonElement>();
+  private readonly centerBtn: HTMLButtonElement;
+  private readonly rosterCountEl: HTMLSpanElement;
+  private readonly rosterList: HTMLDivElement;
+
   private chartBitmap: HTMLCanvasElement | null = null;
   private df: DepthField | null = null;
   private geo: Geo | null = null;
@@ -71,12 +145,40 @@ export class ChartOverlay {
   private eastE = 1;
   private northN = 1;
   private southN = 0;
+  private lakeBounds: { minE: number; maxE: number; minN: number; maxN: number } | null = null;
   private channelLocal: [number, number][] = [];
   private readonly trail: [number, number][] = [];
-  private rangeIdx = 2; // 5 km default
+  private vesselDefs: ReadonlyMap<string, VesselDefinition> = new Map();
+
+  private rangeIdx = 2; // 5 km default on compact minimap
   private visible = true;
 
+  // Expanded Lake View state
+  private expanded = false;
+  private expandedRangeKm = 12;
+  private fullLakeMode = false;
+  private followPlayer = true;
+  private panEast = 0;
+  private panNorth = 0;
+  private dragging = false;
+  private dragLastX = 0;
+  private dragLastY = 0;
+  private hoverPx: { x: number; y: number } | null = null;
+  private selectedContactId: string | null = null;
+  private lastContacts: ChartContact[] = [];
+  private lastPlayer: VesselSnapshot | undefined;
+  private lastWorld: WorldSnapshot | undefined;
+  private lastRosterRenderMs = 0;
+  private lastRosterSig = '';
+
   constructor(parent: HTMLElement) {
+    if (!document.getElementById('chart-modal-style')) {
+      const style = document.createElement('style');
+      style.id = 'chart-modal-style';
+      style.textContent = MODAL_CSS;
+      document.head.appendChild(style);
+    }
+
     this.root = document.createElement('div');
     this.root.className = 'panel br';
 
@@ -86,6 +188,14 @@ export class ChartOverlay {
     this.canvas.style.display = 'block';
     this.canvas.style.borderRadius = '4px';
     this.canvas.style.background = '#0d2a36';
+    this.canvas.style.pointerEvents = 'auto';
+    this.canvas.style.cursor = 'pointer';
+    this.canvas.title = 'Double-click or press Tab to expand lake chart';
+    this.canvas.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.canvas.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      if (window.innerWidth >= DESKTOP_MIN_WIDTH) this.toggleExpanded();
+    });
     this.root.appendChild(this.canvas);
 
     const footer = document.createElement('div');
@@ -95,34 +205,274 @@ export class ChartOverlay {
     footer.style.display = 'flex';
     footer.style.alignItems = 'center';
     footer.style.justifyContent = 'space-between';
-    footer.style.gap = '6px';
+    footer.style.gap = '4px';
     footer.style.pointerEvents = 'auto';
 
-    const makeZoomBtn = (txt: string, fn: () => void) => {
+    const makeMiniBtn = (txt: string, fn: () => void, extraCls = '', title = ''): HTMLButtonElement => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'btn btn-mini';
+      b.className = extraCls ? `btn btn-mini ${extraCls}` : 'btn btn-mini';
       b.textContent = txt;
+      if (title) b.title = title;
       b.addEventListener('pointerdown', (e) => e.stopPropagation());
       b.addEventListener('click', () => {
         b.blur();
         fn();
       });
       footer.appendChild(b);
+      return b;
     };
 
-    makeZoomBtn('−', () => this.zoomOut());
+    makeMiniBtn('−', () => this.zoomOut(), '', 'Zoom out (-)');
     this.rangeTxt = document.createElement('span');
     this.rangeTxt.textContent = '5 km';
     footer.appendChild(this.rangeTxt);
-    makeZoomBtn('+', () => this.zoomIn());
+    makeMiniBtn('+', () => this.zoomIn(), '', 'Zoom in (=)');
+    this.expandBtn = makeMiniBtn('⤢', () => this.toggleExpanded(), 'chart-expand-btn', 'Expand Lake Chart (Tab)');
 
     this.root.appendChild(footer);
-
     parent.appendChild(this.root);
+
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('2D canvas unavailable');
     this.ctx = ctx;
+
+    // Build Expanded Lake View modal
+    this.modalBackdrop = document.createElement('div');
+    this.modalBackdrop.className = 'chart-modal-backdrop';
+    this.modalBackdrop.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target === this.modalBackdrop) this.setExpanded(false);
+    });
+
+    const modal = document.createElement('div');
+    modal.className = 'chart-modal';
+    modal.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const head = document.createElement('div');
+    head.className = 'chart-modal-head';
+
+    this.modalTitle = document.createElement('span');
+    this.modalTitle.className = 'chart-modal-title';
+    this.modalTitle.textContent = 'LAKE CHART';
+    head.appendChild(this.modalTitle);
+
+    const tools = document.createElement('div');
+    tools.className = 'chart-modal-tools';
+
+    const makeToolBtn = (label: string, onClick: () => void, key?: string): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-mini';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        b.blur();
+        onClick();
+      });
+      tools.appendChild(b);
+      if (key) this.presetBtns.set(key, b);
+      return b;
+    };
+
+    for (const km of EXPANDED_PRESETS_KM) {
+      makeToolBtn(
+        `${km} km`,
+        () => {
+          this.fullLakeMode = false;
+          this.expandedRangeKm = km;
+          this.syncPresetButtons();
+        },
+        String(km),
+      );
+    }
+    makeToolBtn(
+      'Full Lake',
+      () => {
+        this.fullLakeMode = true;
+        this.followPlayer = false;
+        this.syncPresetButtons();
+      },
+      'full',
+    );
+    this.centerBtn = makeToolBtn('Center', () => {
+      this.followPlayer = true;
+      this.selectedContactId = null;
+      if (this.fullLakeMode) {
+        this.fullLakeMode = false;
+        this.expandedRangeKm = 12;
+      }
+      this.syncPresetButtons();
+    });
+    makeToolBtn('⤡', () => this.setExpanded(false)).title = 'Close (Esc / Tab)';
+
+    head.appendChild(tools);
+    modal.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'chart-modal-body';
+
+    this.modalCanvasWrap = document.createElement('div');
+    this.modalCanvasWrap.className = 'chart-modal-map';
+    this.modalCanvas = document.createElement('canvas');
+    this.modalCanvas.className = 'chart-modal-canvas';
+    this.modalCanvasWrap.appendChild(this.modalCanvas);
+    body.appendChild(this.modalCanvasWrap);
+
+    const side = document.createElement('div');
+    side.className = 'chart-modal-side';
+    const rHead = document.createElement('div');
+    rHead.className = 'chart-roster-head';
+    const rTitle = document.createElement('span');
+    rTitle.textContent = 'Ships in Lake';
+    this.rosterCountEl = document.createElement('span');
+    this.rosterCountEl.className = 'chart-roster-sub';
+    rHead.appendChild(rTitle);
+    rHead.appendChild(this.rosterCountEl);
+    side.appendChild(rHead);
+
+    this.rosterList = document.createElement('div');
+    this.rosterList.className = 'chart-roster-list';
+    this.rosterList.addEventListener('click', (e) => {
+      const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('.chart-roster-row');
+      const id = row?.dataset.contactId;
+      if (!id) return;
+      this.focusContact(id);
+    });
+    side.appendChild(this.rosterList);
+    body.appendChild(side);
+
+    modal.appendChild(body);
+    this.modalBackdrop.appendChild(modal);
+    parent.appendChild(this.modalBackdrop);
+
+    const mCtx = this.modalCanvas.getContext('2d');
+    if (!mCtx) throw new Error('2D modal canvas unavailable');
+    this.modalCtx = mCtx;
+
+    this.bindModalInteractions();
+    this.syncPresetButtons();
+  }
+
+  private bindModalInteractions(): void {
+    this.modalCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.fullLakeMode) {
+          this.fullLakeMode = false;
+          const full = this.computeFullLakeView(this.modalCanvasWrap.clientWidth || 640, this.modalCanvasWrap.clientHeight || 520);
+          this.panEast = full.centerE;
+          this.panNorth = full.centerN;
+          this.expandedRangeKm = full.rangeKm;
+        } else if (this.followPlayer && this.lastPlayer) {
+          this.panEast = this.lastPlayer.east;
+          this.panNorth = this.lastPlayer.north;
+        }
+        const factor = e.deltaY > 0 ? 1.18 : 1 / 1.18;
+        const maxKm = Math.max(400, this.estimateFullLakeSpanKm() * 1.35);
+        this.expandedRangeKm = Math.max(0.5, Math.min(maxKm, this.expandedRangeKm * factor));
+        this.syncPresetButtons();
+      },
+      { passive: false },
+    );
+
+    this.modalCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.modalCanvas.setPointerCapture(e.pointerId);
+      if (this.fullLakeMode) {
+        const full = this.computeFullLakeView(this.modalCanvasWrap.clientWidth || 640, this.modalCanvasWrap.clientHeight || 520);
+        this.panEast = full.centerE;
+        this.panNorth = full.centerN;
+        this.expandedRangeKm = full.rangeKm;
+        this.fullLakeMode = false;
+      } else if (this.followPlayer && this.lastPlayer) {
+        this.panEast = this.lastPlayer.east;
+        this.panNorth = this.lastPlayer.north;
+      }
+      this.followPlayer = false;
+      this.dragging = true;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      this.modalCanvas.classList.add('dragging');
+      this.syncPresetButtons();
+    });
+
+    this.modalCanvas.addEventListener('pointermove', (e) => {
+      const rect = this.modalCanvas.getBoundingClientRect();
+      this.hoverPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      if (!this.dragging) return;
+      const dx = e.clientX - this.dragLastX;
+      const dy = e.clientY - this.dragLastY;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      const minDim = Math.max(1, Math.min(rect.width, rect.height));
+      const pxPerM = minDim / (this.expandedRangeKm * 1000);
+      this.panEast -= dx / pxPerM;
+      this.panNorth += dy / pxPerM;
+    });
+
+    const stopDrag = (e: PointerEvent) => {
+      if (this.modalCanvas.hasPointerCapture(e.pointerId)) {
+        this.modalCanvas.releasePointerCapture(e.pointerId);
+      }
+      this.dragging = false;
+      this.modalCanvas.classList.remove('dragging');
+    };
+    this.modalCanvas.addEventListener('pointerup', stopDrag);
+    this.modalCanvas.addEventListener('pointercancel', stopDrag);
+    this.modalCanvas.addEventListener('pointerleave', () => {
+      this.hoverPx = null;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && this.expanded) {
+        e.preventDefault();
+        this.setExpanded(false);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (this.expanded && window.innerWidth < DESKTOP_MIN_WIDTH) {
+        this.setExpanded(false);
+      }
+    });
+  }
+
+  private focusContact(id: string): void {
+    const c = this.lastContacts.find((x) => x.id === id);
+    if (!c) return;
+    this.selectedContactId = id;
+    this.followPlayer = false;
+    this.fullLakeMode = false;
+    this.panEast = c.east;
+    this.panNorth = c.north;
+    if (this.expandedRangeKm > 40) {
+      this.expandedRangeKm = 12;
+    }
+    this.syncPresetButtons();
+    this.lastRosterRenderMs = 0; // force highlight refresh
+  }
+
+  private syncPresetButtons(): void {
+    for (const [key, btn] of this.presetBtns) {
+      const active =
+        key === 'full'
+          ? this.fullLakeMode
+          : !this.fullLakeMode && Math.abs(Number(key) - this.expandedRangeKm) < 0.25;
+      btn.classList.toggle('active', active);
+    }
+    this.centerBtn.classList.toggle('active', this.followPlayer && !this.fullLakeMode);
+    this.expandBtn.textContent = this.expanded ? '⤡' : '⤢';
+  }
+
+  setVesselDefs(defs: ReadonlyMap<string, VesselDefinition>): void {
+    this.vesselDefs = defs;
+  }
+
+  setLakeName(label: string): void {
+    this.modalTitle.textContent = `${label} — Lake Chart`;
   }
 
   setBathymetry(df: DepthField, geo: Geo, waterLevelM = 0, bounds?: GridBounds): void {
@@ -131,6 +481,7 @@ export class ChartOverlay {
     this.waterLevelM = waterLevelM;
     this.bathyBounds = bounds;
     this.rebuildChartBitmap();
+    this.recomputeLakeBounds();
   }
 
   setWaterLevel(waterLevelM: number): void {
@@ -143,7 +494,10 @@ export class ChartOverlay {
     this.structPolys = [];
     this.shoreWalls = [];
     this.markerPts = [];
-    if (!data) return;
+    if (!data) {
+      this.recomputeLakeBounds();
+      return;
+    }
     for (const apron of data.coastalAprons ?? []) {
       const poly = toChartPolygon(apron, geo, false);
       if (poly) this.shorePolys.push(poly);
@@ -165,6 +519,7 @@ export class ChartOverlay {
       const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
       this.markerPts.push({ e, n, kind: m.kind, color: m.color });
     }
+    this.recomputeLakeBounds();
   }
 
   setBridges(lake: LakeId, geo: Geo): void {
@@ -179,6 +534,76 @@ export class ChartOverlay {
         maxN: Math.max(a[1], endB[1]),
       };
     });
+  }
+
+  private recomputeLakeBounds(): void {
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    const include = (a: number, b: number, c: number, d: number) => {
+      if (a < minE) minE = a;
+      if (b > maxE) maxE = b;
+      if (c < minN) minN = c;
+      if (d > maxN) maxN = d;
+    };
+    for (const p of this.shorePolys) include(p.minE, p.maxE, p.minN, p.maxN);
+    for (const w of this.shoreWalls) include(w.minE, w.maxE, w.minN, w.maxN);
+    for (const s of this.structPolys) include(s.minE, s.maxE, s.minN, s.maxN);
+    if (this.chartBitmap && this.eastE > this.westE && this.northN > this.southN) {
+      include(this.westE, this.eastE, this.southN, this.northN);
+    }
+    this.lakeBounds = Number.isFinite(minE) && maxE > minE && maxN > minN ? { minE, maxE, minN, maxN } : null;
+  }
+
+  private estimateFullLakeSpanKm(): number {
+    if (!this.lakeBounds) return 150;
+    const spanM = Math.max(this.lakeBounds.maxE - this.lakeBounds.minE, this.lakeBounds.maxN - this.lakeBounds.minN);
+    return Math.max(10, spanM / 1000);
+  }
+
+  private computeFullLakeView(canvasW: number, canvasH: number): { centerE: number; centerN: number; rangeKm: number } {
+    let minE = this.lakeBounds?.minE ?? Infinity;
+    let maxE = this.lakeBounds?.maxE ?? -Infinity;
+    let minN = this.lakeBounds?.minN ?? Infinity;
+    let maxN = this.lakeBounds?.maxN ?? -Infinity;
+
+    for (const c of this.lastContacts) {
+      if (c.east < minE) minE = c.east;
+      if (c.east > maxE) maxE = c.east;
+      if (c.north < minN) minN = c.north;
+      if (c.north > maxN) maxN = c.north;
+    }
+    if (this.lastPlayer) {
+      if (this.lastPlayer.east < minE) minE = this.lastPlayer.east;
+      if (this.lastPlayer.east > maxE) maxE = this.lastPlayer.east;
+      if (this.lastPlayer.north < minN) minN = this.lastPlayer.north;
+      if (this.lastPlayer.north > maxN) maxN = this.lastPlayer.north;
+    }
+
+    if (!Number.isFinite(minE) || maxE <= minE || maxN <= minN) {
+      return {
+        centerE: this.lastPlayer?.east ?? 0,
+        centerN: this.lastPlayer?.north ?? 0,
+        rangeKm: 60,
+      };
+    }
+
+    const spanE = (maxE - minE) * 1.1;
+    const spanN = (maxN - minN) * 1.1;
+    const aspect = Math.max(0.2, canvasW / Math.max(1, canvasH));
+    // Our viewport maps `rangeKm * 1000` to `min(canvasW, canvasH)`.
+    // So widthM = rangeM * (canvasW / minDim) and heightM = rangeM * (canvasH / minDim).
+    const minDim = Math.min(canvasW, canvasH);
+    const neededForE = spanE / (canvasW / Math.max(1, minDim));
+    const neededForN = spanN / (canvasH / Math.max(1, minDim));
+    const rangeM = Math.max(neededForE, neededForN, 4_000 * Math.min(1, aspect));
+
+    return {
+      centerE: (minE + maxE) * 0.5,
+      centerN: (minN + maxN) * 0.5,
+      rangeKm: rangeM / 1000,
+    };
   }
 
   private rebuildChartBitmap(): void {
@@ -278,20 +703,126 @@ export class ChartOverlay {
     this.setVisible(!this.visible);
   }
 
+  isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  setExpanded(open: boolean): void {
+    if (open && window.innerWidth < DESKTOP_MIN_WIDTH) return;
+    if (this.expanded === open) return;
+    this.expanded = open;
+    this.modalBackdrop.classList.toggle('open', open);
+    if (open) {
+      this.followPlayer = true;
+      this.selectedContactId = null;
+      this.lastRosterRenderMs = 0;
+      if (this.lastPlayer) {
+        this.panEast = this.lastPlayer.east;
+        this.panNorth = this.lastPlayer.north;
+      }
+    }
+    this.syncPresetButtons();
+    if (open && this.lastPlayer) {
+      this.renderExpanded(this.lastPlayer, this.lastWorld, this.lastContacts);
+    }
+  }
+
+  toggleExpanded(): void {
+    this.setExpanded(!this.expanded);
+  }
+
   zoomIn(): void {
+    if (this.expanded) {
+      this.fullLakeMode = false;
+      this.expandedRangeKm = Math.max(0.5, this.expandedRangeKm / 1.5);
+      this.syncPresetButtons();
+      return;
+    }
     this.rangeIdx = Math.max(0, this.rangeIdx - 1);
   }
 
   zoomOut(): void {
-    this.rangeIdx = Math.min(RANGES_KM.length - 1, this.rangeIdx + 1);
+    if (this.expanded) {
+      this.fullLakeMode = false;
+      const maxKm = Math.max(400, this.estimateFullLakeSpanKm() * 1.35);
+      this.expandedRangeKm = Math.min(maxKm, this.expandedRangeKm * 1.5);
+      this.syncPresetButtons();
+      return;
+    }
+    this.rangeIdx = Math.min(COMPACT_RANGES_KM.length - 1, this.rangeIdx + 1);
   }
 
   setRangeIdx(idx: number): void {
-    this.rangeIdx = Math.max(0, Math.min(RANGES_KM.length - 1, idx));
+    this.rangeIdx = Math.max(0, Math.min(COMPACT_RANGES_KM.length - 1, idx));
+  }
+
+  private mergeContacts(v: VesselSnapshot, world?: WorldSnapshot): ChartContact[] {
+    if (!world) return [];
+    const coupledBarges = new Set<string>();
+    for (const c of world.couplings ?? []) {
+      if (c.status === 'coupled' || c.status === 'warning') {
+        coupledBarges.add(c.bargeId);
+      }
+    }
+
+    const contacts: ChartContact[] = [];
+    const localIds = new Set<string>([v.id]);
+
+    for (const other of world.vessels) {
+      if (other.id === v.id) continue;
+      localIds.add(other.id);
+      const barge = isBargeId(other.id);
+      contacts.push({
+        id: other.id,
+        defId: other.defId,
+        ownerName: other.ownerName,
+        isNpc: Boolean(other.isNpc),
+        isSelf: false,
+        isBarge: barge,
+        suppressedBarge: barge || coupledBarges.has(other.id),
+        east: other.east,
+        north: other.north,
+        heading: other.heading,
+        sog: other.sog,
+        lengthM: other.lengthM,
+        beamM: other.beamM,
+        isGrounded: other.damage.isGrounded,
+        isBroken: other.damage.isBroken,
+      });
+    }
+
+    const aisList: readonly AisContactSnapshot[] = world.aisContacts ?? [];
+    for (const ais of aisList) {
+      if (ais.isSelf || ais.id === v.id) continue;
+      if (localIds.has(ais.id)) continue;
+      if (ais.netId !== undefined && localIds.has(`net:${ais.netId}`)) continue;
+      const barge = Boolean(ais.isBarge) || isBargeId(ais.id);
+      contacts.push({
+        id: ais.id,
+        defId: ais.defId,
+        ownerName: ais.ownerName,
+        isNpc: Boolean(ais.isNpc),
+        isSelf: false,
+        isBarge: barge,
+        suppressedBarge: barge || coupledBarges.has(ais.id),
+        east: ais.east,
+        north: ais.north,
+        heading: ais.cog,
+        sog: ais.sog,
+        lengthM: ais.lengthM,
+        beamM: ais.beamM,
+        isGrounded: Boolean(ais.isGrounded),
+        isBroken: false,
+      });
+    }
+
+    return contacts;
   }
 
   update(v: VesselSnapshot | undefined, world?: WorldSnapshot): void {
-    if (!this.visible || !v) return;
+    if (!v) return;
+    this.lastPlayer = v;
+    this.lastWorld = world;
 
     const last = this.trail[this.trail.length - 1];
     if (!last || Math.hypot(v.east - last[0], v.north - last[1]) >= 20) {
@@ -299,29 +830,102 @@ export class ChartOverlay {
       if (this.trail.length > 250) this.trail.shift();
     }
 
-    const rangeKm = RANGES_KM[this.rangeIdx]!;
-    const halfM = (rangeKm * 1000) / 2;
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, SIZE_PX, SIZE_PX);
+    if (!this.visible && !this.expanded) return;
+
+    const contacts = this.mergeContacts(v, world);
+    this.lastContacts = contacts;
+
+    if (this.visible) {
+      const rangeKm = COMPACT_RANGES_KM[this.rangeIdx]!;
+      this.renderChart(this.ctx, SIZE_PX, SIZE_PX, v.east, v.north, rangeKm, v, world, contacts, false);
+      this.rangeTxt.textContent = `${rangeKm} km`;
+    }
+
+    if (this.expanded) {
+      this.renderExpanded(v, world, contacts);
+    }
+  }
+
+  private renderExpanded(v: VesselSnapshot, world: WorldSnapshot | undefined, contacts: readonly ChartContact[]): void {
+    const cssW = Math.max(200, this.modalCanvasWrap.clientWidth || 640);
+    const cssH = Math.max(200, this.modalCanvasWrap.clientHeight || 520);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (this.modalCanvas.width !== targetW || this.modalCanvas.height !== targetH) {
+      this.modalCanvas.width = targetW;
+      this.modalCanvas.height = targetH;
+    }
+
+    this.modalCtx.save();
+    this.modalCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    let centerE = this.panEast;
+    let centerN = this.panNorth;
+    let rangeKm = this.expandedRangeKm;
+
+    if (this.fullLakeMode) {
+      const full = this.computeFullLakeView(cssW, cssH);
+      centerE = full.centerE;
+      centerN = full.centerN;
+      rangeKm = full.rangeKm;
+    } else if (this.followPlayer) {
+      centerE = v.east;
+      centerN = v.north;
+      this.panEast = centerE;
+      this.panNorth = centerN;
+    }
+
+    this.renderChart(this.modalCtx, cssW, cssH, centerE, centerN, rangeKm, v, world, contacts, true);
+    this.modalCtx.restore();
+
+    const now = performance.now();
+    if (now - this.lastRosterRenderMs >= 450) {
+      this.lastRosterRenderMs = now;
+      this.updateRoster(v, contacts);
+    }
+  }
+
+  private renderChart(
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    centerE: number,
+    centerN: number,
+    rangeKm: number,
+    v: VesselSnapshot,
+    world: WorldSnapshot | undefined,
+    contacts: readonly ChartContact[],
+    expanded: boolean,
+  ): void {
+    const minDim = Math.min(canvasW, canvasH);
+    const pxPerM = minDim / (rangeKm * 1000);
+    const halfWM = canvasW / (2 * pxPerM);
+    const halfHM = canvasH / (2 * pxPerM);
+    const viewMinE = centerE - halfWM;
+    const viewMaxE = centerE + halfWM;
+    const viewMinN = centerN - halfHM;
+    const viewMaxN = centerN + halfHM;
+
+    ctx.clearRect(0, 0, canvasW, canvasH);
     ctx.fillStyle = '#0d2a36';
-    ctx.fillRect(0, 0, SIZE_PX, SIZE_PX);
+    ctx.fillRect(0, 0, canvasW, canvasH);
 
     const toPx = (east: number, north: number): [number, number] => [
-      ((east - (v.east - halfM)) / (2 * halfM)) * SIZE_PX,
-      ((v.north + halfM - north) / (2 * halfM)) * SIZE_PX,
+      (east - centerE) * pxPerM + canvasW * 0.5,
+      (centerN - north) * pxPerM + canvasH * 0.5,
     ];
 
-    if (this.chartBitmap) {
-      const w = this.chartBitmap.width;
-      const h = this.chartBitmap.height;
-      const widthM = this.eastE - this.westE;
-      const heightM = this.northN - this.southN;
-      const sx = ((v.east - halfM - this.westE) / widthM) * w;
-      const sy = ((this.northN - (v.north + halfM)) / heightM) * h;
-      const sw = ((2 * halfM) / widthM) * w;
-      const sh = ((2 * halfM) / heightM) * h;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(this.chartBitmap, sx, sy, sw, sh, 0, 0, SIZE_PX, SIZE_PX);
+    // Bathymetry bitmap positioned in world coordinates (safe even when zoomed out to Full Lake).
+    if (this.chartBitmap && this.eastE > this.westE && this.northN > this.southN) {
+      const [dx0, dy0] = toPx(this.westE, this.northN);
+      const [dx1, dy1] = toPx(this.eastE, this.southN);
+      const dw = dx1 - dx0;
+      const dh = dy1 - dy0;
+      if (dw > 0.5 && dh > 0.5 && dx1 >= 0 && dx0 <= canvasW && dy1 >= 0 && dy0 <= canvasH) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(this.chartBitmap, 0, 0, this.chartBitmap.width, this.chartBitmap.height, dx0, dy0, dw, dh);
+      }
     }
 
     if (
@@ -330,10 +934,6 @@ export class ChartOverlay {
       this.shoreWalls.length > 0 ||
       this.bridgeLines.length > 0
     ) {
-      const viewMinE = v.east - halfM;
-      const viewMaxE = v.east + halfM;
-      const viewMinN = v.north - halfM;
-      const viewMaxN = v.north + halfM;
       const traceRing = (ring: readonly [number, number][]) => {
         ring.forEach(([east, north], i) => {
           const [px, py] = toPx(east, north);
@@ -348,9 +948,7 @@ export class ChartOverlay {
       ctx.strokeStyle = '#746b4c';
       ctx.lineWidth = 1;
       for (const poly of this.shorePolys) {
-        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) {
-          continue;
-        }
+        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) continue;
         ctx.beginPath();
         traceRing(poly.outer);
         for (const hole of poly.holes) traceRing(hole);
@@ -360,9 +958,7 @@ export class ChartOverlay {
       ctx.fillStyle = '#8d9490';
       ctx.strokeStyle = '#505654';
       for (const poly of this.structPolys) {
-        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) {
-          continue;
-        }
+        if (poly.maxE < viewMinE || poly.minE > viewMaxE || poly.maxN < viewMinN || poly.minN > viewMaxN) continue;
         ctx.beginPath();
         traceRing(poly.outer);
         for (const hole of poly.holes) traceRing(hole);
@@ -371,9 +967,7 @@ export class ChartOverlay {
       }
       ctx.strokeStyle = '#746b4c';
       for (const wall of this.shoreWalls) {
-        if (wall.maxE < viewMinE || wall.minE > viewMaxE || wall.maxN < viewMinN || wall.minN > viewMaxN) {
-          continue;
-        }
+        if (wall.maxE < viewMinE || wall.minE > viewMaxE || wall.maxN < viewMinN || wall.minN > viewMaxN) continue;
         ctx.beginPath();
         wall.pts.forEach(([east, north], i) => {
           const [px, py] = toPx(east, north);
@@ -383,9 +977,7 @@ export class ChartOverlay {
         ctx.stroke();
       }
       for (const br of this.bridgeLines) {
-        if (br.maxE < viewMinE || br.minE > viewMaxE || br.maxN < viewMinN || br.minN > viewMaxN) {
-          continue;
-        }
+        if (br.maxE < viewMinE || br.minE > viewMaxE || br.maxN < viewMinN || br.minN > viewMaxN) continue;
         const [ax, ay] = toPx(br.a[0], br.a[1]);
         const [bx, by] = toPx(br.b[0], br.b[1]);
         ctx.lineCap = 'butt';
@@ -422,11 +1014,7 @@ export class ChartOverlay {
     }
 
     // ENC buoys & beacons
-    if (rangeKm <= 12 && this.markerPts.length > 0) {
-      const viewMinE = v.east - halfM;
-      const viewMaxE = v.east + halfM;
-      const viewMinN = v.north - halfM;
-      const viewMaxN = v.north + halfM;
+    if (rangeKm <= (expanded ? 20 : 12) && this.markerPts.length > 0) {
       ctx.save();
       ctx.strokeStyle = '#101820';
       ctx.lineWidth = 0.7;
@@ -454,7 +1042,7 @@ export class ChartOverlay {
       ctx.restore();
     }
 
-    if (world?.locks) {
+    if (world?.locks && rangeKm <= 35) {
       this.drawLocksOverlay(ctx, world.locks, toPx);
     }
 
@@ -473,8 +1061,7 @@ export class ChartOverlay {
       ctx.restore();
     }
 
-    // Active hawser towlines (player & NPC) + non-player vessels (player's barge & AIS traffic).
-    const pxPerM = SIZE_PX / (2 * halfM);
+    // Active hawser towlines (player & NPC)
     for (const hawser of world?.couplings ?? []) {
       if (hawser.type !== 'hawser' || (hawser.status !== 'coupled' && hawser.status !== 'warning')) continue;
       const tug = world!.vessels.find((x) => x.id === hawser.tugId);
@@ -497,63 +1084,323 @@ export class ChartOverlay {
       ctx.restore();
     }
 
-    if (world) {
-      for (const other of world.vessels) {
-        if (other.id === v.id) continue;
-        const [ox, oy] = toPx(other.east, other.north);
-        const halfL = Math.max((other.lengthM / 2) * pxPerM, 4.5);
-        const halfB = Math.max((other.beamM / 2) * pxPerM, 2.0);
-        ctx.save();
-        ctx.translate(ox, oy);
-        ctx.rotate(other.heading);
-        ctx.fillStyle =
-          other.damage.isGrounded || other.damage.isBroken
-            ? '#e03a32'
-            : other.isNpc
-              ? '#35c9d8'
-              : '#9c4328';
-        ctx.strokeStyle = '#111820';
-        ctx.lineWidth = 1;
+    // Find hovered contact in expanded view
+    let hoveredId: string | null = null;
+    if (expanded && this.hoverPx) {
+      let bestD2 = 18 * 18;
+      for (const c of contacts) {
+        if (c.suppressedBarge) continue;
+        const [cx, cy] = toPx(c.east, c.north);
+        const d2 = (cx - this.hoverPx.x) ** 2 + (cy - this.hoverPx.y) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          hoveredId = c.id;
+        }
+      }
+    }
+
+    // Other vessels (human players, own barge, NPCs, full-lake AIS contacts)
+    for (const other of contacts) {
+      const [ox, oy] = toPx(other.east, other.north);
+      if (ox < -24 || ox > canvasW + 24 || oy < -24 || oy > canvasH + 24) continue;
+
+      const isOwnBarge = other.id === 'player-barge';
+      const isHumanPlayer = !other.isNpc && !isOwnBarge && !other.isBarge;
+      const minHalfL = expanded ? (isHumanPlayer ? 6 : 5) : 4.5;
+      const minHalfB = expanded ? (isHumanPlayer ? 3 : 2.2) : 2.0;
+      const halfL = Math.max((other.lengthM / 2) * pxPerM, minHalfL);
+      const halfB = Math.max((other.beamM / 2) * pxPerM, minHalfB);
+
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(other.heading);
+      ctx.fillStyle =
+        other.isGrounded || other.isBroken
+          ? '#e03a32'
+          : isOwnBarge
+            ? '#9c4328'
+            : isHumanPlayer
+              ? '#4be38a'
+              : '#35c9d8';
+      ctx.strokeStyle = '#111820';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -halfL);
+      ctx.lineTo(halfB, -halfL * 0.65);
+      ctx.lineTo(halfB, halfL);
+      ctx.lineTo(-halfB, halfL);
+      ctx.lineTo(-halfB, -halfL * 0.65);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      if (!other.isBarge && other.sog > 0.3) {
+        const leaderPx = Math.min(Math.max(other.sog * (expanded ? 1.1 : 0.8), 4), expanded ? 14 : 9);
+        ctx.strokeStyle = isHumanPlayer ? '#7af0ab' : '#7be6f0';
+        ctx.lineWidth = expanded ? 1.4 : 1.1;
         ctx.beginPath();
         ctx.moveTo(0, -halfL);
-        ctx.lineTo(halfB, -halfL * 0.65);
-        ctx.lineTo(halfB, halfL);
-        ctx.lineTo(-halfB, halfL);
-        ctx.lineTo(-halfB, -halfL * 0.65);
-        ctx.closePath();
-        ctx.fill();
+        ctx.lineTo(0, -halfL - leaderPx);
         ctx.stroke();
-        if (other.isNpc && !other.id.endsWith('-barge') && Math.hypot(other.u, other.v) > 0.3) {
-          const leaderPx = Math.min(Math.max(Math.hypot(other.u, other.v) * 0.8, 3), 9);
-          ctx.strokeStyle = '#7be6f0';
-          ctx.lineWidth = 1.1;
-          ctx.beginPath();
-          ctx.moveTo(0, -halfL);
-          ctx.lineTo(0, -halfL - leaderPx);
-          ctx.stroke();
-        }
+      }
+      ctx.restore();
+
+      if (expanded && other.id === this.selectedContactId) {
+        ctx.save();
+        ctx.strokeStyle = isHumanPlayer ? '#4be38a' : '#7be6f0';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(ox, oy, Math.max(halfL + 5, 11), 0, Math.PI * 2);
+        ctx.stroke();
         ctx.restore();
       }
     }
 
-    // Own-ship chevron centered in the chart.
+    // Own-ship chevron
+    const [ownX, ownY] = toPx(v.east, v.north);
+    if (ownX >= -20 && ownX <= canvasW + 20 && ownY >= -20 && ownY <= canvasH + 20) {
+      ctx.save();
+      ctx.translate(ownX, ownY);
+      ctx.rotate(v.heading);
+      ctx.fillStyle = v.damage.isGrounded ? '#e03a32' : '#d67a16';
+      ctx.strokeStyle = '#111820';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, expanded ? -10 : -8);
+      ctx.lineTo(expanded ? 6 : 5, expanded ? 7 : 6);
+      ctx.lineTo(0, expanded ? 4 : 3);
+      ctx.lineTo(expanded ? -6 : -5, expanded ? 7 : 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Expanded view callout labels & HUD overlays (scale bar + north indicator)
+    if (expanded) {
+      this.drawExpandedLabels(ctx, canvasW, canvasH, rangeKm, contacts, toPx, hoveredId, ownX, ownY);
+      this.drawScaleBar(ctx, canvasW, canvasH, pxPerM, rangeKm);
+    }
+  }
+
+  private drawExpandedLabels(
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    rangeKm: number,
+    contacts: readonly ChartContact[],
+    toPx: (east: number, north: number) => [number, number],
+    hoveredId: string | null,
+    ownX: number,
+    ownY: number,
+  ): void {
     ctx.save();
-    ctx.translate(SIZE_PX / 2, SIZE_PX / 2);
-    ctx.rotate(v.heading);
-    ctx.fillStyle = v.damage.isGrounded ? '#e03a32' : '#d67a16';
-    ctx.strokeStyle = '#111820';
-    ctx.lineWidth = 1.2;
+    ctx.textBaseline = 'middle';
+
+    // Subtle "YOU" tag when zoomed out or panned
+    if (
+      (!this.followPlayer || rangeKm >= 28) &&
+      ownX >= 0 &&
+      ownX <= canvasW &&
+      ownY >= 0 &&
+      ownY <= canvasH
+    ) {
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const label = 'YOU';
+      const tw = ctx.measureText(label).width + 10;
+      const lx = Math.round(ownX - tw * 0.5);
+      const ly = Math.round(ownY + 12);
+      ctx.fillStyle = 'rgba(18, 22, 28, 0.82)';
+      ctx.strokeStyle = 'rgba(214, 122, 22, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(lx, ly, tw, 16, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffd28a';
+      ctx.fillText(label, lx + 5, ly + 8.5);
+    }
+
+    for (const c of contacts) {
+      if (c.suppressedBarge) continue;
+      const [ox, oy] = toPx(c.east, c.north);
+      if (ox < -20 || ox > canvasW + 20 || oy < -20 || oy > canvasH + 20) continue;
+
+      const isHuman = !c.isNpc;
+      const isHovered = c.id === hoveredId || c.id === this.selectedContactId;
+      const vesselName = this.vesselDefs.get(c.defId)?.name ?? c.defId;
+      const sogStr = `${msToKn(c.sog).toFixed(1)} kn`;
+
+      if (isHuman) {
+        const name = c.ownerName?.trim() || 'Player';
+        const sub = `${vesselName} · ${sogStr}`;
+        ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const w1 = ctx.measureText(name).width + 14;
+        ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const w2 = ctx.measureText(sub).width;
+        const boxW = Math.ceil(Math.max(w1, w2) + 12);
+        const boxH = 30;
+        const bx = Math.round(ox + 10);
+        const by = Math.round(oy - boxH - 4);
+
+        ctx.fillStyle = 'rgba(8, 22, 30, 0.88)';
+        ctx.strokeStyle = 'rgba(75, 227, 138, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, boxW, boxH, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        // Green dot
+        ctx.fillStyle = '#4be38a';
+        ctx.beginPath();
+        ctx.arc(bx + 10, by + 10, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(name, bx + 17, by + 10.5);
+
+        ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#9fc0d4';
+        ctx.fillText(sub, bx + 6, by + 22.5);
+      } else if (rangeKm <= 30 || isHovered) {
+        const text = isHovered ? `${vesselName} · ${sogStr}` : vesselName;
+        ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const boxW = Math.ceil(ctx.measureText(text).width + 10);
+        const boxH = 17;
+        const bx = Math.round(ox + 8);
+        const by = Math.round(oy - boxH - 2);
+
+        ctx.fillStyle = isHovered ? 'rgba(10, 26, 38, 0.92)' : 'rgba(10, 22, 32, 0.72)';
+        ctx.strokeStyle = isHovered ? 'rgba(53, 201, 216, 0.85)' : 'rgba(53, 201, 216, 0.38)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, boxW, boxH, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ae6f0';
+        ctx.fillText(text, bx + 5, by + 9);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawScaleBar(
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    pxPerM: number,
+    rangeKm: number,
+  ): void {
+    const targetM = 90 / Math.max(pxPerM, 1e-6);
+    const niceStepsM = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000];
+    let barM = niceStepsM[0]!;
+    for (const s of niceStepsM) {
+      if (s <= targetM * 1.4) barM = s;
+    }
+    const barPx = barM * pxPerM;
+    const label = barM >= 1000 ? `${barM / 1000} km` : `${barM} m`;
+
+    ctx.save();
+    const x = 14;
+    const y = canvasH - 18;
+    ctx.fillStyle = 'rgba(8, 20, 30, 0.72)';
     ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(5, 6);
-    ctx.lineTo(0, 3);
-    ctx.lineTo(-5, 6);
+    ctx.roundRect(x - 6, y - 18, Math.max(barPx, 52) + 12, 26, 4);
+    ctx.fill();
+
+    ctx.strokeStyle = '#d8ebf7';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 4);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + barPx, y);
+    ctx.lineTo(x + barPx, y - 4);
+    ctx.stroke();
+
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#d8ebf7';
+    ctx.fillText(`${label} · view ${rangeKm >= 10 ? rangeKm.toFixed(0) : rangeKm.toFixed(1)} km`, x, y - 7);
+
+    // North arrow in top-right of map
+    const nx = canvasW - 22;
+    const ny = 24;
+    ctx.fillStyle = 'rgba(8, 20, 30, 0.72)';
+    ctx.beginPath();
+    ctx.arc(nx, ny, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#d8ebf7';
+    ctx.textAlign = 'center';
+    ctx.fillText('N', nx, ny + 1);
+    ctx.beginPath();
+    ctx.moveTo(nx, ny - 11);
+    ctx.lineTo(nx + 3.5, ny - 5);
+    ctx.lineTo(nx - 3.5, ny - 5);
     ctx.closePath();
     ctx.fill();
-    ctx.stroke();
     ctx.restore();
+  }
 
-    this.rangeTxt.textContent = `${rangeKm} km`;
+  private updateRoster(v: VesselSnapshot, contacts: readonly ChartContact[]): void {
+    const visibleContacts = contacts.filter((c) => !c.suppressedBarge);
+    const players: ChartContact[] = [];
+    const npcs: ChartContact[] = [];
+    for (const c of visibleContacts) {
+      if (c.isNpc) npcs.push(c);
+      else players.push(c);
+    }
+
+    const distOf = (c: ChartContact) => Math.hypot(c.east - v.east, c.north - v.north);
+    players.sort((a, b) => distOf(a) - distOf(b));
+    npcs.sort((a, b) => distOf(a) - distOf(b));
+
+    this.rosterCountEl.textContent = `${players.length}P · ${npcs.length} NPC`;
+
+    const formatRow = (c: ChartContact): string => {
+      const dE = c.east - v.east;
+      const dN = c.north - v.north;
+      const distNm = Math.hypot(dE, dN) / METERS_PER_NM;
+      const brgDeg = Math.round((((Math.atan2(dE, dN) * 180) / Math.PI) + 360) % 360) % 360;
+      const vesselName = this.vesselDefs.get(c.defId)?.name ?? c.defId;
+      const sogStr = `${msToKn(c.sog).toFixed(1)} kn`;
+      const posStr = `${String(brgDeg).padStart(3, '0')}° · ${distNm.toFixed(1)} nm`;
+      const selCls = c.id === this.selectedContactId ? ' selected' : '';
+      const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+      if (!c.isNpc) {
+        const uname = esc(c.ownerName?.trim() || 'Player');
+        return `<button type="button" class="chart-roster-row${selCls}" data-contact-id="${esc(c.id)}">
+          <div class="chart-roster-top"><span class="chart-roster-dot player"></span><span>${uname}</span></div>
+          <div class="chart-roster-meta">${esc(vesselName)}</div>
+          <div class="chart-roster-meta">${sogStr} · ${posStr}</div>
+        </button>`;
+      }
+      return `<button type="button" class="chart-roster-row${selCls}" data-contact-id="${esc(c.id)}">
+        <div class="chart-roster-top"><span class="chart-roster-dot npc"></span><span>${esc(vesselName)}</span></div>
+        <div class="chart-roster-meta">${sogStr} · ${posStr}</div>
+      </button>`;
+    };
+
+    const parts: string[] = [];
+    if (players.length > 0) {
+      parts.push(`<div class="chart-roster-sec">Players (${players.length})</div>`);
+      for (const p of players) parts.push(formatRow(p));
+    }
+    if (npcs.length > 0) {
+      parts.push(`<div class="chart-roster-sec">Traffic (${npcs.length})</div>`);
+      for (const n of npcs) parts.push(formatRow(n));
+    }
+    if (parts.length === 0) {
+      parts.push('<div class="chart-roster-empty">No other ships in this lake</div>');
+    }
+
+    const html = parts.join('');
+    if (html !== this.lastRosterSig) {
+      this.lastRosterSig = html;
+      this.rosterList.innerHTML = html;
+    }
   }
 
   private drawLocksOverlay(

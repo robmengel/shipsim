@@ -36,9 +36,10 @@ import {
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { Hud } from '../ui/Hud';
-import type { GameLaunchOptions } from '../ui/LandingPage';
+import { getSavedUsername, type GameLaunchOptions } from '../ui/LandingPage';
 import { LockHud } from '../ui/LockHud';
 import { Menu } from '../ui/Menu';
+import { ShipLabels } from '../ui/ShipLabels';
 import { assetUrl, bathymetryUrlForLake, CONFIG, LAKE_LABELS, type VesselChoice } from './config';
 import type { ShorelineData } from '../render/terrain/ShorelineMesh';
 import {
@@ -53,6 +54,7 @@ import { SimBridge, type VesselTarget } from './SimBridge';
 const VISUAL_RADIUS_DEG = 0.28;
 const RECENTER_DIST_M = 10_000;
 const SAVE_INTERVAL_MS = 20_000;
+const HEALTH_POLL_INTERVAL_MS = 30_000;
 
 async function loadJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -76,13 +78,16 @@ export class Game {
   private readonly cameraRig: CameraRig;
   private readonly bridge: SimBridge;
   private readonly vesselDefsByFile = new Map<string, VesselDefinition>();
+  private readonly vesselDefsById = new Map<string, VesselDefinition>();
   private readonly resolvedChoices = new Map<string, ResolvedVessel>();
   private fleet: NpcFleetEntry[] = [];
   private controls!: Controls;
   private hud!: Hud;
   private lockHud!: LockHud;
   private chart!: ChartOverlay;
+  private shipLabels!: ShipLabels;
   private menu!: Menu;
+  private healthPollTimer: number | null = null;
   private ports!: PortsFile;
   private currentChoice!: VesselChoice;
   private currentResolved!: ResolvedVessel;
@@ -117,7 +122,8 @@ export class Game {
         : launchOpts.mode === 'online'
           ? (launchOpts.serverUrl ?? null)
           : null;
-    this.bridge = new SimBridge(bridgeArg);
+    const username = launchOpts?.username ?? getSavedUsername();
+    this.bridge = new SimBridge(bridgeArg, username);
   }
 
   async start(): Promise<void> {
@@ -139,6 +145,7 @@ export class Game {
 
     for (const [url, def] of loadedDefs) {
       this.vesselDefsByFile.set(url, def);
+      this.vesselDefsById.set(def.id, def);
       this.scene.registerDefinition(def);
     }
 
@@ -235,7 +242,9 @@ export class Game {
       onLobby: () => this.returnToLobby(),
     });
     this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
+    this.shipLabels = new ShipLabels(this.hud.root);
     this.chart = new ChartOverlay(this.hud.root);
+    this.chart.setVesselDefs(this.vesselDefsById);
     if (window.innerWidth <= 600) this.chart.setVisible(false);
 
     const weathers = WEATHER_MENU_IDS.map((id) => WEATHER_PRESETS[id]);
@@ -283,6 +292,7 @@ export class Game {
       const online = this.bridge.isOnline;
       this.hud.setOnlineMode(online);
       this.menu.setOnlineMode(online);
+      this.syncHealthPolling(online);
     };
     syncOnlineUi();
     this.menu.setLoadSupported(!this.currentResolved.isPlaning);
@@ -290,6 +300,14 @@ export class Game {
       syncOnlineUi();
       if (!online) {
         this.hud.showNotice('Multiplayer server unreachable — switched to Single-Player');
+      }
+    };
+    this.bridge.onPlayerEvent = (ev) => {
+      const vesselName = this.vesselDefsById.get(ev.defId)?.name ?? ev.defId;
+      if (ev.kind === 'join') {
+        this.hud.showNotice(`● ${ev.username} joined (${vesselName})`);
+      } else {
+        this.hud.showNotice(`${ev.username} left`);
       }
     };
 
@@ -344,6 +362,7 @@ export class Game {
       this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
     }
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
+    this.chart.setLakeName(LAKE_LABELS[spawn.lake]);
     this.chart.setShoreline(null, this.currentGeo);
     this.chart.setBridges(spawn.lake, this.currentGeo);
     if (restore?.trail) this.chart.setTrail(restore.trail);
@@ -399,6 +418,7 @@ export class Game {
     }
     this.applyBathymetryWindow(tileCenter.lat, tileCenter.lon);
     this.lastSaveMs = performance.now();
+    if (this.bridge.isOnline) void this.pollServerHealth();
     return true;
   }
 
@@ -583,6 +603,9 @@ export class Game {
       case 'chart':
         this.chart.toggle();
         break;
+      case 'chartExpand':
+        this.chart.toggleExpanded();
+        break;
       case 'chartZoomIn':
         this.chart.zoomIn();
         break;
@@ -636,6 +659,17 @@ export class Game {
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
     this.lockHud.update(world?.locks, playerSnap);
     this.chart.update(playerSnap, world ?? undefined);
+    const vw = this.renderer.gl.domElement.clientWidth || window.innerWidth;
+    const vh = this.renderer.gl.domElement.clientHeight || window.innerHeight;
+    this.shipLabels.update(
+      vessels,
+      couplings,
+      this.vesselDefsById,
+      this.renderer.camera,
+      vw,
+      vh,
+      vessels.find((v) => v.id === 'player') ?? playerSnap,
+    );
     if (world && now - this.lastSaveMs >= SAVE_INTERVAL_MS) {
       this.saveSessionNow(now);
     }
@@ -678,7 +712,47 @@ export class Game {
     }
   }
 
+  private syncHealthPolling(online: boolean): void {
+    if (this.healthPollTimer !== null) {
+      window.clearInterval(this.healthPollTimer);
+      this.healthPollTimer = null;
+    }
+    if (!online) return;
+    void this.pollServerHealth();
+    this.healthPollTimer = window.setInterval(() => {
+      void this.pollServerHealth();
+    }, HEALTH_POLL_INTERVAL_MS);
+  }
+
+  private async pollServerHealth(): Promise<void> {
+    if (!this.bridge.isOnline) return;
+    const wsUrl = this.bridge.getActiveServerUrl();
+    if (!wsUrl) return;
+    let healthUrl: string;
+    try {
+      const u = new URL(wsUrl);
+      u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+      u.pathname = '/health';
+      u.search = '';
+      u.hash = '';
+      healthUrl = u.toString();
+    } catch {
+      return;
+    }
+    try {
+      const res = await fetch(healthUrl, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { playersByLake?: Partial<Record<LakeId, number>> };
+      if (data.playersByLake && typeof data.playersByLake === 'object') {
+        this.menu.setLakePlayerCounts(data.playersByLake);
+      }
+    } catch {
+      // Non-fatal: server health poll can fail transiently during reconnects.
+    }
+  }
+
   private returnToLobby(): void {
+    this.syncHealthPolling(false);
     if (this.bridge.isOnline) {
       this.bridge.leaveOnline();
     } else {

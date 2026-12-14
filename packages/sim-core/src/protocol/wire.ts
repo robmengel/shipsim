@@ -123,6 +123,7 @@ export interface CatalogEntryWireRecord {
   netId: number;
   vesselId: string;
   ownerActorId: string;
+  ownerName?: string;
   defId: string;
   lengthM: number;
   beamM: number;
@@ -539,11 +540,12 @@ export function encodeCatalogDelta(frame: CatalogDeltaFrame): ArrayBuffer {
     defBytes: encodeUtf8(u.defId),
     vesselBytes: encodeUtf8(u.vesselId),
     ownerBytes: encodeUtf8(u.ownerActorId),
+    ownerNameBytes: encodeUtf8(u.ownerName ?? ''),
   }));
 
   let totalLen = 10 + removed.length * 2;
   for (const s of encodedStrings) {
-    totalLen += 20 + s.defBytes.length + s.vesselBytes.length + s.ownerBytes.length;
+    totalLen += 21 + s.defBytes.length + s.vesselBytes.length + s.ownerBytes.length + s.ownerNameBytes.length;
   }
 
   const buf = new ArrayBuffer(totalLen);
@@ -572,7 +574,8 @@ export function encodeCatalogDelta(frame: CatalogDeltaFrame): ArrayBuffer {
     dv.setUint8(off + 17, strs.defBytes.length);
     dv.setUint8(off + 18, strs.vesselBytes.length);
     dv.setUint8(off + 19, strs.ownerBytes.length);
-    off += 20;
+    dv.setUint8(off + 20, strs.ownerNameBytes.length);
+    off += 21;
 
     u8.set(strs.defBytes, off);
     off += strs.defBytes.length;
@@ -580,6 +583,8 @@ export function encodeCatalogDelta(frame: CatalogDeltaFrame): ArrayBuffer {
     off += strs.vesselBytes.length;
     u8.set(strs.ownerBytes, off);
     off += strs.ownerBytes.length;
+    u8.set(strs.ownerNameBytes, off);
+    off += strs.ownerNameBytes.length;
   }
 
   for (let i = 0; i < removed.length; i++) {
@@ -603,7 +608,7 @@ export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
   const upserts: CatalogEntryWireRecord[] = new Array(upsertCount);
   let off = 10;
   for (let i = 0; i < upsertCount; i++) {
-    if (off + 20 > dv.byteLength) {
+    if (off + 21 > dv.byteLength) {
       throw new Error('Truncated S2C_CATALOG_DELTA record header');
     }
     const netId = dv.getUint16(off, true);
@@ -615,9 +620,10 @@ export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
     const defLen = dv.getUint8(off + 17);
     const vesselLen = dv.getUint8(off + 18);
     const ownerLen = dv.getUint8(off + 19);
-    off += 20;
+    const ownerNameLen = dv.getUint8(off + 20);
+    off += 21;
 
-    if (off + defLen + vesselLen + ownerLen > dv.byteLength) {
+    if (off + defLen + vesselLen + ownerLen + ownerNameLen > dv.byteLength) {
       throw new Error('Truncated S2C_CATALOG_DELTA string payload');
     }
     const defId = decodeUtf8(u8, off, defLen);
@@ -626,6 +632,8 @@ export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
     off += vesselLen;
     const ownerActorId = decodeUtf8(u8, off, ownerLen);
     off += ownerLen;
+    const ownerName = ownerNameLen > 0 ? decodeUtf8(u8, off, ownerNameLen) : undefined;
+    off += ownerNameLen;
 
     const loadId = WIRE_LOAD_IDS[entryFlags & 0x03] ?? 'loaded';
     const isNpc = (entryFlags & 0x04) !== 0;
@@ -636,6 +644,7 @@ export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
       netId,
       vesselId,
       ownerActorId,
+      ...(ownerName ? { ownerName } : {}),
       defId,
       lengthM,
       beamM,

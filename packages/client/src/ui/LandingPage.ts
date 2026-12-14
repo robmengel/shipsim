@@ -2,15 +2,26 @@
 // probing self-hosted Quick Tunnel /health status, and selecting vessel/harbor/load.
 
 import { LOAD_IDS, LOAD_PRESETS, type LoadConditionId } from '@shipsim/sim-core/sim/vessel/Loading';
+import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 import { CONFIG, LAKE_LABELS, type VesselChoice } from '../app/config';
 import { loadPersistedSession, type PersistedSession } from '../app/SessionStore';
 
 const LAST_MP_SERVER_KEY = 'shipsim:lastMpServer:v1';
+const MP_USERNAME_KEY = 'shipsim:mp-username';
+
+export function getSavedUsername(): string {
+  try {
+    return (localStorage.getItem(MP_USERNAME_KEY) ?? '').trim().slice(0, 16);
+  } catch {
+    return '';
+  }
+}
 
 export interface GameLaunchOptions {
   mode: 'solo' | 'online';
   serverUrl?: string;
+  username?: string;
   vesselChoiceId?: string;
   spawnId?: string;
   loadId?: LoadConditionId;
@@ -42,7 +53,10 @@ const LANDING_CSS = `
 .lp-input-row{display:flex;gap:6px}
 .lp-input{flex:1;min-width:0;background:rgba(7,16,25,.9);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:5px;padding:7px 9px;font:inherit;font-size:11.5px;outline:none;-webkit-user-select:text;user-select:text}
 .lp-input:focus{border-color:#3fa7e0}
+.lp-input.invalid{border-color:rgba(255,210,87,.65)}
+.lp-field-lbl{font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:#9fc3dc;margin-top:2px}
 .lp-hint{font-size:11px;color:#86a6bc;min-height:15px}
+.lp-hint.warn{color:#ffd257}
 .lp-btns{display:flex;flex-direction:column;gap:7px;margin-top:auto}
 .lp-btn{width:100%;border-radius:6px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:600;letter-spacing:.03em;cursor:pointer;border:1px solid rgba(160,200,230,.32);background:rgba(18,38,56,.9);color:#e6f2fa;transition:background .15s ease,border-color .15s ease}
 .lp-btn:hover:not(:disabled){background:rgba(32,64,92,.95);border-color:rgba(150,210,245,.6)}
@@ -128,15 +142,39 @@ function normalizeServerInput(raw: string): NormalizedEndpoint | null {
   }
 }
 
-async function probeHealth(healthUrl: string, timeoutMs = 3_500): Promise<{ ok: boolean; players: number }> {
+interface HealthProbeResult {
+  ok: boolean;
+  players: number;
+  playersByLake?: Partial<Record<LakeId, number>>;
+}
+
+async function probeHealth(healthUrl: string, timeoutMs = 3_500): Promise<HealthProbeResult> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(healthUrl, { cache: 'no-store', signal: ctrl.signal });
     if (!res.ok) return { ok: false, players: 0 };
-    const body = (await res.json()) as { ok?: unknown; players?: unknown };
+    const body = (await res.json()) as {
+      ok?: unknown;
+      players?: unknown;
+      playersByLake?: unknown;
+    };
     if (body && body.ok === true) {
-      return { ok: true, players: typeof body.players === 'number' ? body.players : 0 };
+      let playersByLake: Partial<Record<LakeId, number>> | undefined;
+      if (body.playersByLake && typeof body.playersByLake === 'object' && !Array.isArray(body.playersByLake)) {
+        const parsed: Partial<Record<LakeId, number>> = {};
+        for (const [k, v] of Object.entries(body.playersByLake as Record<string, unknown>)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            parsed[k as LakeId] = v;
+          }
+        }
+        playersByLake = parsed;
+      }
+      return {
+        ok: true,
+        players: typeof body.players === 'number' ? body.players : 0,
+        ...(playersByLake ? { playersByLake } : {}),
+      };
     }
     return { ok: false, players: 0 };
   } catch {
@@ -211,7 +249,7 @@ function buildSelect<T extends { id: string }>(
   return select;
 }
 
-export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptions> {
+export function showLandingPage(container: HTMLElement, initialServerUrl?: string): Promise<GameLaunchOptions> {
   return new Promise((resolve) => {
     const styleEl = document.createElement('style');
     styleEl.textContent = LANDING_CSS;
@@ -258,6 +296,9 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
                 <li>Auto-reconnect across network / tunnel handoffs</li>
               </ul>
               <div class="lp-mp-box">
+                <label class="lp-field-lbl" for="lp-mp-username">Username / Callsign (required)</label>
+                <input id="lp-mp-username" class="lp-input" data-slot="mp-username" type="text" maxlength="16" spellcheck="false" autocomplete="nickname" placeholder="Captain callsign (max 16 chars)" aria-label="Captain callsign" required />
+                <div class="lp-hint" data-slot="mp-user-hint"></div>
                 <div class="lp-input-row">
                   <input class="lp-input" data-slot="mp-input" type="text" spellcheck="false" autocomplete="off" placeholder="Paste invite link or wss://*.trycloudflare.com" aria-label="Multiplayer server URL or invite link" />
                   <button class="lp-btn mini" data-slot="mp-check" type="button">Check</button>
@@ -282,12 +323,16 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
 
     const soloBtns = root.querySelector('[data-slot="solo-btns"]') as HTMLElement;
     const mpBadge = root.querySelector('[data-slot="mp-badge"]') as HTMLElement;
+    const mpUserInput = root.querySelector('[data-slot="mp-username"]') as HTMLInputElement;
+    const mpUserHint = root.querySelector('[data-slot="mp-user-hint"]') as HTMLElement;
     const mpInput = root.querySelector('[data-slot="mp-input"]') as HTMLInputElement;
     const mpCheckBtn = root.querySelector('[data-slot="mp-check"]') as HTMLButtonElement;
     const mpHint = root.querySelector('[data-slot="mp-hint"]') as HTMLElement;
     const mpJoinBtn = root.querySelector('[data-slot="mp-join"]') as HTMLButtonElement;
     const topSelects = root.querySelector('[data-slot="top-selects"]') as HTMLElement;
     const bottomSelect = root.querySelector('[data-slot="bottom-select"]') as HTMLElement;
+
+    mpUserInput.value = getSavedUsername();
 
     const loads = LOAD_IDS.map((id) => LOAD_PRESETS[id]);
     const vesselSelect = buildSelect<VesselChoice>(
@@ -315,11 +360,53 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
     vesselSelect.addEventListener('change', syncLoadVisibility);
 
     let spawnSelect: HTMLSelectElement | null = null;
+    const spawnGroups = new Map<LakeId, HTMLOptGroupElement>();
+    let latestPlayersByLake: Partial<Record<LakeId, number>> = {};
     let loadedPorts: PortsFile | undefined;
     let persisted: PersistedSession | null = null;
     let verifiedWsUrl: string | null = null;
     let probeSeq = 0;
     let debounceTimer: number | null = null;
+
+    const getTrimmedUsername = () => mpUserInput.value.trim().slice(0, 16);
+
+    const saveUsername = () => {
+      const trimmed = getTrimmedUsername();
+      try {
+        if (trimmed) {
+          localStorage.setItem(MP_USERNAME_KEY, trimmed);
+        } else {
+          localStorage.removeItem(MP_USERNAME_KEY);
+        }
+      } catch {
+        // Ignore storage quota / privacy mode errors.
+      }
+    };
+
+    const syncMpJoinState = () => {
+      const username = getTrimmedUsername();
+      const hasUsername = username.length >= 1 && username.length <= 16;
+      mpJoinBtn.disabled = !verifiedWsUrl || !hasUsername;
+      if (!hasUsername) {
+        mpUserInput.classList.add('invalid');
+        mpUserHint.className = 'lp-hint warn';
+        mpUserHint.textContent = 'Enter a captain callsign (1–16 chars) to join multiplayer.';
+      } else {
+        mpUserInput.classList.remove('invalid');
+        mpUserHint.className = 'lp-hint';
+        mpUserHint.textContent = '';
+      }
+    };
+
+    const applyLakePlayerCounts = () => {
+      for (const [lake, grp] of spawnGroups) {
+        const baseLabel = LAKE_LABELS[lake] ?? lake;
+        const count = latestPlayersByLake[lake] ?? 0;
+        grp.label = count > 0 ? `${baseLabel} · ● ${count} online` : baseLabel;
+      }
+    };
+
+    syncMpJoinState();
 
     const finish = (opts: GameLaunchOptions) => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
@@ -366,6 +453,16 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
           initialSpawnId,
           (s) => LAKE_LABELS[s.lake] ?? s.lake,
         );
+        const labelToLake = new Map<string, LakeId>();
+        for (const s of ports.spawns) {
+          const baseLabel = LAKE_LABELS[s.lake] ?? s.lake;
+          if (!labelToLake.has(baseLabel)) labelToLake.set(baseLabel, s.lake);
+        }
+        for (const grp of Array.from(spawnSelect.querySelectorAll('optgroup'))) {
+          const lake = labelToLake.get(grp.label);
+          if (lake) spawnGroups.set(lake, grp);
+        }
+        applyLakePlayerCounts();
         bottomSelect.appendChild(spawnSelect);
 
         if (persisted) {
@@ -392,7 +489,9 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
     const runServerProbe = async (rawValue: string) => {
       const seq = ++probeSeq;
       verifiedWsUrl = null;
-      mpJoinBtn.disabled = true;
+      latestPlayersByLake = {};
+      applyLakePlayerCounts();
+      syncMpJoinState();
 
       if (!rawValue.trim()) {
         mpBadge.className = 'lp-badge warn';
@@ -422,7 +521,9 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
       if (status.ok) {
         verifiedWsUrl = norm.wsUrl;
         mpInput.value = norm.wsUrl;
-        mpJoinBtn.disabled = false;
+        latestPlayersByLake = status.playersByLake ?? {};
+        applyLakePlayerCounts();
+        syncMpJoinState();
         mpBadge.className = 'lp-badge online';
         mpBadge.textContent = `● ONLINE · ${status.players} ${status.players === 1 ? 'SHIP' : 'SHIPS'}`;
         mpHint.textContent = `Connected to ${norm.wsUrl}`;
@@ -434,12 +535,34 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
       } else {
         // Still allow manual join attempt if a valid URL was entered (e.g. custom WS proxy without /health).
         verifiedWsUrl = norm.wsUrl;
-        mpJoinBtn.disabled = false;
+        latestPlayersByLake = {};
+        applyLakePlayerCounts();
+        syncMpJoinState();
         mpBadge.className = 'lp-badge offline';
         mpBadge.textContent = '○ HOST OFFLINE';
         mpHint.textContent = `No /health response from ${norm.wsUrl} (host may be offline).`;
       }
     };
+
+    mpUserInput.addEventListener('input', () => {
+      saveUsername();
+      syncMpJoinState();
+    });
+
+    mpUserInput.addEventListener('change', () => {
+      saveUsername();
+      syncMpJoinState();
+    });
+
+    mpUserInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!mpJoinBtn.disabled) {
+          mpJoinBtn.click();
+        }
+      }
+    });
 
     mpCheckBtn.addEventListener('click', () => {
       void runServerProbe(mpInput.value);
@@ -473,7 +596,13 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
     mpJoinBtn.addEventListener('click', () => {
       const norm = normalizeServerInput(mpInput.value);
       const targetUrl = verifiedWsUrl ?? norm?.wsUrl;
-      if (!targetUrl) return;
+      const username = getTrimmedUsername();
+      if (!targetUrl || !username) {
+        syncMpJoinState();
+        if (!username) mpUserInput.focus();
+        return;
+      }
+      saveUsername();
       try {
         localStorage.setItem(LAST_MP_SERVER_KEY, targetUrl);
       } catch {
@@ -482,6 +611,7 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
       finish({
         mode: 'online',
         serverUrl: targetUrl,
+        username,
         vesselChoiceId: vesselSelect.value,
         spawnId: spawnSelect?.value ?? CONFIG.spawnId,
         loadId: isSelectedPlaning() ? 'loaded' : (loadSelect.value as LoadConditionId),
@@ -489,11 +619,19 @@ export function showLandingPage(container: HTMLElement): Promise<GameLaunchOptio
       });
     });
 
-    void detectInitialCandidateUrl().then((initialUrl) => {
-      if (initialUrl) {
-        mpInput.value = initialUrl;
+    if (initialServerUrl && initialServerUrl.trim()) {
+      mpInput.value = initialServerUrl.trim();
+      void runServerProbe(mpInput.value);
+      if (!getTrimmedUsername()) {
+        mpUserInput.focus();
       }
-      return runServerProbe(initialUrl);
-    });
+    } else {
+      void detectInitialCandidateUrl().then((initialUrl) => {
+        if (initialUrl) {
+          mpInput.value = initialUrl;
+        }
+        return runServerProbe(initialUrl);
+      });
+    }
   });
 }

@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeAisDigest,
+  decodeCatalogDelta,
   decodeClockPing,
   decodeClockPong,
   decodeControlIntent,
   decodeEnvLockState,
   decodeLocalSnapshot,
   encodeAisDigest,
+  encodeCatalogDelta,
   encodeClockPing,
   encodeClockPong,
   encodeControlIntent,
   encodeEnvLockState,
   encodeLocalSnapshot,
   OP_AIS_DIGEST,
+  OP_CATALOG_DELTA,
   OP_CLOCK_PING,
   OP_CLOCK_PONG,
   OP_CONTROL_INTENT,
@@ -165,6 +168,74 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
     expect(decoded.vessels[0]!.netId).toBe(12);
     expect(decoded.vessels[0]!.east).toBeCloseTo(-54_321.4, 1);
     expect(decoded.vessels[0]!.sog).toBeCloseTo(7.25, 2);
+  });
+
+  it('round-trips S2C_CATALOG_DELTA (0x12) with ownerName (up to 16 chars) and isNpc entries', () => {
+    const buf = encodeCatalogDelta({
+      serverTick: 456,
+      isBaseline: true,
+      upserts: [
+        {
+          netId: 3,
+          vesselId: 'a_1',
+          ownerActorId: 'a_1',
+          ownerName: 'Capt.Fitzgerald!',
+          defId: 'edmund-fitzgerald',
+          lengthM: 222.2,
+          beamM: 22.9,
+          draftM: 8.38,
+          loadId: 'loaded',
+          isNpc: false,
+          coupling: 'atb',
+          mateNetId: 4,
+        },
+        {
+          netId: 10,
+          vesselId: 'npc:huron-carrier',
+          ownerActorId: '',
+          defId: 'huron-carrier',
+          lengthM: 190.5,
+          beamM: 20.7,
+          draftM: 7.6,
+          loadId: 'half',
+          isNpc: true,
+        },
+      ],
+      removedNetIds: [99, 100],
+    });
+
+    expect(new DataView(buf).getUint8(0)).toBe(OP_CATALOG_DELTA);
+    // 10B header + (21B + 17 + 3 + 3 + 16) + (21B + 13 + 17 + 0 + 0) + 4B removed = 10 + 60 + 51 + 4 = 125B
+    expect(buf.byteLength).toBe(125);
+
+    const decoded = decodeCatalogDelta(buf);
+    expect(decoded.serverTick).toBe(456);
+    expect(decoded.isBaseline).toBe(true);
+    expect(decoded.upserts).toHaveLength(2);
+    expect(decoded.removedNetIds).toEqual([99, 100]);
+
+    const player = decoded.upserts[0]!;
+    expect(player.netId).toBe(3);
+    expect(player.vesselId).toBe('a_1');
+    expect(player.ownerActorId).toBe('a_1');
+    expect(player.ownerName).toBe('Capt.Fitzgerald!');
+    expect(player.defId).toBe('edmund-fitzgerald');
+    expect(player.lengthM).toBeCloseTo(222.2, 1);
+    expect(player.beamM).toBeCloseTo(22.9, 1);
+    expect(player.draftM).toBeCloseTo(8.38, 2);
+    expect(player.loadId).toBe('loaded');
+    expect(player.isNpc).toBe(false);
+    expect(player.coupling).toBe('atb');
+    expect(player.mateNetId).toBe(4);
+
+    const npc = decoded.upserts[1]!;
+    expect(npc.netId).toBe(10);
+    expect(npc.vesselId).toBe('npc:huron-carrier');
+    expect(npc.ownerActorId).toBe('');
+    expect(npc.ownerName).toBeUndefined();
+    expect(npc.defId).toBe('huron-carrier');
+    expect(npc.isNpc).toBe(true);
+    expect(npc.loadId).toBe('half');
   });
 
   it('SnapshotBuffer interpolates smoothly with Cubic Hermite and handles heading wrap-around', () => {
