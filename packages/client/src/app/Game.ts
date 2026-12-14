@@ -36,6 +36,7 @@ import {
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { Hud } from '../ui/Hud';
+import type { GameLaunchOptions } from '../ui/LandingPage';
 import { LockHud } from '../ui/LockHud';
 import { Menu } from '../ui/Menu';
 import { assetUrl, bathymetryUrlForLake, CONFIG, LAKE_LABELS, type VesselChoice } from './config';
@@ -66,13 +67,14 @@ interface ResolvedVessel {
   maxRpm: number;
   unitLength: number;
   focusForwardM: number;
+  isPlaning: boolean;
 }
 
 export class Game {
   private readonly renderer: Renderer;
   private readonly scene: SceneManager;
   private readonly cameraRig: CameraRig;
-  private readonly bridge = new SimBridge();
+  private readonly bridge: SimBridge;
   private readonly vesselDefsByFile = new Map<string, VesselDefinition>();
   private readonly resolvedChoices = new Map<string, ResolvedVessel>();
   private fleet: NpcFleetEntry[] = [];
@@ -102,10 +104,20 @@ export class Game {
   private paused = false;
   private lastFrame = performance.now();
 
-  constructor(private readonly container: HTMLElement) {
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly launchOpts?: GameLaunchOptions,
+  ) {
     this.renderer = new Renderer(container);
     this.scene = new SceneManager(this.renderer.gl);
     this.cameraRig = new CameraRig(this.renderer.camera, this.renderer.gl.domElement);
+    const bridgeArg =
+      launchOpts === undefined
+        ? undefined
+        : launchOpts.mode === 'online'
+          ? (launchOpts.serverUrl ?? null)
+          : null;
+    this.bridge = new SimBridge(bridgeArg);
   }
 
   async start(): Promise<void> {
@@ -120,7 +132,9 @@ export class Game {
 
     const [loadedDefs, ports] = await Promise.all([
       Promise.all([...fileUrls].map(async (url) => [url, await loadJson<VesselDefinition>(url)] as const)),
-      loadJson<PortsFile>(CONFIG.portsFile),
+      this.launchOpts?.preloadedPorts
+        ? Promise.resolve(this.launchOpts.preloadedPorts)
+        : loadJson<PortsFile>(CONFIG.portsFile),
     ]);
 
     for (const [url, def] of loadedDefs) {
@@ -151,6 +165,7 @@ export class Game {
           maxRpm: Math.max(...tug.driveUnits.map((d) => d.propeller.maxRpm)),
           unitLength: isHawser ? 185 : 162,
           focusForwardM: isHawser ? 0 : 45,
+          isPlaning: false,
         });
       } else if (choice.file) {
         const def = this.vesselDefsByFile.get(choice.file);
@@ -163,13 +178,20 @@ export class Game {
           maxRpm: Math.max(...def.driveUnits.map((d) => d.propeller.maxRpm)),
           unitLength: def.dimensions.length,
           focusForwardM: 0,
+          isPlaning: def.hullType === 'planing' || def.planing?.regime === 'planing',
         });
       }
     }
 
-    const restored = loadPersistedSession(CONFIG.vessels, ports.spawns);
+    if (this.launchOpts?.mode === 'solo' && this.launchOpts.resumeSaved === false) {
+      clearPersistedSession();
+    }
+    const shouldRestore = !this.bridge.isOnline && (this.launchOpts?.resumeSaved ?? true);
+    const restored = shouldRestore ? loadPersistedSession(CONFIG.vessels, ports.spawns) : null;
+
+    const requestedVesselId = restored?.vesselChoiceId ?? this.launchOpts?.vesselChoiceId;
     const initialChoice =
-      (restored ? CONFIG.vessels.find((v) => v.id === restored.vesselChoiceId) : undefined) ??
+      (requestedVesselId ? CONFIG.vessels.find((v) => v.id === requestedVesselId) : undefined) ??
       CONFIG.vessels.find((v) => v.id === CONFIG.defaultVesselId) ??
       CONFIG.vessels[0];
     const resolved = initialChoice ? this.resolvedChoices.get(initialChoice.id) : undefined;
@@ -177,8 +199,9 @@ export class Game {
     this.currentChoice = initialChoice;
     this.currentResolved = resolved;
 
+    const requestedSpawnId = restored?.spawnId ?? this.launchOpts?.spawnId;
     const spawn =
-      (restored ? ports.spawns.find((s) => s.id === restored.spawnId) : undefined) ??
+      (requestedSpawnId ? ports.spawns.find((s) => s.id === requestedSpawnId) : undefined) ??
       ports.spawns.find((s) => s.id === CONFIG.spawnId) ??
       ports.spawns[0];
     if (!spawn) throw new Error('No spawn points defined');
@@ -194,6 +217,8 @@ export class Game {
       this.currentLoadId = restored.loadId;
       this.currentWaterLevelId = restored.waterLevelId;
       this.currentWaterLevelM = WATER_LEVEL_BY_ID[restored.waterLevelId].offsetM;
+    } else if (this.launchOpts?.loadId) {
+      this.currentLoadId = this.launchOpts.loadId;
     }
 
     this.cameraRig.setVesselLength(resolved.unitLength);
@@ -206,6 +231,8 @@ export class Game {
       onRudder: (rad) => this.controls.setRudder(rad),
       onThruster: (val) => this.controls.setTouchThruster(val),
       onAction: (a) => this.controls.triggerAction(a),
+      onInvite: () => this.copyInviteLink(),
+      onLobby: () => this.returnToLobby(),
     });
     this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
     this.chart = new ChartOverlay(this.hud.root);
@@ -251,6 +278,20 @@ export class Game {
         onReset: () => this.resetVoyage(),
       },
     );
+
+    const syncOnlineUi = () => {
+      const online = this.bridge.isOnline;
+      this.hud.setOnlineMode(online);
+      this.menu.setOnlineMode(online);
+    };
+    syncOnlineUi();
+    this.menu.setLoadSupported(!this.currentResolved.isPlaning);
+    this.bridge.onModeChanged = (online) => {
+      syncOnlineUi();
+      if (!online) {
+        this.hud.showNotice('Multiplayer server unreachable — switched to Single-Player');
+      }
+    };
 
     window.addEventListener('pagehide', () => this.saveSessionNow());
     window.addEventListener('beforeunload', () => this.saveSessionNow());
@@ -445,6 +486,7 @@ export class Game {
     this.currentResolved = resolved;
     this.controls.setMaxRudder(resolved.maxRudder);
     this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
+    this.menu.setLoadSupported(!resolved.isPlaning);
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.controls.reset();
@@ -591,7 +633,7 @@ export class Game {
         }
       }
     }
-    this.hud.update(world, playerSnap, this.cameraRig.mode);
+    this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
     this.lockHud.update(world?.locks, playerSnap);
     this.chart.update(playerSnap, world ?? undefined);
     if (world && now - this.lastSaveMs >= SAVE_INTERVAL_MS) {
@@ -618,7 +660,35 @@ export class Game {
     }
   }
 
+  private copyInviteLink(): void {
+    const wsUrl = this.bridge.getActiveServerUrl();
+    if (!wsUrl) {
+      this.hud.showNotice('No active multiplayer server URL');
+      return;
+    }
+    const shareBase = `${window.location.origin}${window.location.pathname}`;
+    const link = `${shareBase}?server=${encodeURIComponent(wsUrl)}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(link)
+        .then(() => this.hud.showNotice('Multiplayer invite link copied to clipboard'))
+        .catch(() => this.hud.showNotice(`Invite URL: ${link}`, 7000));
+    } else {
+      this.hud.showNotice(`Invite URL: ${link}`, 7000);
+    }
+  }
+
+  private returnToLobby(): void {
+    if (this.bridge.isOnline) {
+      this.bridge.leaveOnline();
+    } else {
+      this.saveSessionNow();
+    }
+    window.location.href = window.location.pathname;
+  }
+
   private saveSessionNow(now = performance.now()): void {
+    if (this.bridge.isOnline) return;
     const world = this.bridge.latest;
     if (!world || world.vessels.length === 0) return;
     const saved = savePersistedSession({

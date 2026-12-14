@@ -78,7 +78,8 @@ export const WATER_LEVEL_BY_ID: Record<WaterLevelId, WaterLevelPreset> = Object.
 /** Returns a derived VesselDefinition adjusted for the requested cargo/ballast load condition. */
 export function applyLoadCondition(baseDef: VesselDefinition, loadId: LoadConditionId): VesselDefinition {
   const designDraft = baseDef.dimensions.designDraft ?? baseDef.dimensions.draft;
-  if (loadId === 'loaded') {
+  const isPlaning = baseDef.hullType === 'planing' || baseDef.planing?.regime === 'planing';
+  if (loadId === 'loaded' || isPlaning) {
     return {
       ...baseDef,
       dimensions: { ...baseDef.dimensions, designDraft },

@@ -10,6 +10,7 @@ export interface VesselChoice {
   id: string;
   label: string;
   file?: string;
+  planing?: boolean;
   tugBarge?: {
     tugFile: string;
     bargeFile: string;
@@ -59,7 +60,7 @@ export const CONFIG = {
         hawserLengthM: 90,
       },
     },
-    { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json') },
+    { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json'), planing: true },
   ] satisfies VesselChoice[],
   defaultVesselId: SIM_CONSTANTS.defaultVesselId,
   portsFile: assetUrl('data/ports/ports.json'),

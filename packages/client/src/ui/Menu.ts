@@ -73,6 +73,9 @@ export class Menu {
   readonly weatherSelect: HTMLSelectElement;
   readonly loadSelect: HTMLSelectElement;
   readonly waterLevelSelect: HTMLSelectElement;
+  private readonly pairRow: HTMLElement;
+  private onlineMode = false;
+  private loadSupported = true;
 
   constructor(
     slot: HTMLElement,
@@ -120,6 +123,7 @@ export class Menu {
     const pair = document.createElement('div');
     pair.className = 'select-pair';
     slot.appendChild(pair);
+    this.pairRow = pair;
 
     this.loadSelect = makeSelect(
       pair,
@@ -154,5 +158,29 @@ export class Menu {
 
   setSelectedSpawn(spawnId: string): void {
     this.spawnSelect.value = spawnId;
+  }
+
+  setOnlineMode(online: boolean): void {
+    this.onlineMode = online;
+    this.syncRowVisibility();
+  }
+
+  setLoadSupported(supported: boolean): void {
+    this.loadSupported = supported;
+    this.syncRowVisibility();
+  }
+
+  private syncRowVisibility(): void {
+    const showWater = !this.onlineMode;
+    const showLoad = this.loadSupported;
+    this.weatherSelect.style.display = this.onlineMode ? 'none' : '';
+    this.waterLevelSelect.style.display = showWater ? '' : 'none';
+    this.loadSelect.style.display = showLoad ? '' : 'none';
+    if (!showWater && !showLoad) {
+      this.pairRow.style.display = 'none';
+    } else {
+      this.pairRow.style.display = '';
+      this.pairRow.style.gridTemplateColumns = showWater && showLoad ? '' : '1fr';
+    }
   }
 }

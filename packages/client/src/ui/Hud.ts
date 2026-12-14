@@ -11,6 +11,8 @@ export interface HudCallbacks {
   onRudder?: (rad: number) => void;
   onThruster?: (val: number | null) => void;
   onAction?: (action: UiAction) => void;
+  onInvite?: () => void;
+  onLobby?: () => void;
 }
 
 const CSS = `
@@ -194,6 +196,8 @@ export class Hud {
   private readonly timeBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly couplingBtn: HTMLButtonElement;
+  private readonly inviteBtn: HTMLButtonElement;
+  private isOnline = false;
   private readonly rudderFill: HTMLElement;
   private readonly rudderCmd: HTMLElement;
   private readonly rudderVal: HTMLElement;
@@ -244,8 +248,13 @@ export class Hud {
     makeButton('MAP', 'btn', actions, () => cb.onAction?.('chart'));
     this.couplingBtn = makeButton('PIN', 'btn warn-btn', actions, () => cb.onAction?.('toggleCoupling'));
     this.couplingBtn.style.display = 'none';
+    this.inviteBtn = makeButton('INVITE', 'btn warn-btn', actions, () => cb.onInvite?.());
+    this.inviteBtn.title = 'Copy multiplayer invite link';
+    this.inviteBtn.style.display = 'none';
     const resetTopBtn = makeButton('↺', 'btn', actions, () => cb.onAction?.('reset'));
     resetTopBtn.title = 'Reset voyage & clear saved state (R)';
+    const lobbyBtn = makeButton('LOBBY', 'btn', actions, () => cb.onLobby?.());
+    lobbyBtn.title = 'Return to mode selection lobby';
     makeButton('?', 'btn', actions, () => cb.onAction?.('help'));
 
     const isCompact = () => window.innerWidth <= 768 || window.innerHeight <= 540;
@@ -361,17 +370,15 @@ export class Hud {
   }
 
   setOnlineMode(online: boolean): void {
+    this.isOnline = online;
     this.timeBtn.disabled = online;
     this.pauseBtn.disabled = online;
-    this.timeBtn.style.opacity = online ? '0.45' : '';
-    this.pauseBtn.style.opacity = online ? '0.45' : '';
-    this.timeBtn.style.pointerEvents = online ? 'none' : '';
-    this.pauseBtn.style.pointerEvents = online ? 'none' : '';
-    this.timeBtn.title = online ? 'Time scale disabled in online mode' : '';
-    this.pauseBtn.title = online ? 'Pause disabled in online mode' : '';
+    this.timeBtn.style.display = online ? 'none' : '';
+    this.pauseBtn.style.display = online ? 'none' : '';
+    this.inviteBtn.style.display = online ? '' : 'none';
   }
 
-  update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string): void {
+  update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, pingMs = 0): void {
     if (!world || !v) return;
 
     const rotDegMin = radToDeg(v.r) * 60;
@@ -495,9 +502,17 @@ export class Hud {
     const hh = String(Math.floor(t / 3600)).padStart(2, '0');
     const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
     const ss = String(t % 60).padStart(2, '0');
-    this.status.innerHTML = `
-      <div>${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
-      <div class="lbl">cam: ${cameraMode}</div>`;
+    if (this.isOnline) {
+      const shipCount = world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
+      const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
+      this.status.innerHTML = `
+        <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}${pingTag}</div>
+        <div class="lbl">${hh}:${mm}:${ss} · cam: ${cameraMode}</div>`;
+    } else {
+      this.status.innerHTML = `
+        <div>SOLO · ${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
+        <div class="lbl">cam: ${cameraMode}</div>`;
+    }
     this.camBtn.textContent = `CAM:${cameraMode.slice(0, 3).toUpperCase()}`;
     this.timeBtn.textContent = `${world.timeScale}×`;
     this.pauseBtn.textContent = world.paused ? '▶' : '⏸';

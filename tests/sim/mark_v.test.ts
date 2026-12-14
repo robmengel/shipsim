@@ -149,13 +149,16 @@ describe('US Navy Mark V SOC (82 ft · 50 kt Planing Hull)', () => {
     expect(minPortRoll).toBeLessThan(-0.12);
   });
 
-  it('supports load conditions, fits Chicago & Soo locks, survives rough waves, and builds valid 3D mesh', () => {
+  it('keeps design draft across load conditions, fits Chicago & Soo locks, survives rough waves, and builds valid 3D mesh', () => {
     const ballastDef = applyLoadCondition(markVDef, 'ballast');
     const loadedDef = applyLoadCondition(markVDef, 'loaded');
     const heavyDef = applyLoadCondition(markVDef, 'heavy');
 
-    expect(ballastDef.dimensions.draft).toBeLessThan(loadedDef.dimensions.draft);
-    expect(ballastDef.dimensions.blockCoefficient).toBeLessThan(markVDef.dimensions.blockCoefficient);
+    expect(ballastDef.dimensions.draft).toBe(markVDef.dimensions.draft);
+    expect(loadedDef.dimensions.draft).toBe(markVDef.dimensions.draft);
+    expect(heavyDef.dimensions.draft).toBe(markVDef.dimensions.draft);
+    expect(ballastDef.dimensions.blockCoefficient).toBe(markVDef.dimensions.blockCoefficient);
+    expect(heavyDef.dimensions.blockCoefficient).toBe(markVDef.dimensions.blockCoefficient);
 
     const runTopKn = (d: VesselDefinition): number => {
       const b = new Vessel(d.id, d, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
@@ -166,8 +169,8 @@ describe('US Navy Mark V SOC (82 ft · 50 kt Planing Hull)', () => {
     const ballastKn = runTopKn(ballastDef);
     const loadedKn = runTopKn(loadedDef);
     const heavyKn = runTopKn(heavyDef);
-    expect(ballastKn).toBeGreaterThan(loadedKn);
-    expect(loadedKn).toBeGreaterThan(heavyKn);
+    expect(ballastKn).toBeCloseTo(loadedKn, 6);
+    expect(heavyKn).toBeCloseTo(loadedKn, 6);
 
     const chicagoLocks = new LockSystem(CHICAGO_LOCK_CONFIG);
     const sooLocks = new LockSystem(SOO_LOCK_CONFIG);

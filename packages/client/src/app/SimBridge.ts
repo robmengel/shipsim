@@ -115,6 +115,7 @@ export class SimBridge {
   private controlSeq = 0;
   private onlineConnectGen = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeServerUrl: string | null = null;
   private onlineSessionToken: string | null = null;
   private onlineLake: LakeId = 'stclair';
   private onlineDefId?: string;
@@ -122,6 +123,7 @@ export class SimBridge {
   private onlineLoadId?: LoadConditionId;
   private savedInit: SavedInitCall | null = null;
   onWaveField: (info: WaveFieldInfo) => void = () => {};
+  onModeChanged?: (isOnline: boolean) => void;
 
   constructor(wsUrl?: string | null) {
     if (wsUrl !== undefined) {
@@ -150,6 +152,21 @@ export class SimBridge {
     return this.mpEnabled;
   }
 
+  getActiveServerUrl(): string | null {
+    return this.activeServerUrl ?? this.explicitWsUrl;
+  }
+
+  getPingMs(): number {
+    return this.wsTransport?.clockSync.getMinRttMs() ?? 0;
+  }
+
+  leaveOnline(): void {
+    this.clearReconnectTimer();
+    this.wsTransport?.leave();
+    this.wsTransport = null;
+    this.activeServerUrl = null;
+  }
+
   private ensureWorkerTransport(): WorkerSessionTransport {
     if (!this.workerTransport) {
       this.workerTransport = new WorkerSessionTransport();
@@ -176,7 +193,9 @@ export class SimBridge {
     this.clearReconnectTimer();
     this.wsTransport?.disconnect();
     this.wsTransport = null;
+    this.activeServerUrl = null;
     this.mpEnabled = false;
+    this.onModeChanged?.(false);
     const worker = this.ensureWorkerTransport();
     if (!this.savedInit) {
       return Promise.resolve({ waveComponents: [], hsM: 0, seed: 0 });
@@ -237,6 +256,7 @@ export class SimBridge {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          this.activeServerUrl = wsUrl;
           resolve(info);
         }
         this.onWaveField(info);

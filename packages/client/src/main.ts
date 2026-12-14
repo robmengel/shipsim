@@ -1,11 +1,27 @@
-// Entry point: boots the Game and attaches it to #app.
+// Entry point: shows mode-selection landing page (unless deep-linked) and boots Game into #app.
 
 import { Game } from './app/Game';
+import { hasDirectLaunchParams, showLandingPage } from './ui/LandingPage';
 
 const container = document.getElementById('app');
 if (!container) throw new Error('#app not found');
 
-new Game(container).start().catch((err: unknown) => {
+async function boot(root: HTMLElement): Promise<void> {
+  if (hasDirectLaunchParams()) {
+    await new Game(root).start();
+    return;
+  }
+
+  const opts = await showLandingPage(root);
+  const nextQuery =
+    opts.mode === 'online' && opts.serverUrl
+      ? `?server=${encodeURIComponent(opts.serverUrl)}`
+      : '?solo=1';
+  window.history.replaceState(null, '', `${window.location.pathname}${nextQuery}`);
+  await new Game(root, opts).start();
+}
+
+boot(container).catch((err: unknown) => {
   console.error(err);
   container.innerHTML = `<pre style="color:#f88;padding:20px">Failed to start: ${String(err)}</pre>`;
 });
