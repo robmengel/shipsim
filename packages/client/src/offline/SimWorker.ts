@@ -1,7 +1,19 @@
 /// <reference lib="webworker" />
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
-import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig, WorkerToMain } from '@shipsim/sim-core/shared/messages';
+import {
+  decodeControlIntent,
+  encodeLocalSnapshot,
+  OP_CONTROL_INTENT,
+} from '@shipsim/sim-core';
+import type {
+  BinarySnapshotMeta,
+  MainToWorker,
+  NpcFleetEntry,
+  SpawnSpec,
+  TugBargeSpawnConfig,
+  WorkerToMain,
+} from '@shipsim/sim-core/shared/messages';
 import type { LoadConditionId, SavedWorldState } from '@shipsim/sim-core/shared/types';
 import { HttpBathymetrySource } from '../app/HttpBathymetrySource';
 import { TileLoader } from '@shipsim/sim-core/sim/bathymetry/TileLoader';
@@ -16,7 +28,11 @@ const POST_INTERVAL_MS = 1000 / 60;
 const TILE_RADIUS_DEG = 0.28;
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
-const post = (msg: WorkerToMain): void => ctx.postMessage(msg);
+const post = (msg: WorkerToMain, transfer?: Transferable[]): void =>
+  transfer ? ctx.postMessage(msg, transfer) : ctx.postMessage(msg);
+
+let serverTick = 0;
+let lastAckSeq = 0;
 
 let world: World | null = null;
 let tileLoader: TileLoader | null = null;
@@ -73,7 +89,16 @@ function build(restoreState?: SavedWorldState): void {
   stepper.reset();
 }
 
-ctx.onmessage = async (e: MessageEvent<MainToWorker>) => {
+ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
+  if (e.data instanceof ArrayBuffer) {
+    const dv = new DataView(e.data);
+    if (dv.byteLength >= 12 && dv.getUint8(0) === OP_CONTROL_INTENT) {
+      const intent = decodeControlIntent(e.data);
+      lastAckSeq = intent.seq;
+      world?.setControls(PLAYER_ID, intent.input);
+    }
+    return;
+  }
   const msg = e.data;
   try {
     switch (msg.type) {
@@ -241,7 +266,91 @@ function loop(): void {
       const { lat, lon } = world.geo.toLatLon(player.state.east, player.state.north);
       tileLoader.ensureAround(lat, lon, TILE_RADIUS_DEG);
     }
-    post({ type: 'snapshot', snapshot: world.snapshot(timeScale, paused) });
+    const snap = world.snapshot(timeScale, paused);
+    const idToNetId = new Map<string, number>();
+    const wireVessels = snap.vessels.map((v, idx) => {
+      const netId = idx + 1;
+      idToNetId.set(v.id, netId);
+      const flags =
+        (v.damage.isGrounded ? 0x01 : 0) |
+        (v.damage.isBroken ? 0x02 : 0) |
+        (v.damage.isSunk ? 0x04 : 0) |
+        (v.damage.girderHogging ? 0x08 : 0);
+      return {
+        netId,
+        east: v.east,
+        north: v.north,
+        heading: v.heading,
+        u: v.u,
+        v: v.v,
+        r: v.r,
+        heave: v.heave,
+        surfaceY: v.surfaceY,
+        pitch: v.pitch,
+        roll: v.roll,
+        rpm0: v.rpm[0] ?? 0,
+        rpm1: v.rpm[1] ?? 0,
+        rudder0: v.rudder[0] ?? 0,
+        thruster: v.thruster,
+        cmdThrottle: v.input.throttle,
+        cmdRudderNorm: v.input.rudder,
+        stateFlags: flags,
+        hullIntegrity: v.damage.hullIntegrity,
+        floodFraction: v.damage.floodFraction,
+        girderStress: v.damage.girderStress,
+      };
+    });
+    const wireCouplings = snap.couplings.map((c) => ({
+      tugNetId: idToNetId.get(c.tugId) ?? 0,
+      bargeNetId: idToNetId.get(c.bargeId) ?? 0,
+      type: c.type,
+      status: c.status,
+      loadRatio: c.loadRatio,
+      relPitchRad: c.relPitchRad,
+      fatigue: c.fatigue,
+    }));
+    const frame = encodeLocalSnapshot({
+      lake: world.lake,
+      serverTick: ++serverTick,
+      simTimeMs: Math.round(snap.simTime * 1000),
+      lastAckSeq,
+      localHsM: snap.hsM,
+      vessels: wireVessels,
+      couplings: wireCouplings,
+    });
+    const meta: BinarySnapshotMeta = {
+      timeScale: snap.timeScale,
+      paused: snap.paused,
+      weatherId: snap.weatherId,
+      windKn: snap.windKn,
+      windFromDeg: snap.windFromDeg,
+      waterLevelM: snap.waterLevelM,
+      loadId: snap.loadId,
+      vessels: snap.vessels.map((v, idx) => ({
+        netId: idx + 1,
+        id: v.id,
+        defId: v.defId,
+        lengthM: v.lengthM,
+        beamM: v.beamM,
+        ...(v.isNpc ? { isNpc: true } : {}),
+        lat: v.lat,
+        lon: v.lon,
+        sog: v.sog,
+        cog: v.cog,
+        draft: v.draft,
+        depth: v.depth,
+        ukc: v.ukc,
+        squat: v.squat,
+        structuralFatigue: v.damage.structuralFatigue,
+      })),
+      couplings: snap.couplings.map((c) => ({
+        forceN: c.forceN,
+        ...(c.hawserLengthM !== undefined ? { hawserLengthM: c.hawserLengthM } : {}),
+        ...(c.hawserSpanM !== undefined ? { hawserSpanM: c.hawserSpanM } : {}),
+      })),
+      ...(snap.locks ? { locks: snap.locks } : {}),
+    };
+    post({ type: 'binarySnapshot', frame, meta }, [frame]);
   }
   setTimeout(loop, POST_INTERVAL_MS);
 }

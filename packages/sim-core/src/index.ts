@@ -8,3 +8,5 @@ export { LAKE_LABELS, SIM_CONSTANTS } from './shared/constants';
 export * from './shared/units';
 export * from './shared/types';
 export * from './shared/messages';
+export * from './protocol/wire';
+export * from './protocol/SimSessionTransport';

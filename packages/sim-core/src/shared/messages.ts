@@ -79,8 +79,40 @@ export type MainToWorker =
   | { type: 'setPaused'; paused: boolean }
   | { type: 'reset'; seed?: number };
 
+export interface BinarySnapshotVesselMeta {
+  netId: number;
+  id: string;
+  defId: string;
+  lengthM: number;
+  beamM: number;
+  isNpc?: boolean;
+  lat: number;
+  lon: number;
+  sog: number;
+  cog: number;
+  draft: number;
+  depth: number | null;
+  ukc: number | null;
+  squat: number;
+  structuralFatigue: number;
+}
+
+export interface BinarySnapshotMeta {
+  timeScale: number;
+  paused: boolean;
+  weatherId: string;
+  windKn: number;
+  windFromDeg: number;
+  waterLevelM: number;
+  loadId: LoadConditionId;
+  vessels: BinarySnapshotVesselMeta[];
+  couplings: { forceN: number; hawserLengthM?: number; hawserSpanM?: number }[];
+  locks?: WorldSnapshot['locks'];
+}
+
 export type WorkerToMain =
   | { type: 'ready'; waveComponents: WaveComponent[]; hsM: number; seed: number }
   | { type: 'waveField'; waveComponents: WaveComponent[]; hsM: number; seed: number }
   | { type: 'snapshot'; snapshot: WorldSnapshot }
+  | { type: 'binarySnapshot'; frame: ArrayBuffer; meta: BinarySnapshotMeta }
   | { type: 'error'; message: string };
