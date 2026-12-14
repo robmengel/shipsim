@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import {
   encodeAisDigest,
   encodeLocalSnapshot,
@@ -6,19 +7,37 @@ import {
   type VesselLocalRecord,
 } from '@shipsim/sim-core/protocol/wire';
 import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
-import type { ControlInput, CouplingType, LoadConditionId } from '@shipsim/sim-core/shared/types';
+import { NEUTRAL_INPUT, type ControlInput, type CouplingType, type LoadConditionId, type WorldSnapshot } from '@shipsim/sim-core/shared/types';
+import { DEG } from '@shipsim/sim-core/shared/units';
+import type { BathymetrySource } from '@shipsim/sim-core/sim/bathymetry/BathymetrySource';
 import { TileLoader } from '@shipsim/sim-core/sim/bathymetry/TileLoader';
+import { clamp } from '@shipsim/sim-core/sim/core/math';
 import type { WeatherId } from '@shipsim/sim-core/sim/environment/Weather';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { World } from '@shipsim/sim-core/sim/World';
-import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { FsBathymetrySource } from './FsBathymetrySource.js';
 import { InterestManager, type InterestEntity } from './InterestManager.js';
 
 export const TICK_HZ = 20;
 export const TICK_DT_S = 1 / TICK_HZ;
+export const TICK_INTERVAL_MS = 1000 / TICK_HZ; // 50 ms
 export const SUBSTEPS_PER_TICK = 3;
 export const SUBSTEP_DT_S = TICK_DT_S / SUBSTEPS_PER_TICK; // 1/60 s
+export const MAX_CATCHUP_STEPS = 4;
+const MAX_BUFFERED_INTENTS_PER_ACTOR = 32;
+const BATHY_STREAM_MOVE_THRESHOLD_SQ_M = 500 * 500; // Re-stream tiles every 500 m of travel (~31 km window)
+
+/** RFC 1982 serial number arithmetic for 16-bit unsigned sequence numbers. */
+export function isNewerU16Seq(seq: number, lastSeq: number): boolean {
+  const diff = (seq - lastSeq) & 0xffff;
+  return diff > 0 && diff < 0x8000;
+}
+
+interface QueuedControlIntent {
+  seq: number;
+  input: ControlInput;
+}
 
 export interface ShardClientHandle {
   clientId: string;
@@ -35,21 +54,34 @@ export interface ShardWorkerOptions {
   waterLevelM?: number;
   loadId?: LoadConditionId;
   dataRoot?: string;
+  bathymetrySource?: BathymetrySource;
+  strictBathymetry?: boolean;
+  onTileError?: (err: unknown) => void;
 }
 
 /**
  * Authoritative 20 Hz simulation shard for a single lake.
  * Runs 3x 1/60 s physics substeps per tick, maintains spatial interest sets,
- * and encodes binary S2C_LOCAL_SNAPSHOT (0x10) and S2C_AIS_DIGEST (0x11) frames.
+ * streams bathymetry tiles around active vessels, drains u16-validated control
+ * intents at tick boundaries, and encodes S2C_LOCAL_SNAPSHOT (0x10) / S2C_AIS_DIGEST (0x11).
  */
 export class ShardWorker {
   readonly world: World;
   readonly interest = new InterestManager();
+  lastTileError: unknown = null;
+  private tileLoader: TileLoader | null = null;
+  private readonly lastStreamedPos = new Map<string, { east: number; north: number }>();
+  private readonly pendingInputs = new Map<string, QueuedControlIntent[]>();
+  private readonly highestSeqByActor = new Map<string, number>();
+  private readonly ackedSeqByActor = new Map<string, number>();
   private readonly clients = new Map<string, ShardClientHandle>();
   private readonly vesselNetIds = new Map<string, number>();
   private readonly netIdToVesselId = new Map<number, string>();
   private nextNetId = 1;
-  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private running = false;
+  private tickTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastLoopTimeMs = 0;
+  private accumulatorMs = 0;
   serverTick = 0;
 
   constructor(private readonly opts: ShardWorkerOptions) {
@@ -65,26 +97,99 @@ export class ShardWorker {
     this.world.autoPrepareLocksOnSpawn = false;
   }
 
-  async init(): Promise<void> {
+  private recordTileError(context: string, err: unknown): void {
+    this.lastTileError = err;
+    console.error(`[ShardWorker:${this.opts.lake}] Bathymetry ${context}:`, err);
+    this.opts.onTileError?.(err);
+  }
+
+  async init(centerLat?: number, centerLon?: number): Promise<void> {
+    const origin = LAKE_ORIGINS[this.opts.lake];
+    const initLat = centerLat ?? origin.lat;
+    const initLon = centerLon ?? origin.lon;
+    const source = this.opts.bathymetrySource ?? new FsBathymetrySource(this.opts.lake, this.opts.dataRoot);
+    const loader = new TileLoader(source);
+    loader.onLoadError = (err) => {
+      this.recordTileError('tile streaming error', err);
+    };
+    this.tileLoader = loader;
+
     try {
-      const loader = new TileLoader(new FsBathymetrySource(this.opts.lake, this.opts.dataRoot));
-      const df = await loader.init();
+      const df = await loader.init(initLat, initLon);
       this.world.setDepthField(df);
-    } catch {
-      // Bathymetry files may not be present in test/dev environments without generated data.
+      this.streamBathymetryAroundVessels(true);
+    } catch (err) {
+      this.tileLoader = null;
+      this.recordTileError('initialization error', err);
+      if (this.opts.strictBathymetry) {
+        throw err;
+      }
+    }
+  }
+
+  private streamBathymetryAroundVessels(force = false): void {
+    const loader = this.tileLoader;
+    if (!loader) return;
+
+    for (const id of this.lastStreamedPos.keys()) {
+      if (!this.world.vessels.has(id)) {
+        this.lastStreamedPos.delete(id);
+      }
+    }
+
+    for (const [id, v] of this.world.vessels) {
+      const prev = this.lastStreamedPos.get(id);
+      if (!force && prev) {
+        const dE = v.state.east - prev.east;
+        const dN = v.state.north - prev.north;
+        if (dE * dE + dN * dN < BATHY_STREAM_MOVE_THRESHOLD_SQ_M) {
+          continue;
+        }
+      }
+      this.lastStreamedPos.set(id, { east: v.state.east, north: v.state.north });
+      const { lat, lon } = this.world.geo.toLatLon(v.state.east, v.state.north);
+      loader.ensureAround(lat, lon);
     }
   }
 
   start(): void {
-    if (this.tickTimer !== null) return;
-    this.tickTimer = setInterval(() => this.stepTick(), Math.round(1000 / TICK_HZ));
+    if (this.running) return;
+    this.running = true;
+    this.lastLoopTimeMs = performance.now();
+    this.accumulatorMs = 0;
+    this.tickTimer = setTimeout(() => this.pumpLoop(), TICK_INTERVAL_MS);
+  }
+
+  private pumpLoop(): void {
+    if (!this.running) return;
+    const nowMs = performance.now();
+    const elapsedMs = Math.max(0, nowMs - this.lastLoopTimeMs);
+    this.lastLoopTimeMs = nowMs;
+    this.accumulatorMs += elapsedMs;
+
+    let steps = 0;
+    while (this.accumulatorMs >= TICK_INTERVAL_MS && steps < MAX_CATCHUP_STEPS) {
+      this.stepTick();
+      this.accumulatorMs -= TICK_INTERVAL_MS;
+      steps++;
+    }
+
+    if (this.accumulatorMs >= TICK_INTERVAL_MS) {
+      this.accumulatorMs = this.accumulatorMs % TICK_INTERVAL_MS;
+    }
+
+    if (!this.running) return;
+    const nextDelayMs = Math.max(1, Math.round(TICK_INTERVAL_MS - this.accumulatorMs));
+    this.tickTimer = setTimeout(() => this.pumpLoop(), nextDelayMs);
   }
 
   stop(): void {
+    this.running = false;
     if (this.tickTimer !== null) {
-      clearInterval(this.tickTimer);
+      clearTimeout(this.tickTimer);
       this.tickTimer = null;
     }
+    this.accumulatorMs = 0;
   }
 
   private allocNetId(vesselId: string): number {
@@ -97,6 +202,10 @@ export class ShardWorker {
   }
 
   registerClient(client: ShardClientHandle): void {
+    const prevAck = this.ackedSeqByActor.get(client.actorId);
+    if (prevAck !== undefined) {
+      client.lastAckSeq = prevAck;
+    }
     this.clients.set(client.clientId, client);
   }
 
@@ -116,7 +225,9 @@ export class ShardWorker {
     spawn: SpawnSpec,
     loadId?: LoadConditionId,
   ): number {
+    this.tileLoader?.ensureAround(spawn.lat, spawn.lon);
     const v = this.world.spawnVessel(actorId, def, spawn, loadId);
+    this.lastStreamedPos.set(v.id, { east: v.state.east, north: v.state.north });
     return this.allocNetId(v.id);
   }
 
@@ -129,15 +240,23 @@ export class ShardWorker {
     hawserLengthM?: number,
     loadId?: LoadConditionId,
   ): [number, number] {
+    this.tileLoader?.ensureAround(spawn.lat, spawn.lon);
     const unit = this.world.spawnTugBarge(actorId, tugDef, bargeDef, coupling, spawn, hawserLengthM, loadId);
+    this.lastStreamedPos.set(unit.tug.id, { east: unit.tug.state.east, north: unit.tug.state.north });
+    this.lastStreamedPos.set(unit.bargeId, { east: unit.barge.state.east, north: unit.barge.state.north });
     return [this.allocNetId(unit.tug.id), this.allocNetId(unit.bargeId)];
   }
 
   despawnActor(actorId: string): void {
+    this.pendingInputs.delete(actorId);
+    this.highestSeqByActor.delete(actorId);
+    this.ackedSeqByActor.delete(actorId);
     const unit = this.world.units.get(actorId);
     if (unit) {
       const tugNet = this.vesselNetIds.get(unit.tug.id);
       const bargeNet = this.vesselNetIds.get(unit.bargeId);
+      this.lastStreamedPos.delete(unit.tug.id);
+      this.lastStreamedPos.delete(unit.bargeId);
       if (tugNet !== undefined) {
         this.interest.removeViewer(tugNet);
         this.netIdToVesselId.delete(tugNet);
@@ -150,6 +269,7 @@ export class ShardWorker {
       }
     } else {
       const netId = this.vesselNetIds.get(actorId);
+      this.lastStreamedPos.delete(actorId);
       if (netId !== undefined) {
         this.interest.removeViewer(netId);
         this.netIdToVesselId.delete(netId);
@@ -159,22 +279,123 @@ export class ShardWorker {
     this.world.despawnVesselOrUnit(actorId);
   }
 
-  applyControlIntent(actorId: string, seq: number, input: ControlInput): void {
-    this.world.setControls(actorId, input);
-    for (const client of this.clients.values()) {
-      if (client.actorId === actorId) {
-        client.lastAckSeq = seq;
+  /**
+   * Buffers a u16-sequence-validated control intent to be applied at the next tick boundary.
+   * Returns true if accepted, false if dropped due to non-monotonic sequence or invalid input.
+   */
+  enqueueControlIntent(actorId: string, seq: number, input: ControlInput): boolean {
+    if (
+      !Number.isFinite(input.throttle) ||
+      !Number.isFinite(input.rudder) ||
+      !Number.isFinite(input.thruster)
+    ) {
+      return false;
+    }
+
+    const seqU16 = seq & 0xffff;
+    const prevSeq = this.highestSeqByActor.get(actorId);
+    if (prevSeq !== undefined && !isNewerU16Seq(seqU16, prevSeq)) {
+      return false;
+    }
+
+    this.highestSeqByActor.set(actorId, seqU16);
+    const sanitized: ControlInput = {
+      throttle: clamp(input.throttle, -1, 1),
+      rudder: clamp(input.rudder, -Math.PI / 2, Math.PI / 2),
+      thruster: clamp(input.thruster, -1, 1),
+    };
+
+    let queue = this.pendingInputs.get(actorId);
+    if (!queue) {
+      queue = [];
+      this.pendingInputs.set(actorId, queue);
+    }
+    if (queue.length >= MAX_BUFFERED_INTENTS_PER_ACTOR) {
+      queue.shift();
+    }
+    queue.push({ seq: seqU16, input: sanitized });
+    return true;
+  }
+
+  applyControlIntent(actorId: string, seq: number, input: ControlInput): boolean {
+    return this.enqueueControlIntent(actorId, seq, input);
+  }
+
+  /** Clears queued inputs, resets sequence tracking for reconnect, and zeroes vessel helm controls. */
+  neutralizeActorControls(actorId: string): void {
+    this.pendingInputs.delete(actorId);
+    this.highestSeqByActor.delete(actorId);
+    this.ackedSeqByActor.delete(actorId);
+    this.world.setControls(actorId, { ...NEUTRAL_INPUT });
+  }
+
+  private drainPendingControlIntents(): void {
+    for (const [actorId, queue] of this.pendingInputs) {
+      if (queue.length === 0) continue;
+      const latest = queue[queue.length - 1]!;
+      queue.length = 0;
+      this.world.setControls(actorId, latest.input);
+      this.ackedSeqByActor.set(actorId, latest.seq);
+      for (const client of this.clients.values()) {
+        if (client.actorId === actorId) {
+          client.lastAckSeq = latest.seq;
+        }
       }
     }
   }
 
   stepTick(): void {
+    this.drainPendingControlIntents();
+    this.streamBathymetryAroundVessels(false);
     for (let i = 0; i < SUBSTEPS_PER_TICK; i++) {
       this.world.step(SUBSTEP_DT_S);
     }
     this.serverTick++;
 
-    const snap = this.world.snapshot(1, false);
+    const clientSnapByActor = new Map<string, WorldSnapshot>();
+    const localHsByActor = new Map<string, number>();
+    const mooredVesselIds = new Set<string>();
+    const lockIdByVesselId = new Map<string, string>();
+
+    for (const client of this.clients.values()) {
+      if (clientSnapByActor.has(client.actorId)) continue;
+      const actorSnap = this.world.snapshot(1, false, client.actorId);
+      clientSnapByActor.set(client.actorId, actorSnap);
+
+      const unit = this.world.units.get(client.actorId);
+      const localHsM = unit
+        ? this.world.env.localHsM(this.world.geo, unit.tug.state.east, unit.tug.state.north)
+        : actorSnap.hsM;
+      localHsByActor.set(client.actorId, localHsM);
+
+      const lockSnap = actorSnap.locks;
+      if (lockSnap) {
+        const mooredChamber = lockSnap.locks.find((ch) => ch.moored);
+        const clearance = lockSnap.clearance;
+        const lockId =
+          mooredChamber?.id ??
+          (clearance && (clearance.insideChamber || clearance.distToLockM <= 2500) ? clearance.lockId : undefined);
+        if (mooredChamber) {
+          if (unit) {
+            mooredVesselIds.add(unit.tug.id);
+            mooredVesselIds.add(unit.bargeId);
+          } else {
+            mooredVesselIds.add(client.actorId);
+          }
+        }
+        if (lockId) {
+          if (unit) {
+            lockIdByVesselId.set(unit.tug.id, lockId);
+            lockIdByVesselId.set(unit.bargeId, lockId);
+          } else {
+            lockIdByVesselId.set(client.actorId, lockId);
+          }
+        }
+      }
+    }
+
+    const snap = clientSnapByActor.values().next().value ?? this.world.snapshot(1, false);
+    const lockCfg = this.world.lockSystem?.config;
 
     // Rebuild spatial hash grid for interest management.
     const entities: InterestEntity[] = [];
@@ -182,10 +403,19 @@ export class ShardWorker {
     for (const v of snap.vessels) {
       const netId = this.allocNetId(v.id);
       vesselSnapByNetId.set(netId, v);
+      let lockId = lockIdByVesselId.get(v.id);
+      if (!lockId && lockCfg) {
+        const dE = v.east - lockCfg.originEast;
+        const dN = v.north - lockCfg.originNorth;
+        if (dE * dE + dN * dN <= 2500 * 2500) {
+          lockId = lockCfg.defaultLockId;
+        }
+      }
       entities.push({
         netId,
         east: v.east,
         north: v.north,
+        ...(lockId ? { lockId } : {}),
       });
     }
     this.interest.rebuild(entities);
@@ -214,15 +444,40 @@ export class ShardWorker {
         }
       }
 
+      // Resolve couplings first so both hulls of any coupled TugBargeUnit are included atomically.
+      const couplings: CouplingWireRecord[] = [];
+      for (const c of snap.couplings) {
+        const tugNetId = this.vesselNetIds.get(c.tugId);
+        const bargeNetId = this.vesselNetIds.get(c.bargeId);
+        if (tugNetId === undefined || bargeNetId === undefined) continue;
+        if (!visible.has(tugNetId) && !visible.has(bargeNetId)) continue;
+        visible.add(tugNetId);
+        visible.add(bargeNetId);
+        couplings.push({
+          tugNetId,
+          bargeNetId,
+          type: c.type,
+          status: c.status,
+          loadRatio: c.loadRatio,
+          relPitchRad: c.relPitchRad,
+          fatigue: c.fatigue,
+        });
+      }
+
       const vessels: VesselLocalRecord[] = [];
       for (const netId of visible) {
         const v = vesselSnapByNetId.get(netId);
         if (!v) continue;
+        const vesselObj = this.world.vessels.get(v.id);
+        const maxAngleDeg = vesselObj?.def.driveUnits[0]?.rudder.maxAngleDeg ?? 35;
+        const maxRudderRad = Math.max(0.01, maxAngleDeg * DEG);
+        const cmdRudderNorm = clamp(v.input.rudder / maxRudderRad, -1, 1);
         const flags =
           (v.damage.isGrounded ? 0x01 : 0) |
           (v.damage.isBroken ? 0x02 : 0) |
           (v.damage.isSunk ? 0x04 : 0) |
-          (v.damage.girderHogging ? 0x08 : 0);
+          (v.damage.girderHogging ? 0x08 : 0) |
+          (mooredVesselIds.has(v.id) ? 0x10 : 0);
         vessels.push({
           netId,
           east: v.east,
@@ -240,27 +495,11 @@ export class ShardWorker {
           rudder0: v.rudder[0] ?? 0,
           thruster: v.thruster,
           cmdThrottle: v.input.throttle,
-          cmdRudderNorm: v.input.rudder,
+          cmdRudderNorm,
           stateFlags: flags,
           hullIntegrity: v.damage.hullIntegrity,
           floodFraction: v.damage.floodFraction,
           girderStress: v.damage.girderStress,
-        });
-      }
-
-      const couplings: CouplingWireRecord[] = [];
-      for (const c of snap.couplings) {
-        const tugNetId = this.vesselNetIds.get(c.tugId) ?? 0;
-        const bargeNetId = this.vesselNetIds.get(c.bargeId) ?? 0;
-        if (!visible.has(tugNetId) && !visible.has(bargeNetId)) continue;
-        couplings.push({
-          tugNetId,
-          bargeNetId,
-          type: c.type,
-          status: c.status,
-          loadRatio: c.loadRatio,
-          relPitchRad: c.relPitchRad,
-          fatigue: c.fatigue,
         });
       }
 
@@ -269,7 +508,7 @@ export class ShardWorker {
         serverTick: this.serverTick,
         simTimeMs,
         lastAckSeq: client.lastAckSeq,
-        localHsM: snap.hsM,
+        localHsM: localHsByActor.get(client.actorId) ?? snap.hsM,
         vessels,
         couplings,
       });

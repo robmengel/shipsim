@@ -453,7 +453,7 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
       rudder0: dv.getInt16(off + 30, true) / 10_000,
       thruster: dv.getInt8(off + 32) / 100,
       cmdThrottle: dv.getInt8(off + 33) / 100,
-      cmdRudderNorm: dv.getInt8(off + 34) / 127,
+      cmdRudderNorm: clamp(dv.getInt8(off + 34) / 127, -1, 1),
       stateFlags: dv.getUint8(off + 35),
       hullIntegrity: dv.getUint8(off + 36) / 2,
       floodFraction: ((packed >> 4) & 0x0f) / 15,

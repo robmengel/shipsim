@@ -20,8 +20,10 @@ export class TileLoader {
 
     if (manifest.tileRows * manifest.tileCols <= 16) {
       await this.loadAll();
-    } else if (centerLat !== undefined && centerLon !== undefined) {
-      await this.loadAround(centerLat, centerLon, radiusDeg);
+    } else {
+      const lat = centerLat ?? manifest.ulLat - ((manifest.rows - 1) * manifest.dLat) / 2;
+      const lon = centerLon ?? manifest.ulLon + ((manifest.cols - 1) * manifest.dLon) / 2;
+      await this.loadAround(lat, lon, radiusDeg);
     }
     return df;
   }
@@ -55,8 +57,9 @@ export class TileLoader {
   }
 
   async loadAround(lat: number, lon: number, radiusDeg = 0.28): Promise<number> {
-    if (!this.field) return 0;
-    const m = this.field.manifest;
+    const df = this.field;
+    if (!df) return 0;
+    const m = df.manifest;
     const lonRadius = radiusDeg / Math.max(Math.cos((lat * Math.PI) / 180), 0.3);
     const rMin = clamp(Math.floor((m.ulLat - (lat + radiusDeg)) / m.dLat), 0, m.rows - 1);
     const rMax = clamp(Math.floor((m.ulLat - (lat - radiusDeg)) / m.dLat), 0, m.rows - 1);
@@ -71,7 +74,10 @@ export class TileLoader {
     const jobs: Promise<boolean>[] = [];
     for (let tr = tr0; tr <= tr1; tr++) {
       for (let tc = tc0; tc <= tc1; tc++) {
-        jobs.push(this.fetchTile(tr, tc));
+        const key = df.tileKey(tr, tc);
+        if (!df.isTileOmitted(tr, tc) && !df.hasTile(tr, tc) && !this.pending.has(key)) {
+          jobs.push(this.fetchTile(tr, tc));
+        }
       }
     }
     const minLat = lat - radiusDeg;
@@ -79,12 +85,14 @@ export class TileLoader {
     const minLon = lon - lonRadius;
     const maxLon = lon + lonRadius;
     for (const inset of m.insets ?? []) {
+      if (df.hasInset(inset.id) || this.pendingInsets.has(inset.id)) continue;
       const inMinLat = inset.ulLat - (inset.rows - 1) * inset.dLat;
       const inMaxLon = inset.ulLon + (inset.cols - 1) * inset.dLon;
       if (maxLat >= inMinLat && minLat <= inset.ulLat && maxLon >= inset.ulLon && minLon <= inMaxLon) {
         jobs.push(this.fetchInset(inset));
       }
     }
+    if (jobs.length === 0) return 0;
     const results = await Promise.all(jobs);
     return results.filter(Boolean).length;
   }

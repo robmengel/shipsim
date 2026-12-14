@@ -264,7 +264,7 @@ export class Gateway {
           if (op === OP_CONTROL_INTENT && session) {
             const frame = decodeControlIntent(buf);
             const shard = this.shards.get(session.lake);
-            shard?.applyControlIntent(session.actorId, frame.seq, frame.input);
+            shard?.enqueueControlIntent(session.actorId, frame.seq, frame.input);
             return;
           }
 
@@ -319,7 +319,11 @@ export class Gateway {
       this.activeByActor.delete(closed.actorId);
 
       const shard = this.shards.get(closed.lake);
-      shard?.unregisterClient(closed.clientId);
+      if (shard) {
+        shard.unregisterClient(closed.clientId);
+        // Zero helm controls immediately so unpiloted ships do not steam away during the 90s grace window.
+        shard.neutralizeActorControls(closed.actorId);
+      }
 
       // Start 90s disconnect grace timer before releasing locks & despawning.
       const existingGrace = this.graceByToken.get(closed.sessionToken);
