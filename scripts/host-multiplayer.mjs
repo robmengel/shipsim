@@ -5,11 +5,14 @@
 // - Probes https://<tunnel>.trycloudflare.com/health every 60s to survive ISP dynamic IP rotation,
 //   automatically restarting cloudflared and re-publishing the new wss:// URL to shipsim.pages.dev.
 
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
+const execFileAsync = promisify(execFile);
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function loadDotEnvLocal() {
@@ -38,8 +41,17 @@ const PORT = Number(process.env.PORT ?? 8080);
 const PAGES_ORIGIN = (process.env.MP_PAGES_ORIGIN ?? 'https://shipsim.pages.dev').replace(/\/+$/, '');
 const REGISTRY_URL = process.env.MP_REGISTRY_URL ?? `${PAGES_ORIGIN}/api/mp-server`;
 const PUBLISH_SECRET = (process.env.MP_PUBLISH_SECRET ?? '').trim();
+const TUNNEL_MODE = (process.env.MP_TUNNEL ?? 'tailscale').trim().toLowerCase();
+const TAILSCALE_DIR = resolve(homedir(), '.tailscale');
+const TAILSCALE_STATE = resolve(TAILSCALE_DIR, 'tailscaled.state');
+const TAILSCALE_SOCK = resolve(TAILSCALE_DIR, 'tailscaled.sock');
+const TAILSCALE_BIN = existsSync('/opt/homebrew/bin/tailscale') ? '/opt/homebrew/bin/tailscale' : 'tailscale';
+const TAILSCALED_BIN = existsSync('/opt/homebrew/opt/tailscale/bin/tailscaled')
+  ? '/opt/homebrew/opt/tailscale/bin/tailscaled'
+  : 'tailscaled';
 const WATCHDOG_INTERVAL_MS = 60_000;
 const TUNNEL_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+const TS_URL_RE = /https:\/\/[a-z0-9.-]+\.ts\.net/i;
 
 let shuttingDown = false;
 let serverProc = null;
@@ -165,22 +177,81 @@ function startCloudflaredTunnel() {
   proc.on('exit', (code, sig) => {
     if (shuttingDown || tunnelProc !== proc) return;
     consecutiveTunnelExits++;
-    const backoffMs = Math.min(60_000, 5_000 * 2 ** (consecutiveTunnelExits - 1));
+    const backoffMs = Math.min(600_000, 5_000 * 2 ** (consecutiveTunnelExits - 1));
     console.warn(`[mp-host] cloudflared exited (code=${code}, sig=${sig}); restarting in ${Math.round(backoffMs / 1000)}s...`);
     setTimeout(() => startCloudflaredTunnel(), backoffMs);
   });
 }
 
-function onTunnelReady(httpsUrl, wssUrl) {
+async function startTailscaleFunnel() {
+  mkdirSync(TAILSCALE_DIR, { recursive: true });
+  let daemonRunning = false;
+  if (existsSync(TAILSCALE_SOCK)) {
+    try {
+      await execFileAsync(TAILSCALE_BIN, ['--socket', TAILSCALE_SOCK, 'status', '--json'], { timeout: 3_000 });
+      daemonRunning = true;
+    } catch {
+      daemonRunning = false;
+    }
+  }
+
+  if (!daemonRunning) {
+    console.log('[mp-host] Starting tailscaled userspace daemon...');
+    const tsProc = spawn(
+      TAILSCALED_BIN,
+      ['--tun=userspace-networking', `--statedir=${TAILSCALE_DIR}`, `--state=${TAILSCALE_STATE}`, `--socket=${TAILSCALE_SOCK}`],
+      { cwd: ROOT_DIR, stdio: 'ignore' },
+    );
+    tunnelProc = tsProc;
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      try {
+        await execFileAsync(TAILSCALE_BIN, ['--socket', TAILSCALE_SOCK, 'status', '--json'], { timeout: 2_000 });
+        daemonRunning = true;
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (!daemonRunning) {
+      throw new Error('Timed out waiting for tailscaled socket');
+    }
+  } else {
+    console.log('[mp-host] Using existing tailscaled daemon.');
+  }
+
+  const { stdout, stderr } = await execFileAsync(
+    TAILSCALE_BIN,
+    ['--socket', TAILSCALE_SOCK, 'funnel', '--bg', String(PORT)],
+    { timeout: 15_000 },
+  );
+  const out = `${stdout}\n${stderr}`;
+  const match = TS_URL_RE.exec(out);
+  if (match) {
+    currentHttpsTunnelUrl = match[0];
+    currentWssTunnelUrl = currentHttpsTunnelUrl.replace(/^https:/i, 'wss:');
+    onTunnelReady(currentHttpsTunnelUrl, currentWssTunnelUrl, 'Tailscale Funnel');
+  } else {
+    const statusOut = await execFileAsync(TAILSCALE_BIN, ['--socket', TAILSCALE_SOCK, 'funnel', 'status'], {
+      timeout: 5_000,
+    });
+    const m2 = TS_URL_RE.exec(`${statusOut.stdout}\n${statusOut.stderr}`);
+    if (m2) {
+      currentHttpsTunnelUrl = m2[0];
+      currentWssTunnelUrl = currentHttpsTunnelUrl.replace(/^https:/i, 'wss:');
+      onTunnelReady(currentHttpsTunnelUrl, currentWssTunnelUrl, 'Tailscale Funnel');
+    } else {
+      console.warn('[mp-host] Tailscale Funnel active, but could not parse public URL:\n', out);
+    }
+  }
+}
+
+function onTunnelReady(httpsUrl, wssUrl, provider = 'Cloudflare Quick Tunnel') {
   const directLink = `${PAGES_ORIGIN}/?server=${encodeURIComponent(wssUrl)}`;
   console.log('\n======================================================================');
-  console.log(`  Cloudflare Quick Tunnel Active: ${wssUrl}`);
+  console.log(`  ${provider} Active: ${wssUrl}`);
   console.log(`  Direct Share Link: ${directLink}`);
-  if (PUBLISH_SECRET) {
-    console.log(`  Auto-Discovery Link: ${PAGES_ORIGIN}/?mp=1`);
-  } else {
-    console.log('  (Tip: set MP_PUBLISH_SECRET in .env.local & Cloudflare Pages so ?mp=1 auto-discovers this tunnel)');
-  }
+  console.log(`  Default Online Link: ${PAGES_ORIGIN}/?mp=1`);
   console.log('======================================================================\n');
 
   void publishTunnelState({ wsUrl: wssUrl });
@@ -234,7 +305,11 @@ process.once('SIGTERM', () => void shutdown('SIGTERM', 0));
 
 async function main() {
   await ensureLocalServer();
-  startCloudflaredTunnel();
+  if (TUNNEL_MODE === 'cloudflare') {
+    startCloudflaredTunnel();
+  } else {
+    await startTailscaleFunnel();
+  }
   setInterval(() => void runWatchdogTick(), WATCHDOG_INTERVAL_MS);
 }
 

@@ -241,10 +241,13 @@ async function detectInitialCandidateUrl(): Promise<string> {
   }
 
   try {
-    return localStorage.getItem(LAST_MP_SERVER_KEY) ?? '';
+    const saved = localStorage.getItem(LAST_MP_SERVER_KEY);
+    if (saved) return saved;
   } catch {
-    return '';
+    // Ignore storage read errors.
   }
+
+  return 'wss://shipsim-mp.tail93925b.ts.net';
 }
 
 function buildSelect<T extends { id: string }>(
@@ -344,7 +347,7 @@ export function showLandingPage(
                 <input id="lp-mp-username" class="lp-input" data-slot="mp-username" type="text" maxlength="16" spellcheck="false" autocomplete="nickname" placeholder="Captain callsign (max 16 chars)" aria-label="Captain callsign" required />
                 <div class="lp-hint" data-slot="mp-user-hint"></div>
                 <div class="lp-input-row" data-slot="mp-input-row" style="display:none">
-                  <input class="lp-input" data-slot="mp-input" type="text" spellcheck="false" autocomplete="off" placeholder="Paste invite link or wss://*.trycloudflare.com" aria-label="Multiplayer server URL or invite link" />
+                  <input class="lp-input" data-slot="mp-input" type="text" spellcheck="false" autocomplete="off" placeholder="Paste invite link or wss://shipsim-mp.tail93925b.ts.net" aria-label="Multiplayer server URL or invite link" />
                   <button class="lp-btn mini" data-slot="mp-check" type="button">Check</button>
                 </div>
                 <div class="lp-mp-status-row">

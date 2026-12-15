@@ -4,6 +4,7 @@
 const LEASE_TTL_SECONDS = 300; // Auto-expire stale tunnel registrations after 5 minutes without heartbeat.
 const KV_KEY = 'current_mp_tunnel';
 const CACHE_SYNTHETIC_URL = 'https://mp-registry.shipsim.internal/current';
+const DEFAULT_STATIC_WS_URL = 'wss://shipsim-mp.tail93925b.ts.net';
 
 const CORS_HEADERS = {
   'content-type': 'application/json',
@@ -65,12 +66,20 @@ export async function onRequestGet(context) {
   }
 
   if (!record || !isValidWssUrl(record.wsUrl)) {
-    return jsonResponse({ wsUrl: null, online: false });
+    const staticUrl =
+      typeof env.DEFAULT_MP_SERVER_URL === 'string' && isValidWssUrl(env.DEFAULT_MP_SERVER_URL.trim())
+        ? env.DEFAULT_MP_SERVER_URL.trim()
+        : DEFAULT_STATIC_WS_URL;
+    return jsonResponse({ wsUrl: staticUrl, online: true, storage: 'static' });
   }
 
   const ageMs = Date.now() - Number(record.updatedAt ?? 0);
   if (!Number.isFinite(ageMs) || ageMs > LEASE_TTL_SECONDS * 1000) {
-    return jsonResponse({ wsUrl: null, online: false, expired: true });
+    const staticUrl =
+      typeof env.DEFAULT_MP_SERVER_URL === 'string' && isValidWssUrl(env.DEFAULT_MP_SERVER_URL.trim())
+        ? env.DEFAULT_MP_SERVER_URL.trim()
+        : DEFAULT_STATIC_WS_URL;
+    return jsonResponse({ wsUrl: staticUrl, online: true, storage: 'static', expired: true });
   }
 
   return jsonResponse({

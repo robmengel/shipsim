@@ -93,8 +93,11 @@ function resolveMultiplayerIntent(): MultiplayerIntent {
   return { enabled: true, explicitUrl: null };
 }
 
+const DEFAULT_STATIC_MP_URL = 'wss://shipsim-mp.tail93925b.ts.net';
+
 async function discoverPublishedWsUrl(): Promise<string | null> {
-  const envFallback = (import.meta.env?.VITE_MP_SERVER_URL as string | undefined)?.trim() || null;
+  const envFallback =
+    (import.meta.env?.VITE_MP_SERVER_URL as string | undefined)?.trim() || DEFAULT_STATIC_MP_URL;
   if (typeof fetch === 'undefined') return envFallback;
 
   const ctrl = new AbortController();
