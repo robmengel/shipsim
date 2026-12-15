@@ -325,6 +325,35 @@ def load_bathy_corridor(lake: str, bbox: dict[str, float]) -> dict:
     coastal_band = dilate(water, MAX_SHORE_DIST_M)
     near_apron = dilate(water, APRON_DIST_M)
 
+    # Composite high-resolution harbor insets (e.g. 0.5" Chicago River) so narrow rivers and
+    # downtown grades are sampled at ~15 m instead of the ~92 m parent grid.
+    insets: list[dict] = []
+    for meta in manifest.get("insets", []) or []:
+        in_ul_lat, in_ul_lon = float(meta["ulLat"]), float(meta["ulLon"])
+        in_dlat, in_dlon = float(meta["dLat"]), float(meta["dLon"])
+        in_rows, in_cols = int(meta["rows"]), int(meta["cols"])
+        in_south = in_ul_lat - (in_rows - 1) * in_dlat
+        in_east = in_ul_lon + (in_cols - 1) * in_dlon
+        if in_south > bbox["north"] or in_ul_lat < bbox["south"] or in_ul_lon > bbox["east"] or in_east < bbox["west"]:
+            continue
+        path = tile_dir / str(meta["file"])
+        if not path.exists():
+            print(f"[bathy] inset {meta.get('id')} listed in manifest but missing: {path}")
+            continue
+        raw = np.fromfile(path, dtype="<i2").reshape((in_rows, in_cols))
+        grid = np.where(raw != int(meta["nodata"]), raw.astype(np.float32) * float(meta["elevationScale"]), np.nan)
+        insets.append(
+            {
+                "ulLat": in_ul_lat,
+                "ulLon": in_ul_lon,
+                "dLat": in_dlat,
+                "dLon": in_dlon,
+                "south": in_south,
+                "east": in_east,
+                "grid": grid,
+            }
+        )
+
     return {
         "ulLat": ul_lat,
         "ulLon": ul_lon,
@@ -335,28 +364,39 @@ def load_bathy_corridor(lake: str, bbox: dict[str, float]) -> dict:
         "patch": patch,
         "coastalBand": coastal_band,
         "nearApron": near_apron,
+        "insets": insets,
     }
 
 
-def sample_elev(bathy: dict, lat: float, lon: float) -> float | None:
-    patch: np.ndarray = bathy["patch"]
-    fr = (bathy["ulLat"] - lat) / bathy["dLat"] - bathy["r0"]
-    fc = (lon - bathy["ulLon"]) / bathy["dLon"] - bathy["c0"]
+def _bilinear(grid: np.ndarray, fr: float, fc: float) -> float | None:
     ri0 = int(math.floor(fr))
     ci0 = int(math.floor(fc))
-    if ri0 < 0 or ci0 < 0 or ri0 + 1 >= patch.shape[0] or ci0 + 1 >= patch.shape[1]:
+    if ri0 < 0 or ci0 < 0 or ri0 + 1 >= grid.shape[0] or ci0 + 1 >= grid.shape[1]:
         return None
     wr = fr - ri0
     wc = fc - ci0
-    z00 = float(patch[ri0, ci0])
-    z01 = float(patch[ri0, ci0 + 1])
-    z10 = float(patch[ri0 + 1, ci0])
-    z11 = float(patch[ri0 + 1, ci0 + 1])
+    z00 = float(grid[ri0, ci0])
+    z01 = float(grid[ri0, ci0 + 1])
+    z10 = float(grid[ri0 + 1, ci0])
+    z11 = float(grid[ri0 + 1, ci0 + 1])
     if any(math.isnan(v) for v in (z00, z01, z10, z11)):
         return None
     top = z00 + (z01 - z00) * wc
     bot = z10 + (z11 - z10) * wc
     return top + (bot - top) * wr
+
+
+def sample_elev(bathy: dict, lat: float, lon: float) -> float | None:
+    for ins in bathy.get("insets", ()):
+        if ins["south"] <= lat <= ins["ulLat"] and ins["ulLon"] <= lon <= ins["east"]:
+            v = _bilinear(ins["grid"], (ins["ulLat"] - lat) / ins["dLat"], (lon - ins["ulLon"]) / ins["dLon"])
+            if v is not None:
+                return v
+    return _bilinear(
+        bathy["patch"],
+        (bathy["ulLat"] - lat) / bathy["dLat"] - bathy["r0"],
+        (lon - bathy["ulLon"]) / bathy["dLon"] - bathy["c0"],
+    )
 
 
 def grid_flags(bathy: dict, lat: float, lon: float) -> tuple[bool, bool]:

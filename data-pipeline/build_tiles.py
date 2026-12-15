@@ -921,6 +921,144 @@ def local_lwd_grid(lake: str, lats_1d: np.ndarray) -> np.ndarray:
     return np.interp(lats_1d, [42.05, 42.35, 42.55, 43.00], [173.50, 174.40, 174.40, 176.00])
 
 
+# Copernicus GLO-30 is a radar *surface* model: in dense cities it records rooftops, not ground.
+# Inside these boxes we strip building-sized spikes with a grey-scale morphological opening
+# (min-filter then max-filter) before sampling. (south, north, west, east, half-window cells @ 30 m)
+URBAN_BARE_EARTH_BOXES: dict[str, tuple[tuple[float, float, float, float, int], ...]] = {
+    # Chicago metro lake plain: genuinely flat (+2..+15 m), no dunes or bluffs to protect.
+    "michigan": ((41.64, 42.10, -87.95, -87.52, 4),),
+}
+
+# Hard grade envelopes for downtown cores where whole skyscraper districts are wider than any
+# opening window. Land is capped to bank_m at the water's edge, rising to street_m by ramp_m inland.
+# (south, north, west, east, bank_m, street_m, ramp_m, edge_blend_m)
+URBAN_GRADE_ENVELOPES: dict[str, tuple[tuple[float, float, float, float, float, float, float, float], ...]] = {
+    # Chicago Loop / River North / Streeterville: seawall coping ~+4.5 m (Riverwalk terrace is the vector apron), street grid ~+6 m (LWD 176.0 m).
+    "michigan": ((41.855, 41.915, -87.665, -87.600, 4.5, 6.0, 40.0, 350.0),),
+}
+
+
+def _grey_shift_reduce(arr: np.ndarray, op: str) -> np.ndarray:
+    """One 3x3 grey-scale min (op='min') or max (op='max') pass."""
+    fill = np.inf if op == "min" else -np.inf
+    p = np.pad(arr, 1, constant_values=fill)
+    h, w = arr.shape
+    fn = np.minimum if op == "min" else np.maximum
+    out = p[1 : h + 1, 1 : w + 1].copy()
+    for dr in (0, 1, 2):
+        for dc in (0, 1, 2):
+            if dr == 1 and dc == 1:
+                continue
+            fn(out, p[dr : dr + h, dc : dc + w], out=out)
+    return out
+
+
+def _bare_earth_dem(dem: np.ndarray, transform: object, lake: str) -> np.ndarray:
+    """Morphologically open DSM pixels inside configured urban boxes so rooftops become ground."""
+    boxes = URBAN_BARE_EARTH_BOXES.get(lake, ())
+    if not boxes:
+        return dem
+    h, w = dem.shape
+    t = transform
+    out = dem
+    for south, north, west, east, half in boxes:
+        r0 = max(0, int(math.floor((north - t.f) / t.e)) - half)
+        r1 = min(h, int(math.ceil((south - t.f) / t.e)) + half + 1)
+        c0 = max(0, int(math.floor((west - t.c) / t.a)) - half)
+        c1 = min(w, int(math.ceil((east - t.c) / t.a)) + half + 1)
+        if r1 <= r0 or c1 <= c0:
+            continue
+        win = out[r0:r1, c0:c1]
+        nan = ~np.isfinite(win)
+        # Water/nodata must neither pull ground down (erosion) nor push it up (dilation).
+        cur = np.where(nan, np.inf, win)
+        for _ in range(half):
+            cur = _grey_shift_reduce(cur, "min")
+        cur = np.where(np.isinf(cur), -np.inf, cur)
+        for _ in range(half):
+            cur = _grey_shift_reduce(cur, "max")
+        opened = np.where(nan | ~np.isfinite(cur), win, np.minimum(win, cur))
+        if out is dem:
+            out = dem.copy()
+        out[r0:r1, c0:c1] = opened.astype(out.dtype)
+    return out
+
+
+def apply_urban_grade_envelope(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+    lake: str,
+) -> np.ndarray:
+    """Cap downtown land heights to a realistic seawall-to-street grade (removes residual rooftop hills)."""
+    envs = URBAN_GRADE_ENVELOPES.get(lake, ())
+    if not envs:
+        return sub
+    rows, cols = sub.shape
+    out = sub
+    lats = ul_lat - np.arange(rows, dtype=np.float64) * ydim
+    lons = ul_lon + np.arange(cols, dtype=np.float64) * xdim
+    for south, north, west, east, bank_m, street_m, ramp_m, blend_m in envs:
+        mid = math.radians(0.5 * (south + north))
+        dy_m = ydim * 111_320.0
+        dx_m = xdim * 111_320.0 * math.cos(mid)
+        pad_lat = blend_m / 111_320.0
+        pad_lon = blend_m / (111_320.0 * math.cos(mid))
+        rsel = np.nonzero((lats >= south - pad_lat) & (lats <= north + pad_lat))[0]
+        csel = np.nonzero((lons >= west - pad_lon) & (lons <= east + pad_lon))[0]
+        if rsel.size == 0 or csel.size == 0:
+            continue
+        r0, r1 = int(rsel[0]), int(rsel[-1]) + 1
+        c0, c1 = int(csel[0]), int(csel[-1]) + 1
+        win = out[r0:r1, c0:c1]
+        valid = win != nodata
+        water = valid & (win < 0.0)
+        land = valid & (win >= 0.0)
+        if not land.any():
+            continue
+
+        # Chamfer-ish distance to water by repeated 3x3 dilation (cheap; only ramp_m matters).
+        cell_m = min(dy_m, dx_m)
+        steps = max(1, int(math.ceil(ramp_m / cell_m)))
+        dist = np.full(win.shape, ramp_m, dtype=np.float32)
+        dist[water] = 0.0
+        reach = water.copy()
+        for k in range(1, steps + 1):
+            p = np.pad(reach, 1, constant_values=False)
+            grown = (
+                p[:-2, :-2] | p[:-2, 1:-1] | p[:-2, 2:]
+                | p[1:-1, :-2] | p[1:-1, 2:]
+                | p[2:, :-2] | p[2:, 1:-1] | p[2:, 2:]
+                | reach
+            )
+            new = grown & ~reach
+            dist[new] = min(ramp_m, k * cell_m)
+            reach = grown
+        u = np.clip(dist / ramp_m, 0.0, 1.0)
+        grade = bank_m + (street_m - bank_m) * (u * u * (3.0 - 2.0 * u))
+
+        # Fade the cap out across blend_m outside the box so it never leaves a visible seam.
+        wl = lats[r0:r1][:, None]
+        wo = lons[c0:c1][None, :]
+        out_n = np.maximum(0.0, wl - north) * 111_320.0
+        out_s = np.maximum(0.0, south - wl) * 111_320.0
+        out_e = np.maximum(0.0, wo - east) * 111_320.0 * math.cos(mid)
+        out_w = np.maximum(0.0, west - wo) * 111_320.0 * math.cos(mid)
+        outside = np.sqrt(np.maximum(out_n, out_s) ** 2 + np.maximum(out_e, out_w) ** 2)
+        wgt = np.clip(1.0 - outside / blend_m, 0.0, 1.0)
+        capped = np.minimum(win, grade.astype(np.float32))
+        blended = win * (1.0 - wgt) + capped * wgt
+        if out is sub:
+            out = sub.copy()
+        out[r0:r1, c0:c1] = np.where(land, blended, win).astype(np.float32)
+        n_cut = int(np.count_nonzero(land & (win > grade + 0.5) & (wgt > 0.99)))
+        print(f"[tiles] {lake}: urban grade envelope capped {n_cut:,} rooftop-DSM land cells")
+    return out
+
+
 def apply_copernicus_dem(
     sub: np.ndarray,
     ul_lat: float,
@@ -1016,6 +1154,7 @@ def apply_copernicus_dem(
             if src.nodata is not None:
                 dem[dem == src.nodata] = np.nan
             dem[dem <= 1.0] = np.nan
+            dem = _bare_earth_dem(dem, src.transform, lake)
 
             t = src.transform
             px_h, px_w = dem.shape
@@ -1061,7 +1200,7 @@ def apply_copernicus_dem(
             used_tiles += 1
 
     print(f"[tiles] {lake}: blended Copernicus GLO-30 DEM on {updated_cells:,} land cells from {used_tiles} tiles")
-    return out
+    return apply_urban_grade_envelope(out, ul_lat, ul_lon, ydim, xdim, nodata, lake)
 
 
 def _erode_3x3(mask: np.ndarray) -> np.ndarray:

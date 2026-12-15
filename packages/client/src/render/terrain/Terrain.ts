@@ -11,6 +11,32 @@ export interface TerrainPoolSplit {
   axisN?: number;
   upperElevM?: number;
   evalSurfaceY?: (east: number, north: number) => number;
+  /** Only lower/raise submerged bed (not dry land, decks or baked buildings), e.g. the Chicago River pool. */
+  bedOnly?: boolean;
+}
+
+/** Densify the terrain grid inside these (fractional parent-grid) boxes, e.g. over narrow inset rivers. */
+export interface TerrainRefine {
+  boxes: readonly GridBounds[];
+  subdiv: number;
+}
+
+function buildAxis(lo: number, hi: number, step: number, refine: TerrainRefine | undefined, isRow: boolean): number[] {
+  const out: number[] = [];
+  for (let v = lo; v <= hi + 1e-6; v += step) out.push(Math.min(v, hi));
+  if (out[out.length - 1]! < hi - 1e-4) out.push(hi);
+  if (!refine || refine.subdiv <= 1 || refine.boxes.length === 0) return out;
+  const dense: number[] = [];
+  for (let i = 0; i < out.length; i++) {
+    const a = out[i]!;
+    dense.push(a);
+    if (i === out.length - 1) break;
+    const b = out[i + 1]!;
+    const hit = refine.boxes.some((bx) => (isRow ? b >= bx.r0 && a <= bx.r1 : b >= bx.c0 && a <= bx.c1));
+    if (!hit) continue;
+    for (let k = 1; k < refine.subdiv; k++) dense.push(a + ((b - a) * k) / refine.subdiv);
+  }
+  return dense;
 }
 
 function clampedCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -123,17 +149,13 @@ export function buildTerrainMeshWithDraper(
   poolSplit?: TerrainPoolSplit,
   shorelineClip?: ShorelineClip | null,
   deckMask?: PolygonMask | null,
+  refine?: TerrainRefine,
 ): { mesh: THREE.Mesh; draper: TerrainDraper } {
   const m = df.manifest;
   const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
   const step = Math.max(0.5, stride);
-  const rowsList: number[] = [];
-  for (let r = b.r0; r <= b.r1 + 1e-6; r += step) rowsList.push(Math.min(r, b.r1));
-  if (rowsList[rowsList.length - 1]! < b.r1 - 1e-4) rowsList.push(b.r1);
-
-  const colsList: number[] = [];
-  for (let c = b.c0; c <= b.c1 + 1e-6; c += step) colsList.push(Math.min(c, b.c1));
-  if (colsList[colsList.length - 1]! < b.c1 - 1e-4) colsList.push(b.c1);
+  const rowsList = buildAxis(b.r0, b.r1, step, refine, true);
+  const colsList = buildAxis(b.c0, b.c1, step, refine, false);
 
   const nr = rowsList.length;
   const nc = colsList.length;
@@ -170,7 +192,7 @@ export function buildTerrainMeshWithDraper(
 
       if (poolSplit) {
         if (poolSplit.evalSurfaceY) {
-          y += poolSplit.evalSurfaceY(east, north);
+          if (!poolSplit.bedOnly || relElev < 0) y += poolSplit.evalSurfaceY(east, north);
         } else {
           const axisE = poolSplit.axisE ?? 1;
           const axisN = poolSplit.axisN ?? 0;
@@ -380,11 +402,12 @@ export function buildTerrainMeshWithDraper(
         snLand = ln + (wn - ln) * tLand;
       }
       const lift = poolLiftAt(se, sn);
-      const landY = Math.min(ly, 2.5 - waterLevelM + lift);
+      const landLift = poolSplit?.bedOnly ? 0 : lift;
+      const landY = Math.min(ly, 2.5 - waterLevelM + landLift);
       if (ly < 0) {
         tmpCol.copy(colBed);
       } else {
-        const rel = landY - lift - 0.28;
+        const rel = landY - landLift - 0.28;
         if (rel < 0.7) {
           tmpCol.copy(colSand).lerp(colMarsh, Math.max(0, rel / 0.7));
         } else {

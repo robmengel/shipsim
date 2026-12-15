@@ -5,6 +5,7 @@ import {
   buildRoadChunkMesh,
   parseRoadChunk,
   ROAD_CHUNK_MAGIC,
+  ROAD_FLAG_ELEVATED_DECK,
   type RoadManifest,
 } from '../../packages/client/src/render/landmarks/ShorelineRoads';
 import { buildShorelineClip } from '../../packages/client/src/render/terrain/ShorelineClip';
@@ -377,7 +378,7 @@ describe('Overture shoreline roads pipeline & renderer', () => {
           for (const [ve, vn] of r.verts) {
             const rE = chunkE + ve;
             const rN = chunkN + vn;
-            if (entry.clip!.isInWater(rE, rN)) {
+            if (entry.clip!.isInWater(rE, rN) && (r.tier & ROAD_FLAG_ELEVATED_DECK) === 0) {
               const ll = geo.toLatLon(rE, rN);
               expect(pointOnShorelinePolys(entry.landPolys, ll.lat, ll.lon), `${h.label} waterMask`).toBe(true);
             }
@@ -390,5 +391,83 @@ describe('Overture shoreline roads pipeline & renderer', () => {
         }
       }
     }
+  });
+
+  it('renders elevated bridge decks at baked height with fascia skirts and a soffit', () => {
+    const geo = new Geo(LAKE_ORIGINS.michigan);
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true });
+    const deckY = 6.7;
+    const ab = encodeSyntheticRoadChunk(41.888, -87.63, [
+      { tier: 2 | ROAD_FLAG_ELEVATED_DECK, verts: [[0, -40, deckY], [0, 0, deckY], [0, 40, deckY]] },
+    ]);
+    const parsed = parseRoadChunk(ab);
+    expect(parsed.roads[0]!.tier & 0x1f).toBe(2);
+    const mesh = buildRoadChunkMesh(parsed, geo, mat)!;
+    const box = new THREE.Box3().setFromObject(mesh);
+    expect(box.max.y).toBeGreaterThan(deckY);
+    expect(box.max.y).toBeLessThan(deckY + 0.5);
+    expect(box.min.y).toBeCloseTo(deckY + 0.19 - 1.0, 1);
+    const norm = mesh.geometry.getAttribute('normal') as THREE.BufferAttribute;
+    let up = 0;
+    let down = 0;
+    let side = 0;
+    for (let i = 0; i < norm.count; i++) {
+      if (norm.getY(i) > 0.9) up++;
+      else if (norm.getY(i) < -0.9) down++;
+      else if (Math.abs(norm.getX(i)) > 0.9) side++;
+    }
+    expect(up).toBeGreaterThan(0);
+    expect(down).toBeGreaterThan(0);
+    expect(side).toBeGreaterThan(0);
+    mesh.geometry.dispose();
+    mat.dispose();
+  });
+
+  it('keeps Chicago River bridges continuous across the water at realistic clearances', () => {
+    const manifest = loadRoadManifest('michigan');
+    const geo = new Geo(LAKE_ORIGINS.michigan);
+    const shore = JSON.parse(
+      readFileSync(new URL('../../public/data/shorelines/michigan.json', import.meta.url), 'utf8'),
+    ) as ShorelineData;
+    const clip = buildShorelineClip(shore, geo)!;
+    const decks: Array<{ lon: number; maxY: number; overWaterMinY: number }> = [];
+    for (const c of manifest.chunks) {
+      if (Math.abs(c.lat - 41.888) > 0.03 || Math.abs(c.lon + 87.63) > 0.04) continue;
+      const parsed = loadRoadChunk('michigan', c.key);
+      const [chunkE, chunkN] = geo.toLocal({ lat: parsed.centerLat, lon: parsed.centerLon });
+      for (const r of parsed.roads) {
+        if ((r.tier & ROAD_FLAG_ELEVATED_DECK) === 0) continue;
+        let maxY = -Infinity;
+        let overWaterMinY = Infinity;
+        for (const [ve, vn, vy] of r.verts) {
+          maxY = Math.max(maxY, vy);
+          if (clip.isInWater(chunkE + ve, chunkN + vn)) overWaterMinY = Math.min(overWaterMinY, vy);
+        }
+        const mid = r.verts[r.verts.length >> 1]!;
+        decks.push({ lon: geo.toLatLon(chunkE + mid[0], chunkN + mid[1]).lon, maxY, overWaterMinY });
+      }
+    }
+    // Lake Shore Dr through Orleans + branch crossings, each direction often a separate run.
+    expect(decks.length).toBeGreaterThanOrEqual(15);
+    for (const d of decks) {
+      if (Number.isFinite(d.overWaterMinY)) expect(d.overWaterMinY).toBeGreaterThan(4.5);
+    }
+    const lsd = decks.filter((d) => d.lon > -87.619);
+    expect(lsd.length).toBeGreaterThan(0);
+    expect(Math.max(...lsd.map((d) => d.maxY))).toBeGreaterThan(13.5);
+  });
+
+  it('flattens downtown Chicago rooftop-DSM hills to realistic street grade', () => {
+    const df = loadBathyWindow('michigan', 41.888, -87.626, 0.03);
+    let landSamples = 0;
+    for (let lat = 41.885; lat <= 41.891; lat += 0.0002) {
+      for (let lon = -87.639; lon <= -87.612; lon += 0.0002) {
+        const z = df.sampleElevation(lat, lon);
+        if (z === null || z < 0) continue;
+        landSamples++;
+        expect(z, `terrain at ${lat.toFixed(4)},${lon.toFixed(4)}`).toBeLessThan(8.5);
+      }
+    }
+    expect(landSamples).toBeGreaterThan(100);
   });
 });

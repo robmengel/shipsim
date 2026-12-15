@@ -6,6 +6,12 @@ import type { TerrainDraper } from '../terrain/TerrainDraper';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
+/** Tier-byte flag: run carries a baked 3D bridge/viaduct deck height and must not be terrain-draped. */
+export const ROAD_FLAG_ELEVATED_DECK = 0x20;
+const ROAD_TIER_MASK = 0x1f;
+const DECK_FASCIA_DEPTH_M = 1.0;
+const DECK_FASCIA_COLOR = new THREE.Color('#8a8780');
+const DECK_SOFFIT_COLOR = new THREE.Color('#4a4946');
 
 interface RoadChunkMeta {
   key: string;
@@ -238,6 +244,60 @@ function appendDrapedRibbon(
   }
 }
 
+function appendDeckStructure(
+  verts: readonly [number, number, number][],
+  perps: readonly [number, number][],
+  halfW: number,
+  topY: number,
+  pos: number[],
+  norm: number[],
+  col: number[],
+  idx: number[],
+): void {
+  const depth = DECK_FASCIA_DEPTH_M;
+  // Vertical concrete fascia skirts on both deck edges (outward-facing).
+  for (const side of [-1, 1] as const) {
+    const base = pos.length / 3;
+    for (let i = 0; i < verts.length; i++) {
+      const [e, n, baseY] = verts[i]!;
+      const [rx, rn] = perps[i]!;
+      const ex = e + side * rx * halfW;
+      const nx = n + side * rn * halfW;
+      const y = baseY + topY;
+      pos.push(ex, y, -nx, ex, y - depth, -nx);
+      norm.push(side * rx, 0, -side * rn, side * rx, 0, -side * rn);
+      col.push(
+        DECK_FASCIA_COLOR.r, DECK_FASCIA_COLOR.g, DECK_FASCIA_COLOR.b,
+        DECK_FASCIA_COLOR.r, DECK_FASCIA_COLOR.g, DECK_FASCIA_COLOR.b,
+      );
+    }
+    for (let i = 0; i < verts.length - 1; i++) {
+      const t0 = base + i * 2;
+      const t1 = base + (i + 1) * 2;
+      if (side > 0) idx.push(t0, t0 + 1, t1 + 1, t0, t1 + 1, t1);
+      else idx.push(t0, t1, t1 + 1, t0, t1 + 1, t0 + 1);
+    }
+  }
+  // Downward-facing soffit so the deck reads solid from a pilothouse passing underneath.
+  const base = pos.length / 3;
+  for (let i = 0; i < verts.length; i++) {
+    const [e, n, baseY] = verts[i]!;
+    const [rx, rn] = perps[i]!;
+    const y = baseY + topY - depth;
+    pos.push(e - rx * halfW, y, -(n - rn * halfW), e + rx * halfW, y, -(n + rn * halfW));
+    norm.push(0, -1, 0, 0, -1, 0);
+    col.push(
+      DECK_SOFFIT_COLOR.r, DECK_SOFFIT_COLOR.g, DECK_SOFFIT_COLOR.b,
+      DECK_SOFFIT_COLOR.r, DECK_SOFFIT_COLOR.g, DECK_SOFFIT_COLOR.b,
+    );
+  }
+  for (let i = 0; i < verts.length - 1; i++) {
+    const b0 = base + i * 2;
+    const b1 = base + (i + 1) * 2;
+    idx.push(b0, b1 + 1, b0 + 1, b0, b1, b1 + 1);
+  }
+}
+
 export function buildRoadChunkMesh(
   chunk: ParsedRoadChunk,
   geo: Geo,
@@ -252,10 +312,11 @@ export function buildRoadChunkMesh(
 
   for (const road of chunk.roads) {
     if (road.verts.length < 2) continue;
-    const style = ROAD_STYLES[road.tier] ?? ROAD_STYLES[ROAD_STYLES.length - 1]!;
+    const style = ROAD_STYLES[road.tier & ROAD_TIER_MASK] ?? ROAD_STYLES[ROAD_STYLES.length - 1]!;
     const perps = computeMiterPerps(road.verts);
+    const elevated = (road.tier & ROAD_FLAG_ELEVATED_DECK) !== 0;
 
-    if (draper) {
+    if (draper && !elevated) {
       appendDrapedRibbon(
         road.verts,
         perps,
@@ -320,6 +381,9 @@ export function buildRoadChunkMesh(
         idx,
       );
     }
+    if (elevated) {
+      appendDeckStructure(road.verts, perps, style.halfW + 0.4, style.yLift, pos, norm, col, idx);
+    }
   }
 
   if (pos.length === 0 || idx.length === 0) return null;
@@ -328,7 +392,7 @@ export function buildRoadChunkMesh(
   geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geom.setIndex(idx);
-  if (draper) {
+  if (draper || norm.length !== pos.length) {
     geom.computeVertexNormals();
   } else {
     geom.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));

@@ -40,8 +40,6 @@ export class TerrainDraper {
   readonly eMax: number;
   readonly nMin: number;
   readonly nMax: number;
-  private readonly stepE: number;
-  private readonly stepN: number;
 
   // Pre-allocated Sutherland-Hodgman scratch buffers (draping runs on main thread synchronously).
   private readonly bufTri = allocPolyBuf();
@@ -72,8 +70,6 @@ export class TerrainDraper {
     this.eMax = eastCols[nc - 1] ?? 0;
     this.nMax = northRows[0] ?? 0;
     this.nMin = northRows[nr - 1] ?? 0;
-    this.stepE = nc >= 2 ? eastCols[1]! - eastCols[0]! : 1;
-    this.stepN = nr >= 2 ? northRows[0]! - northRows[1]! : 1;
   }
 
   private poolLift(east: number, north: number): number {
@@ -84,28 +80,38 @@ export class TerrainDraper {
     return (this.poolSplit.upperElevM ?? 0) * u * u * (3 - 2 * u);
   }
 
+  /** Shoreline deck lift: bed-only pools (Chicago River) never move vector aprons. */
+  private deckLift(east: number, north: number): number {
+    return this.poolSplit?.bedOnly ? 0 : this.poolLift(east, north);
+  }
+
   private colIndex(e: number): number {
     if (this.nc < 2) return 0;
     if (e <= this.eMin) return 0;
     if (e >= this.eMax) return this.nc - 2;
-    let ic = Math.floor((e - this.eMin) / this.stepE);
-    if (ic < 0) ic = 0;
-    if (ic > this.nc - 2) ic = this.nc - 2;
-    while (ic > 0 && e < this.eastCols[ic]!) ic--;
-    while (ic < this.nc - 2 && e > this.eastCols[ic + 1]!) ic++;
-    return ic;
+    // Binary search: columns may be non-uniform where the grid is refined over inset rivers.
+    let lo = 0;
+    let hi = this.nc - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.eastCols[mid]! <= e) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
   }
 
   private rowIndex(n: number): number {
     if (this.nr < 2) return 0;
     if (n >= this.nMax) return 0;
     if (n <= this.nMin) return this.nr - 2;
-    let ir = Math.floor((this.nMax - n) / this.stepN);
-    if (ir < 0) ir = 0;
-    if (ir > this.nr - 2) ir = this.nr - 2;
-    while (ir > 0 && n > this.northRows[ir]!) ir--;
-    while (ir < this.nr - 2 && n < this.northRows[ir + 1]!) ir++;
-    return ir;
+    let lo = 0;
+    let hi = this.nr - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (this.northRows[mid]! >= n) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
   }
 
   private evalCellTriWorldY(ir: number, ic: number, u: number, v: number, flip: boolean, side: 0 | 1): number {
@@ -152,7 +158,7 @@ export class TerrainDraper {
     let yWorld = this.evalGridWorldY(east, north);
     if (yWorld === null) return null;
     if (this.deckMask && this.deckMask.isInside(east, north)) {
-      const deckWorld = DECK_TOP_M - this.waterLevelM + this.poolLift(east, north);
+      const deckWorld = DECK_TOP_M - this.waterLevelM + this.deckLift(east, north);
       if (deckWorld > yWorld) yWorld = deckWorld;
     } else if (this.shorelineClip && this.shorelineClip.isInWater(east, north)) {
       return null;
@@ -168,7 +174,7 @@ export class TerrainDraper {
     let yWorld = this.evalGridWorldY(east, north);
     if (yWorld === null) return null;
     if (this.deckMask && this.deckMask.isInside(east, north)) {
-      const deckWorld = DECK_TOP_M - this.waterLevelM + this.poolLift(east, north);
+      const deckWorld = DECK_TOP_M - this.waterLevelM + this.deckLift(east, north);
       if (deckWorld > yWorld) yWorld = deckWorld;
     } else if (this.shorelineClip && this.shorelineClip.isInWater(east, north)) {
       const lift = this.poolLift(east, north);
@@ -436,7 +442,7 @@ export class TerrainDraper {
   ): void {
     const triCenE = (ae + be + ce) / 3;
     const triCenN = (an + bn + cn) / 3;
-    const deckWorld = DECK_TOP_M - this.waterLevelM + this.poolLift(triCenE, triCenN);
+    const deckWorld = DECK_TOP_M - this.waterLevelM + this.deckLift(triCenE, triCenN);
 
     if (depth < 3 && !(da === db && db === dc)) {
       const tMinE = Math.min(ae, be, ce);
@@ -730,7 +736,7 @@ export class TerrainDraper {
               else allIn = false;
             }
             if (allIn) {
-              const deckWorld = DECK_TOP_M - this.waterLevelM + this.poolLift(cenE, cenN);
+              const deckWorld = DECK_TOP_M - this.waterLevelM + this.deckLift(cenE, cenN);
               this.emitDeckPiece(piece, pieceLen, deckWorld, liftM, chunkEast, chunkNorth, emit);
               continue;
             }

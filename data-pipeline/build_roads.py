@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import struct
 import time
 from pathlib import Path
 
 import duckdb
 from shapely import LineString, from_wkb
+from shapely.ops import substring
 
 from build_buildings import (
     CHUNK_LAT_DEG,
@@ -51,6 +53,123 @@ TIER_BY_CLASS: dict[str, int] = {
     "residential": 4,
     "unclassified": 4,
 }
+
+# Upper bits of the SROD tier byte. Low 5 bits stay the style tier (0..4).
+FLAG_ELEVATED_DECK = 0x20  # Baked 3D deck height: client bypasses TerrainDraper and adds fascia skirts.
+
+# Overture road_flags hidden from the surface scene (Lower Wacker, LSD lower deck, tunnels).
+HIDDEN_ROAD_FLAGS = ("is_tunnel", "is_covered")
+
+# Zones where Overture `is_bridge` spans are kept across water as elevated decks (Option B: closed
+# bascules at real clearance). Outside these zones bridges are still severed at the shoreline so
+# hand-modelled landmark bridges (bridges.json) and unknown clearances are never doubled up.
+# (south, north, west, east, water_surface_m, default_clearance_m, overrides[(west_lon, east_lon, clearance_m)])
+BRIDGE_DECK_ZONES: dict[str, tuple[tuple[float, float, float, float, float, float, tuple[tuple[float, float, float], ...]], ...]] = {
+    "michigan": (
+        # Chicago River Main Stem + lower branches. Water is the reversed river pool (-0.9 m LWD).
+        # Loop bascules (Columbus -> Orleans and branch crossings) close at ~6.5 m (21 ft) clearance;
+        # DuSable Lake Shore Drive's fixed double-deck span clears ~14.3 m (47 ft).
+        (41.870, 41.900, -87.650, -87.608, -0.9, 6.5, ((-87.6190, -87.6080, 14.3),)),
+    ),
+}
+DECK_STRUCTURE_M = 1.1  # girder + deck depth between clearance envelope and road surface
+DECK_APPROACH_GRADE = 0.05  # 5 % approach ramps from the abutment up to deck height
+DECK_MAX_GRADE = 0.16  # short downtown abutments may steepen up to this to reach clearance at the seawall
+DECK_ABUTMENT_NEAR_M = 60.0  # run ends this close to the water are treated as street-level abutments
+DECK_STREET_GRADE_M = 6.0  # matches URBAN_GRADE_ENVELOPES street grade in build_tiles.py
+
+_FLAG_RULE_RE = re.compile(r"\{'values':\s*\[([^\]]*)\],\s*'between':\s*(NULL|None|\[([^,\]]+),\s*([^\]]+)\])\}")
+
+
+def parse_flag_rules(flags_str: str) -> list[tuple[frozenset[str], float, float]]:
+    """Parse Overture's stringified road_flags list into (flags, t0, t1) linear-referenced intervals."""
+    rules: list[tuple[frozenset[str], float, float]] = []
+    for m in _FLAG_RULE_RE.finditer(flags_str or ""):
+        vals = frozenset(v.strip().strip("'\"") for v in m.group(1).split(",") if v.strip())
+        if m.group(3) is None:
+            t0, t1 = 0.0, 1.0
+        else:
+            t0, t1 = float(m.group(3)), float(m.group(4))
+        rules.append((vals, max(0.0, min(t0, t1)), min(1.0, max(t0, t1))))
+    return rules
+
+
+def _merge_intervals(iv: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for a, b in sorted(iv):
+        if out and a <= out[-1][1] + 1e-9:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def split_by_flag_rules(rules: list[tuple[frozenset[str], float, float]]) -> list[tuple[float, float, bool]]:
+    """Visible (t0, t1, is_bridge) pieces along a segment after removing hidden (tunnel/covered) intervals."""
+    hidden = _merge_intervals([(a, b) for v, a, b in rules if any(f in v for f in HIDDEN_ROAD_FLAGS)])
+    bridge = _merge_intervals([(a, b) for v, a, b in rules if "is_bridge" in v])
+    cuts = {0.0, 1.0}
+    for a, b in hidden + bridge:
+        cuts.update((a, b))
+    pts = sorted(cuts)
+    pieces: list[tuple[float, float, bool]] = []
+    for a, b in zip(pts[:-1], pts[1:]):
+        if b - a < 1e-6:
+            continue
+        mid = 0.5 * (a + b)
+        if any(h0 <= mid <= h1 for h0, h1 in hidden):
+            continue
+        is_br = any(b0 <= mid <= b1 for b0, b1 in bridge)
+        if pieces and pieces[-1][2] == is_br and abs(pieces[-1][1] - a) < 1e-9:
+            pieces[-1] = (pieces[-1][0], b, is_br)
+        else:
+            pieces.append((a, b, is_br))
+    return pieces
+
+
+def bridge_deck_zone(lake: str, lat: float, lon: float) -> tuple[float, float] | None:
+    """(water_surface_m, clearance_m) when a bridge at this point should be kept as an elevated deck."""
+    for south, north, west, east, water_m, clear_m, overrides in BRIDGE_DECK_ZONES.get(lake, ()):
+        if south <= lat <= north and west <= lon <= east:
+            for o_w, o_e, o_clear in overrides:
+                if o_w <= lon <= o_e:
+                    return water_m, o_clear
+            return water_m, clear_m
+    return None
+
+
+def apply_deck_profile(run: list[tuple[float, float, float]], deck_tops: list[float | None]) -> list[tuple[float, float, float]]:
+    """Raise an elevated run to deck height over water with graded approach ramps from both abutments."""
+    target = max((d for d in deck_tops if d is not None), default=None)
+    if target is None or len(run) < 2:
+        return run
+    m_lat = 111_320.0
+    cum = [0.0]
+    for i in range(1, len(run)):
+        lon0, lat0, _ = run[i - 1]
+        lon1, lat1, _ = run[i]
+        cos_l = max(math.cos(math.radians(0.5 * (lat0 + lat1))), 0.3)
+        cum.append(cum[-1] + math.hypot((lon1 - lon0) * m_lat * cos_l, (lat1 - lat0) * m_lat))
+    total = cum[-1]
+    y_a = run[0][2] if deck_tops[0] is None else math.inf
+    y_b = run[-1][2] if deck_tops[-1] is None else math.inf
+    # Steepen short approaches so the deck reaches clearance by the seawall (real Loop bascules sit
+    # at Upper Wacker grade); long viaducts like Lake Shore Drive keep a gentle 5 % grade.
+    first_w = next(i for i, d in enumerate(deck_tops) if d is not None)
+    last_w = max(i for i, d in enumerate(deck_tops) if d is not None)
+    # Overture bridge segments often end right at the seawall where the sampled bank is low; real
+    # downtown abutments meet the street grid, so short abutments are anchored at street grade.
+    if math.isfinite(y_a) and cum[first_w] < DECK_ABUTMENT_NEAR_M:
+        y_a = max(y_a, min(target - 1.0, DECK_STREET_GRADE_M))
+    if math.isfinite(y_b) and total - cum[last_w] < DECK_ABUTMENT_NEAR_M:
+        y_b = max(y_b, min(target - 1.0, DECK_STREET_GRADE_M))
+    g_a = min(DECK_MAX_GRADE, max(DECK_APPROACH_GRADE, (target - y_a) / max(cum[first_w], 1.0))) if math.isfinite(y_a) else 0.0
+    g_b = min(DECK_MAX_GRADE, max(DECK_APPROACH_GRADE, (target - y_b) / max(total - cum[last_w], 1.0))) if math.isfinite(y_b) else 0.0
+    out: list[tuple[float, float, float]] = []
+    for i, (lon, lat, y_ground) in enumerate(run):
+        ramp = min(y_a + g_a * cum[i], y_b + g_b * (total - cum[i]))
+        out.append((lon, lat, max(y_ground, min(target, ramp))))
+    return out
 
 
 def discover_overture_road_urls(bbox: dict[str, float]) -> tuple[str, list[str]]:
@@ -205,6 +324,7 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
     chunks: dict[tuple[int, int], list[tuple[int, list[tuple[float, float, float]]]]] = {}
     raw_count = 0
     kept_runs = 0
+    elevated_runs = 0
     releases: set[str] = set()
 
     def emit_subrun(tier: int, sub_run: list[tuple[float, float, float]]) -> None:
@@ -223,6 +343,89 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
         ]
         chunks.setdefault((cr, cc), []).append((tier, local_verts))
         kept_runs += 1
+
+    def emit_run(tier: int, run: list[tuple[float, float, float]]) -> None:
+        if len(run) <= MAX_VERTS_PER_RUN:
+            emit_subrun(tier, run)
+        else:
+            step = MAX_VERTS_PER_RUN - 1
+            for start in range(0, len(run) - 1, step):
+                emit_subrun(tier, run[start : start + MAX_VERTS_PER_RUN])
+
+    def process_piece(piece: LineString, tier: int, is_bridge: bool, bbox: dict[str, float], bathy: dict) -> None:
+        nonlocal elevated_runs
+        simp = piece.simplify(0.000015, preserve_topology=False)
+        if simp.is_empty or len(simp.coords) < 2:
+            return
+        dense = _densify_coords(list(simp.coords))
+        if len(dense) < 2:
+            return
+
+        runs: list[tuple[list[tuple[float, float, float]], list[float | None]]] = []
+        cur_run: list[tuple[float, float, float]] = []
+        cur_deck: list[float | None] = []
+
+        def flush() -> None:
+            nonlocal cur_run, cur_deck
+            if len(cur_run) >= 2:
+                runs.append((cur_run, cur_deck))
+            cur_run = []
+            cur_deck = []
+
+        for lon, lat in dense:
+            if not (bbox["south"] <= lat <= bbox["north"] and bbox["west"] <= lon <= bbox["east"]):
+                flush()
+                continue
+
+            in_band, is_apron = grid_flags(bathy, lat, lon)
+            if not in_band or is_excluded(lake, lat, lon):
+                flush()
+                continue
+
+            elev = sample_elev(bathy, lat, lon)
+            on_shore = point_in_shore_land(shore_tree, shore_polys, lon, lat)
+            zone = bridge_deck_zone(lake, lat, lon) if is_bridge else None
+            over_water = not on_shore and (
+                (elev is not None and elev < -0.15) or point_in_water_mask(mask_tree, mask_polys, lon, lat)
+            )
+
+            if over_water and zone is None:
+                flush()
+                continue
+            if elev is None and not on_shore and zone is None:
+                flush()
+                continue
+
+            if cur_run and zone is None:
+                p_lon, p_lat, _ = cur_run[-1]
+                mid_lon = 0.5 * (p_lon + lon)
+                mid_lat = 0.5 * (p_lat + lat)
+                mid_elev = sample_elev(bathy, mid_lat, mid_lon)
+                mid_shore = point_in_shore_land(shore_tree, shore_polys, mid_lon, mid_lat)
+                if not mid_shore and (
+                    (mid_elev is not None and mid_elev < -0.25)
+                    or point_in_water_mask(mask_tree, mask_polys, mid_lon, mid_lat)
+                ):
+                    flush()
+
+            e_val = elev if elev is not None and not over_water else 2.0
+            base_elev = max(e_val + 0.28, 2.55) if (is_apron or on_shore or over_water) else max(e_val + 0.28, 2.0)
+            base_y = base_elev + soo_pool_lift(lake, lat, lon)
+            cur_run.append((lon, lat, base_y))
+            if zone is not None and over_water:
+                water_m, clear_m = zone
+                cur_deck.append(water_m + clear_m + DECK_STRUCTURE_M)
+            else:
+                cur_deck.append(None)
+
+        flush()
+
+        for run, decks in runs:
+            if any(d is not None for d in decks):
+                emit_run(tier | FLAG_ELEVATED_DECK, apply_deck_profile(run, decks))
+                elevated_runs += 1
+            else:
+                emit_run(tier, run)
 
     for corridor in corridors:
         cid = str(corridor["id"])
@@ -256,79 +459,21 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
                 tier = TIER_BY_CLASS.get(str(rclass or "").strip().lower())
                 if tier is None:
                     continue
-                if "is_tunnel" in str(flags_str or "").lower():
-                    continue
                 if min_level is not None and int(min_level) < 0:
+                    # Below-grade decks (Lower Wacker, Lower Michigan Ave). The cached parquet only
+                    # carries min(level), so these cannot be sliced and are hidden whole.
+                    continue
+                pieces = split_by_flag_rules(parse_flag_rules(str(flags_str or "")))
+                if not pieces:
                     continue
 
                 geom = from_wkb(bytes(wkb))
                 for line in _extract_lines(geom):
-                    simp = line.simplify(0.000015, preserve_topology=False)
-                    if simp.is_empty or len(simp.coords) < 2:
-                        continue
-                    dense = _densify_coords(list(simp.coords))
-                    if len(dense) < 2:
-                        continue
-
-                    runs: list[list[tuple[float, float, float]]] = []
-                    cur_run: list[tuple[float, float, float]] = []
-
-                    for lon, lat in dense:
-                        if not (bbox["south"] <= lat <= bbox["north"] and bbox["west"] <= lon <= bbox["east"]):
-                            if len(cur_run) >= 2:
-                                runs.append(cur_run)
-                            cur_run = []
+                    for p0, p1, is_bridge in pieces:
+                        piece = line if (p0 <= 0.0 and p1 >= 1.0) else substring(line, p0, p1, normalized=True)
+                        if piece.is_empty or piece.geom_type != "LineString" or len(piece.coords) < 2:
                             continue
-
-                        in_band, is_apron = grid_flags(bathy, lat, lon)
-                        if not in_band or is_excluded(lake, lat, lon):
-                            if len(cur_run) >= 2:
-                                runs.append(cur_run)
-                            cur_run = []
-                            continue
-
-                        elev = sample_elev(bathy, lat, lon)
-                        on_shore = point_in_shore_land(shore_tree, shore_polys, lon, lat)
-                        if not ((elev is not None and elev >= -0.15) or on_shore):
-                            if len(cur_run) >= 2:
-                                runs.append(cur_run)
-                            cur_run = []
-                            continue
-                        if not on_shore and point_in_water_mask(mask_tree, mask_polys, lon, lat):
-                            if len(cur_run) >= 2:
-                                runs.append(cur_run)
-                            cur_run = []
-                            continue
-
-                        if cur_run:
-                            p_lon, p_lat, _ = cur_run[-1]
-                            mid_lon = 0.5 * (p_lon + lon)
-                            mid_lat = 0.5 * (p_lat + lat)
-                            mid_elev = sample_elev(bathy, mid_lat, mid_lon)
-                            mid_shore = point_in_shore_land(shore_tree, shore_polys, mid_lon, mid_lat)
-                            if not mid_shore and (
-                                (mid_elev is not None and mid_elev < -0.25)
-                                or point_in_water_mask(mask_tree, mask_polys, mid_lon, mid_lat)
-                            ):
-                                if len(cur_run) >= 2:
-                                    runs.append(cur_run)
-                                cur_run = []
-
-                        e_val = elev if elev is not None else 2.0
-                        base_elev = max(e_val + 0.28, 2.55) if (is_apron or on_shore) else max(e_val + 0.28, 2.0)
-                        base_y = base_elev + soo_pool_lift(lake, lat, lon)
-                        cur_run.append((lon, lat, base_y))
-
-                    if len(cur_run) >= 2:
-                        runs.append(cur_run)
-
-                    for run in runs:
-                        if len(run) <= MAX_VERTS_PER_RUN:
-                            emit_subrun(tier, run)
-                        else:
-                            step = MAX_VERTS_PER_RUN - 1
-                            for start in range(0, len(run) - 1, step):
-                                emit_subrun(tier, run[start : start + MAX_VERTS_PER_RUN])
+                        process_piece(piece, tier, is_bridge, bbox, bathy)
 
         con.close()
 
@@ -379,7 +524,7 @@ def build_lake_roads(lake: str, refresh: bool) -> None:
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     elapsed = time.perf_counter() - t0
     print(
-        f"[roads] {lake}: {kept_runs:,} polylines from {raw_count:,} raw segments -> "
+        f"[roads] {lake}: {kept_runs:,} polylines ({elevated_runs:,} elevated bridge decks) from {raw_count:,} raw segments -> "
         f"{len(chunk_metas)} chunks ({total_bytes / (1024 * 1024):.2f} MB) in {elapsed:.1f}s"
     )
 

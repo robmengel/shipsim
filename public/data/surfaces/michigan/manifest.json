@@ -6,9 +6,9 @@
   "chunkLonDeg": 0.035,
   "minLat": 41.62,
   "minLon": -87.95,
-  "totalPolygons": 24261,
+  "totalPolygons": 24257,
   "classes": {
-    "urban": 2138,
+    "urban": 2134,
     "residential": 3465,
     "commercial": 2405,
     "industrial": 959,
@@ -216,8 +216,8 @@
       "key": "3_11",
       "lat": 41.7075,
       "lon": -87.547501,
-      "count": 517,
-      "bytes": 34206
+      "count": 516,
+      "bytes": 34184
     },
     {
       "key": "3_12",
@@ -342,15 +342,15 @@
       "key": "10_8",
       "lat": 41.8825,
       "lon": -87.652496,
-      "count": 1271,
-      "bytes": 91402
+      "count": 1270,
+      "bytes": 91350
     },
     {
       "key": "10_9",
       "lat": 41.8825,
       "lon": -87.6175,
-      "count": 1337,
-      "bytes": 118554
+      "count": 1335,
+      "bytes": 118396
     },
     {
       "key": "10_10",

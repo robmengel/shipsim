@@ -41,13 +41,25 @@ import {
   type EncNavMarker,
   type ShorelineData,
 } from './terrain/ShorelineMesh';
-import { buildTerrainMeshWithDraper } from './terrain/Terrain';
+import { buildTerrainMeshWithDraper, type TerrainPoolSplit, type TerrainRefine } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
 import { Ocean } from './water/Ocean';
 
 const HAWSER_SEGS = 24;
 const MAX_SPOTLIGHTS = 3;
+
+/** Lat/lon boxes (inside a loaded harbor inset) where the terrain grid is subdivided. */
+const TERRAIN_REFINE_BOXES: Partial<Record<LakeId, readonly { insetId: string; south: number; north: number; west: number; east: number }[]>> = {
+  // Chicago River Main Stem + lower branches (Lake Shore Dr -> Orleans/Halsted): 60 m-wide river.
+  michigan: [{ insetId: 'chicago-river', south: 41.870, north: 41.900, west: -87.650, east: -87.608 }],
+};
+
+/** Reversed Chicago River pool sits 0.9 m below Lake Michigan; only the bed follows it. */
+function chicagoRiverBedLift(east: number, north: number): number {
+  const [s, t] = worldToChicagoLock(east, north);
+  return isChicagoRiverPool(s, t) ? CHICAGO_RIVER_POOL_M : 0;
+}
 
 interface LanternInstance {
   pos: [number, number, number];
@@ -347,6 +359,22 @@ export class SceneManager {
     this.rebuildBathymetryVisuals();
   }
 
+  /** Densify terrain over narrow downtown rivers whose 0.5" insets are finer than the parent grid. */
+  private terrainRefineFor(df: DepthField, isCoarse: boolean): TerrainRefine | undefined {
+    const m = df.manifest;
+    const boxes: GridBounds[] = [];
+    for (const box of TERRAIN_REFINE_BOXES[this.lake] ?? []) {
+      if (!df.hasInset(box.insetId)) continue;
+      boxes.push({
+        r0: (m.ulLat - box.north) / m.dLat,
+        r1: (m.ulLat - box.south) / m.dLat,
+        c0: (box.west - m.ulLon) / m.dLon,
+        c1: (box.east - m.ulLon) / m.dLon,
+      });
+    }
+    return boxes.length > 0 ? { boxes, subdiv: isCoarse ? 2 : 4 } : undefined;
+  }
+
   private rebuildBathymetryVisuals(): void {
     if (!this.depthField || !this.geo) return;
     if (this.terrainMesh) {
@@ -354,13 +382,16 @@ export class SceneManager {
       this.terrainMesh.geometry.dispose();
       (this.terrainMesh.material as THREE.Material).dispose();
     }
-    const poolSplit =
+    const poolSplit: TerrainPoolSplit | undefined =
       this.lake === 'soo'
         ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
         : this.lake === 'welland'
           ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
-          : undefined;
+          : this.lake === 'michigan'
+            ? { evalSurfaceY: chicagoRiverBedLift, bedOnly: true }
+            : undefined;
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    const refine = this.terrainRefineFor(this.depthField, isCoarse);
     const stride =
       this.lake === 'soo' || this.lake === 'welland'
         ? this.depthField.manifest.dLat < 0.0005
@@ -384,6 +415,7 @@ export class SceneManager {
       poolSplit,
       this.shorelineClip,
       this.shorelineDeckMask,
+      refine,
     );
     this.terrainMesh = mesh;
     this.scene.add(this.terrainMesh);
@@ -772,6 +804,20 @@ export class SceneManager {
       g.position.set(v.east, v.surfaceY + v.heave + draftShift, -v.north);
       g.rotation.set(v.pitch, -v.heading, -v.roll, 'YXZ');
       info.rudders.forEach((r, i) => (r.rotation.y = v.rudder[i] ?? 0));
+
+      const fitzParts = g.userData.edmundFitzgerald as
+        | {
+            propeller?: THREE.Object3D;
+            radarScanner?: THREE.Object3D;
+            auxRadarScanner?: THREE.Object3D;
+          }
+        | undefined;
+      if (fitzParts && !v.damage.isSunk) {
+        const rpm0 = v.rpm[0] ?? 0;
+        if (fitzParts.propeller) fitzParts.propeller.rotation.z -= ((rpm0 * Math.PI * 2) / 60) * realDt * 0.35;
+        if (fitzParts.radarScanner) fitzParts.radarScanner.rotation.y += realDt * 1.45;
+        if (fitzParts.auxRadarScanner) fitzParts.auxRadarScanner.rotation.y += realDt * 2.1;
+      }
 
       const subParts = g.userData.silversides as
         | {
