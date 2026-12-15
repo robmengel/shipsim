@@ -2,7 +2,7 @@
 // Coordinate mapping: sim ENU (east, north, up) -> three (x = east, y = up, z = -north).
 
 import * as THREE from 'three';
-import type { CouplingSnapshot, LockComplexSnapshot, VesselSnapshot } from '@shipsim/sim-core/shared/types';
+import type { CouplingSnapshot, HarborStateSnapshot, LockComplexSnapshot, VesselSnapshot } from '@shipsim/sim-core/shared/types';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import type { WaveComponent } from '@shipsim/sim-core/sim/environment/Waves';
 import {
@@ -20,6 +20,7 @@ import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '@shipsim/sim-core/sim/tugbarge/co
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { buildLakeBridges } from './landmarks/Bridges';
+import { BerthVisuals } from './berths/BerthVisuals';
 import { buildLakeBuildings } from './landmarks/Buildings';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
@@ -66,6 +67,8 @@ export class SceneManager {
   private fallbackChannel: { waypointsLocal: [number, number][]; width: number; spacing: number } | null = null;
   private lockVisual: LockVisual | null = null;
   private lockVisualLake: LakeId | null = null;
+  private berthVisuals: BerthVisuals | null = null;
+  private berthVisualsLake: LakeId | null = null;
   private readonly hawserLines = new Map<
     string,
     { line: THREE.Line; mat: THREE.LineBasicMaterial; pos: Float32Array }
@@ -155,6 +158,7 @@ export class SceneManager {
 
   setWaterLevel(waterLevelM: number): void {
     this.waterLevelM = waterLevelM;
+    this.berthVisuals?.setWaterLevel(waterLevelM);
     this.shorelineSurfaces.setWaterLevel(waterLevelM);
     this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.shorelineRoads.setWaterLevel(waterLevelM);
@@ -185,6 +189,17 @@ export class SceneManager {
         this.scene.add(this.lockVisual.group);
       }
       this.lockVisualLake = wantLockLake;
+    }
+    if (this.berthVisualsLake !== lake) {
+      if (this.berthVisuals) {
+        this.scene.remove(this.berthVisuals.group);
+        this.berthVisuals.dispose();
+        this.berthVisuals = null;
+      }
+      this.berthVisuals = new BerthVisuals(lake, new Geo(LAKE_ORIGINS[lake]));
+      this.berthVisuals.setWaterLevel(this.waterLevelM);
+      this.scene.add(this.berthVisuals.group);
+      this.berthVisualsLake = lake;
     }
     if (lake === 'soo') {
       this.ocean.setPoolSplit({
@@ -569,6 +584,7 @@ export class SceneManager {
     simTime: number,
     camera: THREE.Camera,
     locks?: LockComplexSnapshot,
+    harbor?: HarborStateSnapshot,
   ): void {
     const activeIds = new Set(vessels.map((v) => v.id));
     for (const [id, info] of this.vessels) {
@@ -584,7 +600,7 @@ export class SceneManager {
 
     for (const v of vessels) {
       let info = this.vessels.get(v.id);
-      if (info && (info.defId !== v.defId || Math.abs(info.draft - v.draft) > 0.02)) {
+      if (info && info.defId !== v.defId) {
         this.scene.remove(info.group);
         info.group.traverse((o) => {
           const geomObj = o as THREE.Mesh | THREE.Line;
@@ -598,8 +614,8 @@ export class SceneManager {
         if (!def) continue;
         const designDraft = def.dimensions.designDraft ?? def.dimensions.draft;
         const buildDef =
-          Math.abs(v.draft - def.dimensions.draft) > 0.02
-            ? { ...def, dimensions: { ...def.dimensions, draft: v.draft, designDraft } }
+          Math.abs(designDraft - def.dimensions.draft) > 1e-3
+            ? { ...def, dimensions: { ...def.dimensions, draft: designDraft, designDraft } }
             : def;
         info = buildVesselMesh(buildDef);
         this.vessels.set(v.id, info);
@@ -607,7 +623,8 @@ export class SceneManager {
       }
 
       const g = info.group;
-      g.position.set(v.east, v.surfaceY + v.heave, -v.north);
+      const draftShift = info.draft - v.draft;
+      g.position.set(v.east, v.surfaceY + v.heave + draftShift, -v.north);
       g.rotation.set(v.pitch, -v.heading, -v.roll, 'YXZ');
       info.rudders.forEach((r, i) => (r.rotation.y = v.rudder[i] ?? 0));
 
@@ -628,6 +645,7 @@ export class SceneManager {
     }
 
     this.lockVisual?.update(locks, simTime);
+    this.berthVisuals?.update(harbor, this.waterLevelM, camera, vessels, simTime);
     const wakeSources = buildWakeSourcesFromSnapshots(
       vessels,
       couplings,

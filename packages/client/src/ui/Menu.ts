@@ -193,6 +193,11 @@ export class Menu {
     this.syncRowVisibility();
   }
 
+  setLoadLocked(locked: boolean): void {
+    this.loadSelect.disabled = locked;
+    this.loadSelect.title = locked ? 'Load condition is locked during an active cargo contract' : '';
+  }
+
   private syncRowVisibility(): void {
     const showWater = !this.onlineMode;
     const showLoad = this.loadSupported;

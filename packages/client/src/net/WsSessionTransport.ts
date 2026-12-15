@@ -1,27 +1,35 @@
 // Online SimSessionTransport over binary WebSocket using the shared @shipsim/sim-core wire codec.
 
 import {
+  BerthSystem,
+  DEFAULT_BERTHS,
   Geo,
   LAKE_ORIGINS,
   OP_AIS_DIGEST,
   OP_CATALOG_DELTA,
   OP_CLOCK_PONG,
   OP_ENV_LOCK_STATE,
+  OP_HARBOR_STATE,
   OP_LOCAL_SNAPSHOT,
   SIM_CONSTANTS,
+  computeCapacityTonsForDraftFactor,
   decodeAisDigest,
   decodeCatalogDelta,
   decodeClockPong,
   decodeEnvLockState,
+  decodeHarborState,
   decodeLocalSnapshot,
   encodeClockPing,
   encodeCommand,
   encodeControlIntent,
+  getVesselCargoSpec,
+  unpackCargoWireBytes,
   type AisDigestFrame,
   type CatalogDeltaFrame,
   type CatalogEntryWireRecord,
   type ClientCommand,
   type EnvLockStateFrame,
+  type HarborStateFrame,
   type LakeId,
   type LocalSnapshotFrame,
   type SimSessionTransport,
@@ -29,6 +37,8 @@ import {
 } from '@shipsim/sim-core';
 import type {
   AisContactSnapshot,
+  CargoHoldSnapshot,
+  ContractsSnapshot,
   ControlInput,
   CouplingSnapshot,
   LoadConditionId,
@@ -40,6 +50,7 @@ import type {
 import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
 import { CHICAGO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
 import { SOO_LOCK_CONFIG, type LockComplexConfig } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { BALLAST_DRAFT_FACTOR } from '@shipsim/sim-core/sim/vessel/Loading';
 import { ClockSync } from './ClockSync';
 
 const CLOCK_PING_INTERVAL_MS = 2000;
@@ -51,6 +62,7 @@ export interface WsJoinOptions {
   spawnId?: string;
   loadId?: LoadConditionId;
   sessionToken?: string;
+  handoffToken?: string;
   username?: string;
 }
 
@@ -83,13 +95,17 @@ export class WsSessionTransport implements SimSessionTransport {
   private readonly pendingOutbound: (string | ArrayBuffer)[] = [];
   private readonly catalog = new Map<number, CatalogEntryWireRecord>();
   private readonly geoCache = new Map<LakeId, Geo>();
+  private readonly berthSystems = new Map<LakeId, BerthSystem>();
 
   private sessionInfo: WsJoinedSessionInfo | null = null;
   private sessionToken: string | null = null;
   private lastJoinOptions: WsJoinOptions | null = null;
   private shardTimeScale = 2;
   private latestEnvLock: EnvLockStateFrame | null = null;
+  private latestHarborState: HarborStateFrame | null = null;
+  private latestContracts: ContractsSnapshot | null = null;
   private latestAisDigest: AisDigestFrame | null = null;
+  private readonly pendingHandoffResolvers = new Map<LakeId, ((token: string | null) => void)[]>();
   private latestEnvironment: Environment | null = null;
   private latestWaveKey = '';
   private latestWaveField: WaveFieldInfo | null = null;
@@ -167,9 +183,36 @@ export class WsSessionTransport implements SimSessionTransport {
       ...(opts.spawnId ? { spawnId: opts.spawnId } : {}),
       ...(opts.loadId ? { loadId: opts.loadId } : {}),
       ...(opts.username ? { username: opts.username } : {}),
+      ...(opts.handoffToken ? { handoffToken: opts.handoffToken } : {}),
       ...(this.sessionToken ? { sessionToken: this.sessionToken } : {}),
     };
     this.sendOrQueue(JSON.stringify(payload));
+  }
+
+  sendJsonCommand(command: string, payload: Record<string, unknown> = {}): void {
+    this.sendOrQueue(JSON.stringify({ type: 'command', command, ...payload }));
+  }
+
+  requestPortalHandoff(toLake: LakeId, timeoutMs = 4_000): Promise<string | null> {
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const list = this.pendingHandoffResolvers.get(toLake) ?? [];
+      const timer = setTimeout(() => {
+        const cur = this.pendingHandoffResolvers.get(toLake);
+        if (cur) {
+          const idx = cur.indexOf(done);
+          if (idx >= 0) cur.splice(idx, 1);
+        }
+        resolve(null);
+      }, timeoutMs);
+      const done = (token: string | null) => {
+        clearTimeout(timer);
+        resolve(token);
+      };
+      list.push(done);
+      this.pendingHandoffResolvers.set(toLake, list);
+      this.sendJsonCommand('requestPortalHandoff', { toLake });
+    });
   }
 
   sendCommand(cmd: ClientCommand): void {
@@ -322,6 +365,27 @@ export class WsSessionTransport implements SimSessionTransport {
       return;
     }
 
+    if (msg.type === 'contractState' && msg.contracts && typeof msg.contracts === 'object') {
+      this.latestContracts = msg.contracts as ContractsSnapshot;
+      if (this.latestWorldSnapshot) {
+        this.latestWorldSnapshot = { ...this.latestWorldSnapshot, contracts: this.latestContracts };
+        if (this.hasFullSnapshotCb) {
+          this.fullSnapshotCb(this.latestWorldSnapshot);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'portalHandoffReady' && typeof msg.toLake === 'string') {
+      const token = typeof msg.handoffToken === 'string' ? msg.handoffToken : null;
+      const list = this.pendingHandoffResolvers.get(msg.toLake as LakeId);
+      if (list) {
+        this.pendingHandoffResolvers.delete(msg.toLake as LakeId);
+        for (const fn of list) fn(token);
+      }
+      return;
+    }
+
     if (msg.type === 'error') {
       const code = typeof msg.code === 'string' ? msg.code : undefined;
       const message = typeof msg.message === 'string' ? msg.message : 'Server error';
@@ -460,6 +524,11 @@ export class WsSessionTransport implements SimSessionTransport {
         this.clockSync.recordPong(clientSendMs, serverSimTimeS);
         break;
       }
+      case OP_HARBOR_STATE: {
+        const harborState = decodeHarborState(buf);
+        this.latestHarborState = harborState;
+        break;
+      }
       default:
         break;
     }
@@ -472,6 +541,15 @@ export class WsSessionTransport implements SimSessionTransport {
       this.geoCache.set(lake, geo);
     }
     return geo;
+  }
+
+  private getBerthSystem(lake: LakeId): BerthSystem {
+    let sys = this.berthSystems.get(lake);
+    if (!sys) {
+      sys = new BerthSystem(lake, this.getGeo(lake));
+      this.berthSystems.set(lake, sys);
+    }
+    return sys;
   }
 
   private buildLockComplexSnapshot(lake: LakeId, envLock: EnvLockStateFrame): LockComplexSnapshot | undefined {
@@ -613,9 +691,24 @@ export class WsSessionTransport implements SimSessionTransport {
         ...(isGrounded ? { isGrounded: true } : {}),
       });
 
+      const defId = cat?.defId ?? SIM_CONSTANTS.defaultVesselId;
+      const cargoSpec = getVesselCargoSpec(defId);
+      const hasCargoWire =
+        cargoSpec.eligible && ((v.cargoFlags ?? 0) !== 0 || (v.cargoFillQ ?? 0) !== 0);
+      const unpackedCargo = hasCargoWire
+        ? unpackCargoWireBytes(v.cargoFillQ ?? 0, v.cargoFlags ?? 0)
+        : null;
+      const liveDraft = unpackedCargo
+        ? +(
+            cargoSpec.designDraftM *
+            (BALLAST_DRAFT_FACTOR +
+              (unpackedCargo.targetDraftFactor - BALLAST_DRAFT_FACTOR) * unpackedCargo.fillFrac)
+          ).toFixed(4)
+        : (cat?.draftM ?? 7.5);
+
       return {
         id,
-        defId: cat?.defId ?? SIM_CONSTANTS.defaultVesselId,
+        defId,
         lengthM: cat?.lengthM ?? 222.2,
         beamM: cat?.beamM ?? 22.9,
         ...(cat?.isNpc ? { isNpc: true } : {}),
@@ -634,7 +727,7 @@ export class WsSessionTransport implements SimSessionTransport {
         surfaceY: v.surfaceY,
         pitch: v.pitch,
         roll: v.roll,
-        draft: cat?.draftM ?? 7.5,
+        draft: liveDraft,
         depth: null,
         ukc: null,
         squat: 0,
@@ -656,6 +749,15 @@ export class WsSessionTransport implements SimSessionTransport {
           rudder: v.cmdRudderNorm,
           thruster: v.thruster,
         },
+        ...(unpackedCargo
+          ? {
+              cargoFillFrac: unpackedCargo.fillFrac,
+              commodityId: unpackedCargo.commodityId,
+              cargoTransferMode: unpackedCargo.transferMode,
+              cargoTargetDraftFactor: unpackedCargo.targetDraftFactor,
+              ...(unpackedCargo.pausedUkc ? { cargoPaused: true } : {}),
+            }
+          : {}),
       };
     });
 
@@ -677,6 +779,88 @@ export class WsSessionTransport implements SimSessionTransport {
     const lockSnap = envLock ? this.buildLockComplexSnapshot(frame.lake, envLock) : undefined;
     const aisContacts: AisContactSnapshot[] = Array.from(aisMap.values());
 
+    // Mirror authoritative 0x15 harbor occupancy & compute client-side clearance + 3D mooring lines.
+    const berthSys = this.getBerthSystem(frame.lake);
+    if (this.latestHarborState && this.latestHarborState.lake === frame.lake) {
+      const occRecords = this.latestHarborState.occupied
+        .map((rec) => {
+          const spec = DEFAULT_BERTHS[rec.berthIdx];
+          if (!spec) return null;
+          const cat = this.catalog.get(rec.mooredNetId);
+          return {
+            berthId: spec.id,
+            actorId: cat?.ownerActorId ?? null,
+            vesselId: mapVesselId(rec.mooredNetId, cat?.vesselId),
+            ownerName: cat?.ownerName,
+            maxLineLoadRatio: rec.lineLoadRatio,
+            touchSpeedMs: rec.touchSpeedMs,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      berthSys.applyExternalOccupancy(occRecords);
+    }
+
+    const poses = vessels.map((v) => ({
+      id: v.id,
+      east: v.east,
+      north: v.north,
+      psi: v.heading,
+      u: v.u,
+      v: v.v,
+      r: v.r,
+      L: v.lengthM,
+      B: v.beamM,
+      massKg: Math.max(v.lengthM * v.beamM * v.draft * 800, 100_000),
+      surfaceY: v.surfaceY,
+      heave: v.heave,
+    }));
+    berthSys.rebuildExternalLines(poses);
+    const viewerActorId = this.sessionInfo?.actorId ?? 'player';
+    const viewerPose = poses.find((p) => p.id === 'player-barge') ?? poses.find((p) => p.id === 'player');
+    const isHawserBarge = couplings.some((c) => c.tugId === 'player' && c.type === 'hawser');
+    const harborSnap = berthSys.snapshotForActor(viewerActorId, viewerPose, isHawserBarge);
+    const waterLevelM = envLock?.waterLevelM ?? 0;
+
+    let cargoSnap: CargoHoldSnapshot | undefined;
+    const cargoTargetSnap =
+      vessels.find((v) => v.id === 'player-barge') ?? vessels.find((v) => v.id === 'player');
+    if (cargoTargetSnap) {
+      const cargoSpec = getVesselCargoSpec(cargoTargetSnap.defId);
+      const fillFrac = cargoTargetSnap.cargoFillFrac ?? 0;
+      const targetDraftFactor = cargoTargetSnap.cargoTargetDraftFactor ?? 1.0;
+      const transferMode = cargoTargetSnap.cargoTransferMode ?? 'idle';
+      const mooredBerth = harborSnap.clearance?.isMoored
+        ? berthSys.getBerth(harborSnap.clearance.berthId)?.spec
+        : undefined;
+      const capacityTons = computeCapacityTonsForDraftFactor(cargoSpec, targetDraftFactor);
+      const ballastDraftM = +(cargoSpec.designDraftM * BALLAST_DRAFT_FACTOR).toFixed(2);
+      const targetDraftM =
+        transferMode === 'unloading'
+          ? ballastDraftM
+          : +(cargoSpec.designDraftM * targetDraftFactor).toFixed(2);
+      const estUkcM = mooredBerth ? +(mooredBerth.dredgedDepthM + waterLevelM - cargoTargetSnap.draft).toFixed(2) : null;
+      cargoSnap = {
+        eligible: cargoSpec.eligible,
+        vesselId: cargoTargetSnap.id,
+        defId: cargoTargetSnap.defId,
+        commodityId: cargoTargetSnap.commodityId ?? null,
+        fillFrac,
+        cargoTons: Math.round(capacityTons * fillFrac),
+        capacityTons,
+        targetDraftFactor,
+        transferMode,
+        transferBerthId: transferMode !== 'idle' && mooredBerth ? mooredBerth.id : null,
+        transferRateTps: mooredBerth?.transferRateTps ?? 0,
+        ballastDraftM,
+        currentDraftM: cargoTargetSnap.draft,
+        targetDraftM,
+        ukcM: estUkcM,
+        ...(cargoTargetSnap.cargoPaused ? { pausedReason: 'MIN UKC REACHED' } : {}),
+        availableLoads: mooredBerth ? [...mooredBerth.loads] : [],
+        availableUnloads: mooredBerth ? [...mooredBerth.unloads] : [],
+      };
+    }
+
     return {
       simTime: frame.simTimeMs / 1000,
       timeScale: this.shardTimeScale,
@@ -685,12 +869,15 @@ export class WsSessionTransport implements SimSessionTransport {
       hsM: frame.localHsM,
       windKn: env.preset.windKn,
       windFromDeg: env.preset.windFromDeg,
-      waterLevelM: envLock?.waterLevelM ?? 0,
+      waterLevelM,
       loadId: primaryCat?.loadId ?? SIM_CONSTANTS.defaultLoadId,
       vessels,
       couplings,
       aisContacts,
       ...(lockSnap ? { locks: lockSnap } : {}),
+      harbor: harborSnap,
+      ...(cargoSnap ? { cargo: cargoSnap } : {}),
+      ...(this.latestContracts ? { contracts: this.latestContracts } : {}),
     };
   }
 }

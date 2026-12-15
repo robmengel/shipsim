@@ -1,9 +1,17 @@
 // Rigid-body vessel: 3DOF manoeuvring (RK4), shallow-water corrections, Barrass squat,
 // strip seakeeping (heave/pitch/roll), windage, hull-girder stress/breakup, grounding, and flooding.
 
-import { NEUTRAL_INPUT, type ControlInput, type LockId, type VesselSnapshot } from '../../shared/types';
+import type { SimEvent } from '../../shared/events';
+import {
+  NEUTRAL_INPUT,
+  type CargoTransferMode,
+  type ControlInput,
+  type LockId,
+  type VesselSnapshot,
+} from '../../shared/types';
 import { DEG, G, RHO_FRESH } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
+import type { BerthSystem, BerthVesselPose } from '../berths/BerthSystem';
 import { approach, clamp, wrap2Pi } from '../core/math';
 import { createDamageState, stepDamageModel, type DamageState } from '../damage/DamageModel';
 import {
@@ -32,6 +40,8 @@ import {
 import { computePistonDragMultiplier } from '../locks/LockPhysics';
 import type { LockSystem } from '../locks/LockSystem';
 import type { Geo } from '../world/Geo';
+import type { CommodityId } from '../world/Ports';
+import { computeContinuousLoadParams } from './Loading';
 import { propellerThrust } from './Propulsion';
 import { rudderForces } from './Rudder';
 import type { VesselDefinition } from './VesselDefinition';
@@ -77,11 +87,16 @@ export interface LockStepContext {
   pistonSurgeScale: number;
 }
 
+export interface BerthStepContext {
+  system: BerthSystem;
+}
+
 export interface StepContext {
   shallow: ShallowMultipliers;
   groundingCtx: GroundingStepContext | null;
   envCtx: EnvStepContext | null;
   lockCtx: LockStepContext | null;
+  berthCtx: BerthStepContext | null;
   sea: SeakeepingStepResult | null;
   planing: PlaningHydroState;
   girderStress: number;
@@ -95,11 +110,12 @@ export type Vec6 = [number, number, number, number, number, number];
 export class Vessel {
   readonly L: number;
   readonly B: number;
-  readonly mass: number;
-  readonly Iz: number;
-  readonly mxA: number;
-  readonly myA: number;
-  readonly JzA: number;
+  readonly def: VesselDefinition;
+  mass: number;
+  Iz: number;
+  mxA: number;
+  myA: number;
+  JzA: number;
 
   state: VesselState;
   act: ActuatorState;
@@ -116,27 +132,60 @@ export class Vessel {
   pitch = 0;
   roll = 0;
 
+  cargoFillFrac?: number;
+  commodityId?: CommodityId | null;
+  cargoTransferMode?: CargoTransferMode;
+  cargoTargetDraftFactor?: number;
+  cargoPaused?: boolean;
+
   constructor(
     readonly id: string,
-    readonly def: VesselDefinition,
+    def: VesselDefinition,
     initial: VesselState,
   ) {
+    // Isolate mutable hydrostatic fields from shared catalog VesselDefinition instances.
+    this.def = {
+      ...def,
+      dimensions: { ...def.dimensions },
+      resistance: { ...def.resistance },
+      ...(def.windage ? { windage: { ...def.windage } } : {}),
+    };
     this.wakeGroupId = id;
-    const { length: L, beam: B, draft: d, blockCoefficient: Cb } = def.dimensions;
+    const { length: L, beam: B, draft: d, blockCoefficient: Cb } = this.def.dimensions;
     this.L = L;
     this.B = B;
     this.mass = RHO_FRESH * L * B * d * Cb;
-    this.Iz = this.mass * (def.gyrationRadiusFrac * L) ** 2;
+    this.Iz = this.mass * (this.def.gyrationRadiusFrac * L) ** 2;
     const qm = 0.5 * RHO_FRESH * L * L * d;
-    this.mxA = def.mmg.mx * qm;
-    this.myA = def.mmg.my * qm;
-    this.JzA = def.mmg.Jz * qm * L * L;
+    this.mxA = this.def.mmg.mx * qm;
+    this.myA = this.def.mmg.my * qm;
+    this.JzA = this.def.mmg.Jz * qm * L * L;
     this.state = { ...initial };
     this.act = {
-      rpm: def.driveUnits.map(() => 0),
-      rudder: def.driveUnits.map(() => 0),
+      rpm: this.def.driveUnits.map(() => 0),
+      rudder: this.def.driveUnits.map(() => 0),
       thruster: 0,
     };
+  }
+
+  /** Mutates draft, wetted area, windage, mass, and added mass in place during continuous cargo loading/unloading. */
+  setContinuousLoad(baseDef: VesselDefinition, fillFrac: number, targetDraftFactor = 1.0): void {
+    const params = computeContinuousLoadParams(baseDef, fillFrac, targetDraftFactor);
+    this.def.dimensions.draft = params.draft;
+    this.def.dimensions.designDraft = params.designDraft;
+    this.def.dimensions.blockCoefficient = params.blockCoefficient;
+    this.def.resistance.wettedArea = params.wettedArea;
+    if (params.windage) {
+      this.def.windage = { ...params.windage };
+    }
+    const d = params.draft;
+    const Cb = params.blockCoefficient;
+    this.mass = RHO_FRESH * this.L * this.B * d * Cb;
+    this.Iz = this.mass * (this.def.gyrationRadiusFrac * this.L) ** 2;
+    const qm = 0.5 * RHO_FRESH * this.L * this.L * d;
+    this.mxA = this.def.mmg.mx * qm;
+    this.myA = this.def.mmg.my * qm;
+    this.JzA = this.def.mmg.Jz * qm * this.L * this.L;
   }
 
   setInput(input: ControlInput): void {
@@ -151,6 +200,7 @@ export class Vessel {
     simTime = 0,
     inputOverride?: ControlInput,
     lockSystem: LockSystem | null = null,
+    berthSystem: BerthSystem | null = null,
   ): StepContext | null {
     const { draft: designDraft, depth: depthMoulded, blockCoefficient: Cb } = this.def.dimensions;
     const st = this.state;
@@ -167,6 +217,12 @@ export class Vessel {
       this.depth = lockWater.waterDepthM;
     } else {
       this.surfaceY = 0;
+    }
+    if (berthSystem) {
+      const berthDepth = berthSystem.queryWaterDepth(st.east, st.north, this.depth, depthField?.waterLevel ?? 0);
+      if (berthDepth !== null) {
+        this.depth = berthDepth;
+      }
     }
 
     if (this.damage.isSunk) {
@@ -271,16 +327,24 @@ export class Vessel {
 
     if (depthField && geo) {
       const sample = sampleGrounding(depthField, geo, st.east, st.north, st.psi, this.L, this.B);
-      if (lockSystem) {
+      if (lockSystem || berthSystem) {
         const sinP = Math.sin(st.psi);
         const cosP = Math.cos(st.psi);
         const wl = depthField.waterLevel;
         for (const s of sample.stations) {
           const se = st.east + s.x * sinP + s.y * cosP;
           const sn = st.north + s.x * cosP - s.y * sinP;
-          const sw = lockSystem.queryWater(se, sn, s.waterDepth, wl);
-          if (sw.waterDepthM !== null) {
-            s.waterDepth = Math.max(s.waterDepth, sw.waterDepthM);
+          if (lockSystem) {
+            const sw = lockSystem.queryWater(se, sn, s.waterDepth, wl);
+            if (sw.waterDepthM !== null) {
+              s.waterDepth = Math.max(s.waterDepth, sw.waterDepthM);
+            }
+          }
+          if (berthSystem) {
+            const bd = berthSystem.queryWaterDepth(se, sn, s.waterDepth, wl);
+            if (bd !== null) {
+              s.waterDepth = Math.max(s.waterDepth, bd);
+            }
           }
         }
         sample.depthAtCenter = this.depth;
@@ -346,12 +410,15 @@ export class Vessel {
         }
       : null;
 
+    const berthCtx: BerthStepContext | null = berthSystem ? { system: berthSystem } : null;
+
     this.heave = -floodSinkage + heaveMotion;
     return {
       shallow,
       groundingCtx,
       envCtx,
       lockCtx,
+      berthCtx,
       sea,
       planing,
       girderStress,
@@ -361,7 +428,28 @@ export class Vessel {
     };
   }
 
-  finishDamageStep(dt: number, ctx: StepContext): void {
+  toBerthPose(): BerthVesselPose {
+    return {
+      id: this.id,
+      east: this.state.east,
+      north: this.state.north,
+      psi: this.state.psi,
+      u: this.state.u,
+      v: this.state.v,
+      r: this.state.r,
+      L: this.L,
+      B: this.B,
+      massKg: this.mass,
+      surfaceY: this.surfaceY,
+      heave: this.heave,
+      wallScraped: this.damage.hullIntegrity < 99.9,
+      setThrottle: (t: number) => {
+        this.input.throttle = t;
+      },
+    };
+  }
+
+  finishDamageStep(dt: number, ctx: StepContext, onSimEvent?: (ev: SimEvent) => void): void {
     const { draft: designDraft, depth: depthMoulded } = this.def.dimensions;
     const gf = ctx.groundingCtx
       ? computeGroundingForces(
@@ -399,10 +487,18 @@ export class Vessel {
         )
       : null;
 
+    const berthRes = ctx.berthCtx
+      ? ctx.berthCtx.system.computeVesselBerthForces(this.toBerthPose(), dt, onSimEvent)
+      : null;
+
     stepDamageModel(
       this.damage,
-      gf.scrapePowerW + (lockRes?.impactPowerW ?? 0),
-      Math.max(gf.maxLocalSpeed, lockRes && lockRes.impactPowerW > 0 ? Math.hypot(this.state.u, this.state.v) : 0),
+      gf.scrapePowerW + (lockRes?.impactPowerW ?? 0) + (berthRes?.impactPowerW ?? 0),
+      Math.max(
+        gf.maxLocalSpeed,
+        lockRes && lockRes.impactPowerW > 0 ? Math.hypot(this.state.u, this.state.v) : 0,
+        berthRes && berthRes.impactPowerW > 0 ? Math.hypot(this.state.u, this.state.v) : 0,
+      ),
       this.ukc,
       ctx.girderStress,
       ctx.girderHogging,
@@ -423,11 +519,13 @@ export class Vessel {
     env?: Environment | null,
     simTime = 0,
     lockSystem: LockSystem | null = null,
+    berthSystem: BerthSystem | null = null,
+    onSimEvent?: (ev: SimEvent) => void,
   ): void {
-    const ctx = this.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
+    const ctx = this.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem, berthSystem);
     if (!ctx || dt <= 0) return;
     this.integrate(dt, ctx);
-    this.finishDamageStep(dt, ctx);
+    this.finishDamageStep(dt, ctx, onSimEvent);
   }
 
   private updateActuators(dt: number, inputOverride?: ControlInput): void {
@@ -496,6 +594,7 @@ export class Vessel {
     hullDragScale = 1,
     lockCtx: LockStepContext | null = null,
     planingDragScale = 1,
+    berthCtx: BerthStepContext | null = null,
   ): Forces3 {
     const pistonScale = lockCtx ? lockCtx.pistonSurgeScale : 1;
     const f = this.forces(u, v, r, shallow, hullDragScale * pistonScale * planingDragScale);
@@ -534,6 +633,25 @@ export class Vessel {
       f.Y += lf.forces.Y;
       f.N += lf.forces.N;
     }
+    if (berthCtx) {
+      const bf = berthCtx.system.computeVesselBerthForces({
+        id: this.id,
+        east,
+        north,
+        psi,
+        u,
+        v,
+        r,
+        L: this.L,
+        B: this.B,
+        massKg: this.mass,
+        surfaceY: this.surfaceY,
+        heave: this.heave,
+      });
+      f.X += bf.forces.X;
+      f.Y += bf.forces.Y;
+      f.N += bf.forces.N;
+    }
     return f;
   }
 
@@ -552,6 +670,7 @@ export class Vessel {
       hullDragScale,
       ctx.lockCtx,
       ctx.planing.dragScale,
+      ctx.berthCtx,
     );
     if (extForce) {
       f.X += extForce.X;
@@ -626,6 +745,11 @@ export class Vessel {
       rudder: [...this.act.rudder],
       thruster: this.act.thruster,
       input: { ...this.input },
+      ...(this.cargoFillFrac !== undefined ? { cargoFillFrac: this.cargoFillFrac } : {}),
+      ...(this.commodityId !== undefined ? { commodityId: this.commodityId } : {}),
+      ...(this.cargoTransferMode !== undefined ? { cargoTransferMode: this.cargoTransferMode } : {}),
+      ...(this.cargoTargetDraftFactor !== undefined ? { cargoTargetDraftFactor: this.cargoTargetDraftFactor } : {}),
+      ...(this.cargoPaused !== undefined ? { cargoPaused: this.cargoPaused } : {}),
     };
   }
 }

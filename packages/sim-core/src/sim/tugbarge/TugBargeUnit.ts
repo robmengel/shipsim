@@ -1,9 +1,11 @@
 // Combined unit: tug + barge with a pluggable coupling (ITB rigid notch, ATB pinned notch, or hawser).
 // Exposes the same control & step interface as a Vessel.
 
+import type { SimEvent } from '../../shared/events';
 import { NEUTRAL_INPUT, type ControlInput, type CouplingSnapshot, type CouplingType } from '../../shared/types';
 import { DEG, KNOT } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
+import type { BerthSystem } from '../berths/BerthSystem';
 import { wrap2Pi, wrapPi } from '../core/math';
 import type { Environment } from '../environment/Environment';
 import type { Forces3 } from '../hydro/Maneuvering';
@@ -167,12 +169,14 @@ export class TugBargeUnit {
     env?: Environment | null,
     simTime = 0,
     lockSystem: LockSystem | null = null,
+    berthSystem: BerthSystem | null = null,
+    onSimEvent?: (ev: SimEvent) => void,
   ): void {
     if (!this.isNotchCoupled) {
       this.barge.setInput(NEUTRAL_INPUT);
     }
-    const tugCtx = this.tug.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
-    const bargeCtx = this.barge.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem);
+    const tugCtx = this.tug.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem, berthSystem);
+    const bargeCtx = this.barge.prepareStep(dt, geo, depthField, env, simTime, undefined, lockSystem, berthSystem);
 
     // Mirror remote barge bow thruster actuator onto tug for clean HUD/snapshot readout.
     this.tug.act.thruster = this.isNotchCoupled ? this.barge.act.thruster : 0;
@@ -254,8 +258,8 @@ export class TugBargeUnit {
       }
     }
 
-    this.tug.finishDamageStep(dt, tugCtx);
-    this.barge.finishDamageStep(dt, bargeCtx);
+    this.tug.finishDamageStep(dt, tugCtx, onSimEvent);
+    this.barge.finishDamageStep(dt, bargeCtx, onSimEvent);
   }
 
   /**
@@ -317,6 +321,8 @@ export class TugBargeUnit {
         bargeCtx.envCtx,
         1,
         bargeCtx.lockCtx,
+        1,
+        bargeCtx.berthCtx,
       );
       const fT = t.totalForcesAt(
         ce + xT * sinP,
@@ -330,6 +336,8 @@ export class TugBargeUnit {
         tugCtx.envCtx,
         SHELTERED_TUG_DRAG_SCALE,
         tugCtx.lockCtx,
+        1,
+        tugCtx.berthCtx,
       );
       const xTot = fB.X + fT.X;
       const yTot = fB.Y + fT.Y;
@@ -386,6 +394,8 @@ export class TugBargeUnit {
       tugCtx.envCtx,
       SHELTERED_TUG_DRAG_SCALE,
       tugCtx.lockCtx,
+      1,
+      tugCtx.berthCtx,
     );
     const [, , , du, dv, dr] = k4;
     const xReqT = mtx * du - mty * ts.v * rNew;

@@ -7,14 +7,17 @@ import {
   couplingSnapshotToWireRecord,
   encodeAisDigest,
   encodeEnvLockState,
+  encodeHarborState,
   encodeLocalSnapshot,
   vesselSnapshotToAisRecord,
   vesselSnapshotToLocalRecord,
   type CatalogEntryWireRecord,
   type CouplingWireRecord,
   type EnvLockChamberWireRecord,
+  type HarborOccupiedWireRecord,
   type VesselLocalRecord,
 } from '@shipsim/sim-core/protocol/wire';
+import { DEFAULT_BERTHS, getBerthIndexById } from '@shipsim/sim-core/sim/world/Ports';
 import type { NpcFleetEntry, SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import { NEUTRAL_INPUT, type ControlInput, type CouplingType, type LoadConditionId, type WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { DEG } from '@shipsim/sim-core/shared/units';
@@ -119,12 +122,15 @@ export class ShardWorker {
   private readonly netIdToVesselId = new Map<number, string>();
   private readonly npcCatalogByVesselId = new Map<string, CatalogEntryWireRecord>();
   private catalogChangeListener: ((delta: ShardCatalogChangeDelta) => void) | null;
+  private actorDraftChangedListener: ((actorId: string) => void) | null = null;
+  private actorContractChangedListener: ((actorId: string) => void) | null = null;
   private npcFleetSpawned = false;
   private nextNetId = 1;
   private running = false;
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLoopTimeMs = 0;
   private accumulatorMs = 0;
+  private harborDirty = false;
   serverTick = 0;
 
   constructor(private readonly opts: ShardWorkerOptions) {
@@ -141,6 +147,17 @@ export class ShardWorker {
     );
     // Live multiplayer shards must never alter active lock states when a player spawns.
     this.world.autoPrepareLocksOnSpawn = false;
+    this.world.onSimEvent = (ev) => {
+      if (ev.type === 'berth_moored' || ev.type === 'berth_lines_parted') {
+        this.harborDirty = true;
+      }
+      if (ev.type === 'cargo_transfer_completed' || ev.type === 'berth_lines_parted') {
+        this.actorDraftChangedListener?.(ev.actorId);
+      }
+    };
+    this.world.onContractStateChanged = (actorId) => {
+      this.actorContractChangedListener?.(actorId);
+    };
   }
 
   private recordTileError(context: string, err: unknown): void {
@@ -177,6 +194,14 @@ export class ShardWorker {
 
   setCatalogChangeListener(cb: ((delta: ShardCatalogChangeDelta) => void) | null): void {
     this.catalogChangeListener = cb;
+  }
+
+  setActorDraftChangedListener(cb: ((actorId: string) => void) | null): void {
+    this.actorDraftChangedListener = cb;
+  }
+
+  setActorContractChangedListener(cb: ((actorId: string) => void) | null): void {
+    this.actorContractChangedListener = cb;
   }
 
   private loadDefaultNpcFleet(): NpcFleetEntry[] {
@@ -516,10 +541,36 @@ export class ShardWorker {
     });
   }
 
-  /** Immediately sends 0x13 env/lock state, 0x10 AOI local snapshot, and 0x11 AIS digest to a newly joined/reconnected client. */
+  buildHarborStateFrame(viewerActorId: string): ArrayBuffer {
+    const occupied: HarborOccupiedWireRecord[] = [];
+    for (const b of this.world.berthSystem.berths) {
+      if (!b.mooredVesselId) continue;
+      const netId = this.vesselNetIds.get(b.mooredVesselId);
+      if (netId === undefined) continue;
+      const berthIdx = getBerthIndexById(b.spec.id, DEFAULT_BERTHS);
+      if (berthIdx < 0) continue;
+      occupied.push({
+        berthIdx,
+        lineLoadRatio: b.maxLineLoadRatio,
+        mooredNetId: netId,
+        touchSpeedMs: b.touchSpeedMs,
+      });
+    }
+    const viewerBerthId = this.world.berthSystem.getMooredBerthIdForActor(viewerActorId);
+    const viewerIdx = viewerBerthId ? getBerthIndexById(viewerBerthId, DEFAULT_BERTHS) : -1;
+    return encodeHarborState({
+      lake: this.world.lake,
+      serverTick: this.serverTick,
+      ...(viewerIdx >= 0 ? { viewerBerthIdx: viewerIdx } : {}),
+      occupied,
+    });
+  }
+
+  /** Immediately sends 0x13 env/lock state, 0x15 harbor state, 0x10 AOI local snapshot, and 0x11 AIS digest. */
   sendHydrationSnapshots(client: ShardClientHandle): void {
     client.sendBinary(this.buildEnvLockFrame(client.actorId));
     this.emitSnapshots(client);
+    client.sendBinary(this.buildHarborStateFrame(client.actorId));
   }
 
   stepTick(): void {
@@ -543,7 +594,12 @@ export class ShardWorker {
     const clientSnapByActor = new Map<string, WorldSnapshot>();
     const localHsByActor = new Map<string, number>();
     const mooredVesselIds = new Set<string>();
+    const mooredBerthVesselIds = new Set<string>();
     const lockIdByVesselId = new Map<string, string>();
+
+    for (const b of this.world.berthSystem.berths) {
+      if (b.mooredVesselId) mooredBerthVesselIds.add(b.mooredVesselId);
+    }
 
     for (const client of this.clients.values()) {
       if (clientSnapByActor.has(client.actorId)) continue;
@@ -642,7 +698,15 @@ export class ShardWorker {
         const v = vesselSnapByNetId.get(netId);
         if (!v) continue;
         const maxAngleDeg = this.world.vessels.get(v.id)?.def.driveUnits[0]?.rudder.maxAngleDeg ?? 35;
-        vessels.push(vesselSnapshotToLocalRecord(netId, v, maxAngleDeg * DEG, mooredVesselIds.has(v.id)));
+        vessels.push(
+          vesselSnapshotToLocalRecord(
+            netId,
+            v,
+            maxAngleDeg * DEG,
+            mooredVesselIds.has(v.id),
+            mooredBerthVesselIds.has(v.id),
+          ),
+        );
       }
 
       client.sendBinary(
@@ -659,6 +723,13 @@ export class ShardWorker {
       if (aisFrame) {
         client.sendBinary(aisFrame);
       }
+      if (!targetClient && (this.harborDirty || this.serverTick % 10 === 0)) {
+        client.sendBinary(this.buildHarborStateFrame(client.actorId));
+      }
+      if (!targetClient && this.serverTick % TICK_HZ === 0 && this.world.contractManager.getActiveContract(client.actorId)) {
+        this.actorContractChangedListener?.(client.actorId);
+      }
     }
+    this.harborDirty = false;
   }
 }

@@ -85,6 +85,15 @@ export function extractSavedWorldState(snap: WorldSnapshot): SavedWorldState {
         isBroken: v.damage.isBroken,
         isSunk: v.damage.isSunk,
       },
+      ...(v.cargoFillFrac !== undefined
+        ? {
+            cargo: {
+              commodityId: v.commodityId ?? null,
+              fillFrac: round(v.cargoFillFrac, 4),
+              targetDraftFactor: round(v.cargoTargetDraftFactor ?? 1, 3),
+            },
+          }
+        : {}),
     }));
 
   const playerCoupling = snap.couplings.find((c) => c.tugId === 'player');
@@ -111,11 +120,16 @@ export function extractSavedWorldState(snap: WorldSnapshot): SavedWorldState {
       }
     : undefined;
 
+  const mooredBerthId = snap.harbor?.clearance?.isMoored ? snap.harbor.clearance.berthId : undefined;
+  const activeContract = snap.contracts?.active ?? undefined;
+
   return {
     simTime: round(snap.simTime, 2),
     vessels,
     ...(coupling ? { coupling } : {}),
     ...(locks ? { locks } : {}),
+    ...(mooredBerthId ? { mooredBerthId } : {}),
+    ...(activeContract ? { activeContract } : {}),
   };
 }
 
@@ -250,6 +264,19 @@ export function loadPersistedSession(
       ) {
         return null;
       }
+    }
+
+    if (w.mooredBerthId !== undefined && typeof w.mooredBerthId !== 'string') {
+      delete w.mooredBerthId;
+    }
+    if (
+      w.activeContract !== undefined &&
+      (!w.activeContract ||
+        typeof w.activeContract !== 'object' ||
+        typeof w.activeContract.spec?.id !== 'string' ||
+        typeof w.activeContract.status !== 'string')
+    ) {
+      delete w.activeContract;
     }
 
     let cleanTrail: [number, number][] | undefined;

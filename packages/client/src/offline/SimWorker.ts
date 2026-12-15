@@ -232,6 +232,15 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
       case 'lockAction':
         world?.handleLockAction(msg.action, msg.lockId);
         break;
+      case 'berthAction':
+        world?.handleBerthAction(msg.action, msg.berthId);
+        break;
+      case 'cargoAction':
+        world?.handleCargoAction(msg.action, msg.commodityId);
+        break;
+      case 'contractAction':
+        world?.handleContractAction(msg.action, msg.contractId);
+        break;
       case 'setTimeScale':
         timeScale = msg.timeScale;
         break;
@@ -318,6 +327,9 @@ function loop(): void {
         ...(c.hawserSpanM !== undefined ? { hawserSpanM: c.hawserSpanM } : {}),
       })),
       ...(snap.locks ? { locks: snap.locks } : {}),
+      ...(snap.harbor ? { harbor: snap.harbor } : {}),
+      ...(snap.cargo ? { cargo: snap.cargo } : {}),
+      ...(snap.contracts ? { contracts: snap.contracts } : {}),
     };
     post({ type: 'binarySnapshot', frame, meta }, [frame]);
   }

@@ -9,6 +9,9 @@ import {
   OP_CLOCK_PING,
   OP_COMMAND,
   OP_CONTROL_INTENT,
+  WIRE_BERTH_ACTIONS,
+  WIRE_CARGO_ACTIONS,
+  WIRE_COMMODITY_IDS,
   WIRE_LOAD_IDS,
   WIRE_LOCK_ACTIONS,
   WIRE_LOCK_IDS,
@@ -19,13 +22,18 @@ import {
   encodeClockPong,
   type CatalogEntryWireRecord,
   type ClientCommand,
+  type WireBerthAction,
+  type WireCargoAction,
   type WireLockAction,
 } from '@shipsim/sim-core/protocol/wire';
+import { DEFAULT_BERTHS, type CommodityId } from '@shipsim/sim-core/sim/world/Ports';
 import { SIM_CONSTANTS } from '@shipsim/sim-core/shared/constants';
 import type { SpawnSpec } from '@shipsim/sim-core/shared/messages';
-import type { CouplingType, LoadConditionId, LockId } from '@shipsim/sim-core/shared/types';
+import type { CouplingType, LoadConditionId, LockId, SavedWorldState } from '@shipsim/sim-core/shared/types';
+import { DEG } from '@shipsim/sim-core/shared/units';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { isValidPortalHandoff, reprojectSavedWorldState } from '@shipsim/sim-core/sim/world/LakeTransitions';
 import {
   DEFAULT_MP_TIME_SCALE,
   ShardWorker,
@@ -44,11 +52,13 @@ export function sanitizeUsername(raw: unknown, fallback: string): string {
 }
 
 const DISCONNECT_GRACE_MS = 90_000;
+const PORTAL_HANDOFF_TTL_MS = 30_000;
 
 const SERVER_VESSEL_IDS = [
   'huron-carrier',
   'clair-runner',
   'edmund-fitzgerald',
+  'wilfred-sykes',
   'paul-r-tregurtha',
   'great-lakes-tug',
   'great-lakes-barge',
@@ -101,18 +111,33 @@ interface ConnectedSession {
   clientId: string;
   actorId: string;
   username: string;
+  choiceId: string;
   sessionToken: string;
   lake: LakeId;
   ws: WebSocket;
   handle: ShardClientHandle;
+  handedOff?: boolean;
 }
 
 interface GraceEntry {
   actorId: string;
   username: string;
+  choiceId: string;
   sessionToken: string;
   lake: LakeId;
   netIds: number[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PortalHandoffLease {
+  token: string;
+  actorId: string;
+  username: string;
+  choiceId: string;
+  loadId: LoadConditionId;
+  fromLake: LakeId;
+  toLake: LakeId;
+  reprojectedState: SavedWorldState;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -143,6 +168,7 @@ export class Gateway {
   private readonly activeByActor = new Map<string, ConnectedSession>();
   private readonly graceByToken = new Map<string, GraceEntry>();
   private readonly graceByActor = new Map<string, GraceEntry>();
+  private readonly handoffsByToken = new Map<string, PortalHandoffLease>();
   private readonly shardCatalogs = new Map<LakeId, Map<number, CatalogEntryWireRecord>>();
   private readonly vesselDefs = new Map<string, VesselDefinition>();
   private readonly spawnsById = new Map<string, ServerSpawnPreset>();
@@ -199,6 +225,18 @@ export class Gateway {
     }
     shard.setCatalogChangeListener((delta) => {
       this.applyShardCatalogDelta(lake, shard.serverTick, delta);
+    });
+    shard.setActorDraftChangedListener((actorId) => {
+      const sess = this.activeByActor.get(actorId);
+      if (sess && sess.lake === lake) {
+        this.broadcastActorCatalogDraftUpdate(lake, shard, actorId, sess.handle.netIds);
+      }
+    });
+    shard.setActorContractChangedListener((actorId) => {
+      const sess = this.activeByActor.get(actorId);
+      if (sess && sess.lake === lake) {
+        this.sendContractState(sess.ws, shard, actorId);
+      }
     });
     this.syncShardNpcCatalog(lake, shard, false);
   }
@@ -261,8 +299,12 @@ export class Gateway {
     for (const entry of this.graceByToken.values()) {
       clearTimeout(entry.timer);
     }
+    for (const lease of this.handoffsByToken.values()) {
+      clearTimeout(lease.timer);
+    }
     this.graceByToken.clear();
     this.graceByActor.clear();
+    this.handoffsByToken.clear();
     this.activeByToken.clear();
     this.activeByActor.clear();
     this.sessions.clear();
@@ -361,7 +403,7 @@ export class Gateway {
     });
 
     ws.on('close', () => {
-      if (!session) return;
+      if (!session || session.handedOff) return;
       const closed = session;
       session = null;
       this.sessions.delete(closed.clientId);
@@ -393,6 +435,7 @@ export class Gateway {
         const targetShard = this.shards.get(closed.lake);
         if (targetShard) {
           targetShard.world.lockSystem?.releaseActor(closed.actorId);
+          targetShard.world.berthSystem.releaseActor(closed.actorId);
           targetShard.despawnActor(closed.actorId);
         }
         this.removeCatalogEntriesForNetIds(closed.lake, closed.handle.netIds, targetShard?.serverTick ?? 0);
@@ -402,6 +445,7 @@ export class Gateway {
       const entry: GraceEntry = {
         actorId: closed.actorId,
         username: closed.username,
+        choiceId: closed.choiceId,
         sessionToken: closed.sessionToken,
         lake: closed.lake,
         netIds: closed.handle.netIds,
@@ -483,7 +527,7 @@ export class Gateway {
     requestedDefId: unknown,
     spawn: SpawnSpec,
     loadId: LoadConditionId,
-  ): { netIds: number[]; upserts: CatalogEntryWireRecord[] } {
+  ): { choiceId: string; netIds: number[]; upserts: CatalogEntryWireRecord[] } {
     this.ensureAuthoritativeCatalogLoaded();
     const rawId = typeof requestedDefId === 'string' && requestedDefId.length > 0 ? requestedDefId : '';
     const catalog = this.getOrCreateShardCatalog(lake);
@@ -532,7 +576,7 @@ export class Gateway {
         const unit = shard.world.units.get(actorId);
         const tugEntry = makeRecord(tugNetId, unit?.tug.id ?? `${actorId}:tug`, tugDef, tbSpec.coupling, bargeNetId);
         const bargeEntry = makeRecord(bargeNetId, unit?.bargeId ?? `${actorId}:barge`, bargeDef, tbSpec.coupling, tugNetId);
-        return { netIds: [tugNetId, bargeNetId], upserts: [tugEntry, bargeEntry] };
+        return { choiceId: rawId, netIds: [tugNetId, bargeNetId], upserts: [tugEntry, bargeEntry] };
       }
     }
 
@@ -541,7 +585,7 @@ export class Gateway {
       this.vesselDefs.get(SIM_CONSTANTS.defaultVesselId)!;
     const clonedDef = structuredClone(baseDef);
     const netId = shard.spawnPlayerVessel(actorId, clonedDef, spawn, loadId);
-    return { netIds: [netId], upserts: [makeRecord(netId, actorId, clonedDef)] };
+    return { choiceId: baseDef.id, netIds: [netId], upserts: [makeRecord(netId, actorId, clonedDef)] };
   }
 
   private getOrCreateShardCatalog(lake: LakeId): Map<number, CatalogEntryWireRecord> {
@@ -654,12 +698,21 @@ export class Gateway {
     }
   }
 
+  private sendContractState(ws: WebSocket, shard: ShardWorker, actorId: string): void {
+    if (ws.readyState !== ws.OPEN) return;
+    const contracts = shard.world.contractManager.snapshotForActor(actorId);
+    if (contracts) {
+      ws.send(JSON.stringify({ type: 'contractState', contracts }));
+    }
+  }
+
   private activateSession(
     shard: ShardWorker,
     ws: WebSocket,
     clientId: string,
     actorId: string,
     username: string,
+    choiceId: string,
     sessionToken: string,
     lake: LakeId,
     netIds: number[],
@@ -676,7 +729,7 @@ export class Gateway {
         }
       },
     };
-    const session: ConnectedSession = { clientId, actorId, username, sessionToken, lake, ws, handle };
+    const session: ConnectedSession = { clientId, actorId, username, choiceId, sessionToken, lake, ws, handle };
     shard.registerClient(handle);
     this.syncShardNpcCatalog(lake, shard, false);
     this.sessions.set(clientId, session);
@@ -717,10 +770,76 @@ export class Gateway {
       }),
     );
     shard.sendHydrationSnapshots(session.handle);
+    this.sendContractState(ws, shard, actorId);
     return session;
   }
 
   private handleJoin(clientId: string, ws: WebSocket, msg: Record<string, unknown>): ConnectedSession | null {
+    const handoffToken =
+      typeof msg.handoffToken === 'string' && msg.handoffToken.length > 0 ? msg.handoffToken : null;
+    if (handoffToken !== null) {
+      const lease = this.handoffsByToken.get(handoffToken);
+      if (!lease) {
+        this.sendJsonError(ws, 'Invalid or expired handoffToken', 'INVALID_HANDOFF_TOKEN');
+        return null;
+      }
+      clearTimeout(lease.timer);
+      this.handoffsByToken.delete(handoffToken);
+
+      const toShard = this.shards.get(lease.toLake);
+      if (!toShard) {
+        this.sendJsonError(ws, `Unknown lake shard: ${lease.toLake}`, 'UNKNOWN_SHARD');
+        return null;
+      }
+      const primary = lease.reprojectedState.vessels[0];
+      if (!primary) {
+        this.sendJsonError(ws, 'Corrupt portal handoff vessel state', 'INVALID_HANDOFF_STATE');
+        return null;
+      }
+      const ll = toShard.world.geo.toLatLon(primary.east, primary.north);
+      const spawn: SpawnSpec = { lat: ll.lat, lon: ll.lon, headingDeg: primary.psi / DEG };
+      const { choiceId, netIds, upserts } = this.spawnAuthoritativeChoice(
+        lease.toLake,
+        toShard,
+        lease.actorId,
+        lease.username,
+        lease.choiceId,
+        spawn,
+        lease.loadId,
+      );
+      toShard.world.restoreActorState(lease.actorId, lease.reprojectedState);
+
+      const catalog = this.getOrCreateShardCatalog(lease.toLake);
+      const updatedLoadId = toShard.world.getLoadCondition(lease.actorId);
+      const finalUpserts: CatalogEntryWireRecord[] = upserts.map((u) => {
+        const live = toShard.world.vessels.get(u.vesselId);
+        const rec: CatalogEntryWireRecord = {
+          ...u,
+          loadId: updatedLoadId,
+          ...(live ? { draftM: live.def.dimensions.draft } : {}),
+        };
+        catalog.set(u.netId, rec);
+        return rec;
+      });
+
+      const sessionToken = this.mintSessionToken();
+      console.log(
+        `[Gateway] Portal handoff ${clientId} (${lease.actorId}) '${lease.fromLake}' -> '${lease.toLake}'`,
+      );
+      return this.activateSession(
+        toShard,
+        ws,
+        clientId,
+        lease.actorId,
+        lease.username,
+        choiceId,
+        sessionToken,
+        lease.toLake,
+        netIds,
+        finalUpserts,
+      );
+    }
+
     const rawToken = typeof msg.sessionToken === 'string' && msg.sessionToken.length > 0 ? msg.sessionToken : null;
     const rawActorId = typeof msg.actorId === 'string' && msg.actorId.length > 0 ? msg.actorId : null;
 
@@ -782,6 +901,7 @@ export class Gateway {
         clientId,
         grace.actorId,
         grace.username,
+        grace.choiceId,
         grace.sessionToken,
         grace.lake,
         grace.netIds,
@@ -808,7 +928,7 @@ export class Gateway {
     const loadId = this.resolveAuthoritativeLoadId(msg.loadId, shard.world.loadId);
     const spawn = this.resolveAuthoritativeSpawn(lake, msg.spawnId);
     const requestedDefId = msg.defId ?? msg.vesselChoiceId;
-    const { netIds, upserts } = this.spawnAuthoritativeChoice(
+    const { choiceId, netIds, upserts } = this.spawnAuthoritativeChoice(
       lake,
       shard,
       actorId,
@@ -820,7 +940,18 @@ export class Gateway {
     console.log(
       `[Gateway] Joined ${clientId} (${actorId}, '${username}') on '${lake}' vessel='${String(requestedDefId ?? 'default')}' netIds=[${netIds.join(',')}]`,
     );
-    return this.activateSession(shard, ws, clientId, actorId, username, sessionToken, lake, netIds, upserts);
+    return this.activateSession(
+      shard,
+      ws,
+      clientId,
+      actorId,
+      username,
+      choiceId,
+      sessionToken,
+      lake,
+      netIds,
+      upserts,
+    );
   }
 
   private handleLeave(session: ConnectedSession): void {
@@ -832,10 +963,54 @@ export class Gateway {
     if (shard) {
       shard.unregisterClient(session.clientId);
       shard.world.lockSystem?.releaseActor(session.actorId);
+      shard.world.berthSystem.releaseActor(session.actorId);
       shard.despawnActor(session.actorId);
       this.removeCatalogEntriesForNetIds(session.lake, session.handle.netIds, shard.serverTick);
+      this.broadcastHarborState(session.lake, shard);
     }
     console.log(`[Gateway] Client ${session.clientId} (${session.actorId}) left shard '${session.lake}'`);
+  }
+
+  private broadcastHarborState(lake: LakeId, shard: ShardWorker): void {
+    for (const peer of this.sessions.values()) {
+      if (peer.lake === lake) {
+        peer.handle.sendBinary(shard.buildHarborStateFrame(peer.actorId));
+      }
+    }
+  }
+
+  private broadcastActorCatalogDraftUpdate(
+    lake: LakeId,
+    shard: ShardWorker,
+    actorId: string,
+    netIds: readonly number[],
+  ): void {
+    const catalog = this.getOrCreateShardCatalog(lake);
+    const loadId = shard.world.getLoadCondition(actorId);
+    const updated: CatalogEntryWireRecord[] = [];
+    for (const netId of netIds) {
+      const entry = catalog.get(netId);
+      if (!entry) continue;
+      const v = shard.world.vessels.get(entry.vesselId);
+      const nextEntry: CatalogEntryWireRecord = {
+        ...entry,
+        loadId,
+        ...(v ? { draftM: v.def.dimensions.draft } : {}),
+      };
+      catalog.set(netId, nextEntry);
+      updated.push(nextEntry);
+    }
+    if (updated.length > 0) {
+      this.broadcastToLake(
+        lake,
+        encodeCatalogDelta({
+          serverTick: shard.serverTick,
+          isBaseline: false,
+          upserts: updated,
+          removedNetIds: [],
+        }),
+      );
+    }
   }
 
   private executeClientCommand(session: ConnectedSession, cmd: ClientCommand): void {
@@ -844,31 +1019,7 @@ export class Gateway {
 
     if (cmd.kind === 'setLoadCondition') {
       shard.world.setLoadCondition(cmd.loadId, session.actorId);
-      const catalog = this.getOrCreateShardCatalog(session.lake);
-      const updated: CatalogEntryWireRecord[] = [];
-      for (const netId of session.handle.netIds) {
-        const entry = catalog.get(netId);
-        if (!entry) continue;
-        const v = shard.world.vessels.get(entry.vesselId);
-        const nextEntry: CatalogEntryWireRecord = {
-          ...entry,
-          loadId: cmd.loadId,
-          ...(v ? { draftM: v.def.dimensions.draft } : {}),
-        };
-        catalog.set(netId, nextEntry);
-        updated.push(nextEntry);
-      }
-      if (updated.length > 0) {
-        this.broadcastToLake(
-          session.lake,
-          encodeCatalogDelta({
-            serverTick: shard.serverTick,
-            isBaseline: false,
-            upserts: updated,
-            removedNetIds: [],
-          }),
-        );
-      }
+      this.broadcastActorCatalogDraftUpdate(session.lake, shard, session.actorId, session.handle.netIds);
       return;
     }
 
@@ -884,6 +1035,26 @@ export class Gateway {
 
     if (cmd.kind === 'toggleCoupling') {
       shard.world.toggleCoupling(session.actorId);
+      return;
+    }
+
+    if (cmd.kind === 'berthAction') {
+      const berthId = cmd.berthIdx !== undefined ? DEFAULT_BERTHS[cmd.berthIdx]?.id : undefined;
+      const res = shard.world.handleBerthAction(cmd.action, berthId, session.actorId, session.username);
+      if (typeof res === 'object' && !res.ok && res.reason) {
+        this.sendJsonError(session.ws, res.reason, 'BERTH_REJECTED');
+      }
+      this.broadcastHarborState(session.lake, shard);
+      return;
+    }
+
+    if (cmd.kind === 'cargoAction') {
+      const res = shard.world.handleCargoAction(cmd.action, cmd.commodityId, session.actorId);
+      if (!res.ok && res.reason) {
+        this.sendJsonError(session.ws, res.reason, 'CARGO_REJECTED');
+      } else if (res.changedDraftCatalog) {
+        this.broadcastActorCatalogDraftUpdate(session.lake, shard, session.actorId, session.handle.netIds);
+      }
     }
   }
 
@@ -938,6 +1109,138 @@ export class Gateway {
         action: lockAction,
         ...(lockId ? { lockId } : {}),
       });
+      return;
+    }
+
+    if (commandName === 'berthAction') {
+      const action =
+        typeof msg.action === 'string' && WIRE_BERTH_ACTIONS.includes(msg.action as WireBerthAction)
+          ? (msg.action as WireBerthAction)
+          : null;
+      if (!action) {
+        this.sendJsonError(session.ws, `Invalid berthAction: ${String(msg.action)}`, 'INVALID_COMMAND');
+        return;
+      }
+      let berthIdx: number | undefined;
+      if (typeof msg.berthId === 'string' && msg.berthId.length > 0) {
+        const idx = DEFAULT_BERTHS.findIndex((b) => b.id === msg.berthId);
+        if (idx >= 0) berthIdx = idx;
+      }
+      this.executeClientCommand(session, {
+        kind: 'berthAction',
+        action,
+        ...(berthIdx !== undefined ? { berthIdx } : {}),
+      });
+      return;
+    }
+
+    if (commandName === 'cargoAction') {
+      const action =
+        typeof msg.action === 'string' && WIRE_CARGO_ACTIONS.includes(msg.action as WireCargoAction)
+          ? (msg.action as WireCargoAction)
+          : null;
+      if (!action) {
+        this.sendJsonError(session.ws, `Invalid cargoAction: ${String(msg.action)}`, 'INVALID_COMMAND');
+        return;
+      }
+      let commodityId: CommodityId | undefined;
+      if (msg.commodityId !== undefined) {
+        if (typeof msg.commodityId !== 'string' || !WIRE_COMMODITY_IDS.includes(msg.commodityId as CommodityId)) {
+          this.sendJsonError(session.ws, `Invalid commodityId: ${String(msg.commodityId)}`, 'INVALID_COMMAND');
+          return;
+        }
+        commodityId = msg.commodityId as CommodityId;
+      }
+      this.executeClientCommand(session, {
+        kind: 'cargoAction',
+        action,
+        ...(commodityId ? { commodityId } : {}),
+      });
+      return;
+    }
+
+    const shard = this.shards.get(session.lake);
+    if (!shard) return;
+
+    if (commandName === 'acceptContract') {
+      if (typeof msg.contractId !== 'string' || !msg.contractId) {
+        this.sendJsonError(session.ws, 'acceptContract requires a contractId', 'INVALID_COMMAND');
+        return;
+      }
+      const res = shard.world.handleContractAction('accept', msg.contractId, session.actorId);
+      if (!res.ok) {
+        this.sendJsonError(session.ws, res.reason ?? 'Contract rejected', 'CONTRACT_REJECTED');
+        return;
+      }
+      this.sendContractState(session.ws, shard, session.actorId);
+      return;
+    }
+
+    if (commandName === 'abandonContract') {
+      shard.world.handleContractAction('abandon', undefined, session.actorId);
+      this.sendContractState(session.ws, shard, session.actorId);
+      return;
+    }
+
+    if (commandName === 'clearContractReceipt') {
+      shard.world.handleContractAction('clearReceipt', undefined, session.actorId);
+      this.sendContractState(session.ws, shard, session.actorId);
+      return;
+    }
+
+    if (commandName === 'requestContractBoard' || commandName === 'requestBoard') {
+      this.sendContractState(session.ws, shard, session.actorId);
+      return;
+    }
+
+    if (commandName === 'requestPortalHandoff') {
+      const toLake = typeof msg.toLake === 'string' ? (msg.toLake as LakeId) : null;
+      if (!toLake || !this.shards.has(toLake) || toLake === session.lake) {
+        this.sendJsonError(session.ws, `Invalid destination shard: ${String(msg.toLake)}`, 'INVALID_COMMAND');
+        return;
+      }
+      const primary = shard.world.vessels.get(session.actorId);
+      if (!primary) {
+        this.sendJsonError(session.ws, 'Actor vessel not found on shard', 'INTERNAL_ERROR');
+        return;
+      }
+      const ll = shard.world.geo.toLatLon(primary.state.east, primary.state.north);
+      if (!isValidPortalHandoff(session.lake, toLake, ll.lat, ll.lon)) {
+        this.sendJsonError(
+          session.ws,
+          `Vessel at (${ll.lat.toFixed(3)}, ${ll.lon.toFixed(3)}) is outside portal transition zone`,
+          'PORTAL_OUT_OF_RANGE',
+        );
+        return;
+      }
+
+      const reprojectedState = reprojectSavedWorldState(
+        shard.world.extractActorSavedState(session.actorId),
+        session.lake,
+        toLake,
+      );
+      const token = randomBytes(16).toString('hex');
+      const timer = setTimeout(() => {
+        this.handoffsByToken.delete(token);
+      }, PORTAL_HANDOFF_TTL_MS);
+
+      this.handoffsByToken.set(token, {
+        token,
+        actorId: session.actorId,
+        username: session.username,
+        choiceId: session.choiceId,
+        loadId: shard.world.getLoadCondition(session.actorId),
+        fromLake: session.lake,
+        toLake,
+        reprojectedState,
+        timer,
+      });
+
+      session.handedOff = true;
+      this.handleLeave(session);
+      if (session.ws.readyState === session.ws.OPEN) {
+        session.ws.send(JSON.stringify({ type: 'portalHandoffReady', toLake, handoffToken: token }));
+      }
       return;
     }
 

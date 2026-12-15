@@ -3,6 +3,7 @@
 import {
   decodeLocalSnapshot,
   encodeControlIntent,
+  unpackCargoWireBytes,
   type AisDigestFrame,
   type LocalSnapshotFrame,
   type SimSessionTransport,
@@ -77,6 +78,10 @@ export class WorkerSessionTransport implements SimSessionTransport {
         const { meta } = msg;
         const vessels: VesselSnapshot[] = frame.vessels.map((w, i) => {
           const m = meta.vessels[i]!;
+          const cargo =
+            (w.cargoFlags ?? 0) !== 0 || (w.cargoFillQ ?? 0) !== 0
+              ? unpackCargoWireBytes(w.cargoFillQ ?? 0, w.cargoFlags ?? 0)
+              : null;
           return {
             id: m.id,
             defId: m.defId,
@@ -119,6 +124,15 @@ export class WorkerSessionTransport implements SimSessionTransport {
               rudder: w.cmdRudderNorm,
               thruster: w.thruster,
             },
+            ...(cargo
+              ? {
+                  cargoFillFrac: cargo.fillFrac,
+                  commodityId: cargo.commodityId,
+                  cargoTransferMode: cargo.transferMode,
+                  cargoTargetDraftFactor: cargo.targetDraftFactor,
+                  ...(cargo.pausedUkc ? { cargoPaused: true } : {}),
+                }
+              : {}),
           };
         });
         const couplings = frame.couplings.map((c, i) => {
@@ -151,6 +165,9 @@ export class WorkerSessionTransport implements SimSessionTransport {
           vessels,
           couplings,
           ...(meta.locks ? { locks: meta.locks } : {}),
+          ...(meta.harbor ? { harbor: meta.harbor } : {}),
+          ...(meta.cargo ? { cargo: meta.cargo } : {}),
+          ...(meta.contracts ? { contracts: meta.contracts } : {}),
         });
         break;
       }

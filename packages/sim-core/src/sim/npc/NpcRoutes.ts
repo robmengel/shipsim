@@ -296,7 +296,7 @@ export function buildNpcRouteForSlot(
 
   if (lake === 'stclair') {
     const pts = STCLAIR_CORRIDOR_WAYPOINTS.map((w) => geo.toLocal(w));
-    const offsets = [-6200, -2600, 1800, 4600, -10000, 8800, -13500, 12500];
+    const offsets = [-6200, -2600, 1800, 4600, -10000, 8800, -13500, 12500, -16800, 15800];
     const stclairMinDepth = Math.max(vesselDraftM + 0.65, 7.8);
     const plan = buildPolylineRouteForSlot(
       pts,

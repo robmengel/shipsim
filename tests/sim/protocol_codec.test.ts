@@ -4,22 +4,30 @@ import {
   decodeCatalogDelta,
   decodeClockPing,
   decodeClockPong,
+  decodeCommand,
   decodeControlIntent,
   decodeEnvLockState,
+  decodeHarborState,
   decodeLocalSnapshot,
   encodeAisDigest,
   encodeCatalogDelta,
   encodeClockPing,
   encodeClockPong,
+  encodeCommand,
   encodeControlIntent,
   encodeEnvLockState,
+  encodeHarborState,
   encodeLocalSnapshot,
+  packCargoWireBytes,
+  unpackCargoWireBytes,
   OP_AIS_DIGEST,
   OP_CATALOG_DELTA,
   OP_CLOCK_PING,
   OP_CLOCK_PONG,
+  OP_COMMAND,
   OP_CONTROL_INTENT,
   OP_ENV_LOCK_STATE,
+  OP_HARBOR_STATE,
   OP_LOCAL_SNAPSHOT,
 } from '@shipsim/sim-core';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
@@ -362,5 +370,100 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
     // Second pong 2 s later confirms zero offset drift.
     sync.recordPong(3000, 504.0, 3040);
     expect(sync.getEstServerSimTime(3040)).toBeCloseTo(504.04, 6);
+  });
+
+  it('round-trips C2S_COMMAND (0x02) berthAction and S2C_HARBOR_STATE (0x15)', () => {
+    const cmdWithIdx = encodeCommand({ kind: 'berthAction', action: 'toggleMoor', berthIdx: 9 });
+    expect(cmdWithIdx.byteLength).toBe(4);
+    expect(new DataView(cmdWithIdx).getUint8(0)).toBe(OP_COMMAND);
+    expect(decodeCommand(cmdWithIdx)).toEqual({ kind: 'berthAction', action: 'toggleMoor', berthIdx: 9 });
+
+    const cmdAuto = encodeCommand({ kind: 'berthAction', action: 'toggleMoor' });
+    expect(decodeCommand(cmdAuto)).toEqual({ kind: 'berthAction', action: 'toggleMoor' });
+
+    const harborBuf = encodeHarborState({
+      lake: 'erie',
+      serverTick: 4567,
+      viewerBerthIdx: 9,
+      occupied: [
+        { berthIdx: 9, lineLoadRatio: 0.42, mooredNetId: 12, touchSpeedMs: 0.125 },
+        { berthIdx: 10, lineLoadRatio: 0.88, mooredNetId: 15, touchSpeedMs: 0.24 },
+      ],
+    });
+    expect(harborBuf.byteLength).toBe(8 + 2 * 8);
+    expect(new DataView(harborBuf).getUint8(0)).toBe(OP_HARBOR_STATE);
+
+    const decoded = decodeHarborState(harborBuf);
+    expect(decoded.lake).toBe('erie');
+    expect(decoded.serverTick).toBe(4567);
+    expect(decoded.viewerBerthIdx).toBe(9);
+    expect(decoded.occupied.length).toBe(2);
+    expect(decoded.occupied[0]!.berthIdx).toBe(9);
+    expect(decoded.occupied[0]!.lineLoadRatio).toBeCloseTo(0.42, 2);
+    expect(decoded.occupied[0]!.mooredNetId).toBe(12);
+    expect(decoded.occupied[0]!.touchSpeedMs).toBeCloseTo(0.125, 3);
+  });
+
+  it('round-trips C2S_COMMAND (0x02) cargoAction (kindCode 5) and 2-byte cargo payload in 0x10 keeping bytes 38..39 zero', () => {
+    const startLoad = encodeCommand({ kind: 'cargoAction', action: 'startLoad', commodityId: 'taconite' });
+    expect(startLoad.byteLength).toBe(4);
+    expect(new DataView(startLoad).getUint8(1)).toBe(5);
+    expect(decodeCommand(startLoad)).toEqual({
+      kind: 'cargoAction',
+      action: 'startLoad',
+      commodityId: 'taconite',
+    });
+
+    const stopCmd = encodeCommand({ kind: 'cargoAction', action: 'stop' });
+    expect(decodeCommand(stopCmd)).toEqual({ kind: 'cargoAction', action: 'stop' });
+
+    const packed = packCargoWireBytes(0.62, 'grain', 'loading', undefined, 0.96);
+    const buf = encodeLocalSnapshot({
+      lake: 'superior',
+      serverTick: 42,
+      simTimeMs: 25_000,
+      lastAckSeq: 9,
+      localHsM: 0.4,
+      vessels: [
+        {
+          netId: 3,
+          east: 120.5,
+          north: -88.25,
+          heading: 1.2,
+          u: 0,
+          v: 0,
+          r: 0,
+          heave: 0,
+          surfaceY: 0,
+          pitch: 0,
+          roll: 0,
+          rpm0: 0,
+          rpm1: 0,
+          rudder0: 0,
+          thruster: 0,
+          cmdThrottle: 0,
+          cmdRudderNorm: 0,
+          stateFlags: 0x30,
+          hullIntegrity: 100,
+          floodFraction: 0,
+          girderStress: 0,
+          cargoFillQ: packed.cargoFillQ,
+          cargoFlags: packed.cargoFlags,
+        },
+      ],
+      couplings: [],
+    });
+
+    // Bytes off + 38..39 of the first vessel (offset 18 + 38 = 56..57) remain reserved 0 for Milestone 7.
+    expect(new DataView(buf).getUint16(18 + 38, true)).toBe(0);
+
+    const decoded = decodeLocalSnapshot(buf);
+    const v0 = decoded.vessels[0]!;
+    const unpacked = unpackCargoWireBytes(v0.cargoFillQ ?? 0, v0.cargoFlags ?? 0);
+    expect(unpacked.commodityId).toBe('grain');
+    expect(unpacked.transferMode).toBe('loading');
+    expect(unpacked.pausedUkc).toBe(false);
+    expect(unpacked.targetDraftFactor).toBeCloseTo(0.96, 2);
+    expect(unpacked.fillFrac).toBeCloseTo(0.62, 2);
   });
 });

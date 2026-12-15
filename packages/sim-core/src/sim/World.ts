@@ -1,17 +1,25 @@
 // Holds vessels, geographic frame, bathymetry, and weather environment; advances everything one tick.
 
+import type { SimEvent } from '../shared/events';
 import type { NpcFleetEntry, SpawnSpec } from '../shared/messages';
 import type {
+  CargoActionKind,
+  ContractActionKind,
   ControlInput,
   CouplingType,
   LoadConditionId,
   LockId,
+  SavedVesselState,
   SavedWorldState,
   WorldSnapshot,
 } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
 import type { DepthField } from './bathymetry/DepthField';
+import { BerthSystem, type BerthMoorResult } from './berths/BerthSystem';
+import { CargoTransferSystem, type CargoActionResult } from './cargo/CargoTransferSystem';
 import { clamp } from './core/math';
+import { ContractManager, type ContractActionResult } from './contracts/ContractManager';
+import { cloneActiveContract } from './contracts/ContractTypes';
 import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
 import { Environment } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
@@ -25,6 +33,7 @@ import { applyLoadCondition } from './vessel/Loading';
 import { Vessel } from './vessel/Vessel';
 import type { VesselDefinition } from './vessel/VesselDefinition';
 import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
+import type { CommodityId } from './world/Ports';
 
 interface UnitSpawnBase {
   tugDef: VesselDefinition;
@@ -59,8 +68,18 @@ export class World implements NpcWorldHost {
   depthField: DepthField | null = null;
   readonly env: Environment;
   readonly lockSystem: LockSystem | null;
+  readonly berthSystem: BerthSystem;
+  readonly cargoSystem = new CargoTransferSystem();
+  readonly contractManager = new ContractManager();
+  onSimEvent?: (ev: SimEvent) => void;
+  onContractStateChanged?: (actorId: string) => void;
   waterLevelM: number;
   loadId: LoadConditionId;
+
+  private readonly emitEvent = (ev: SimEvent): void => {
+    this.contractManager.onSimEvent(ev);
+    this.onSimEvent?.(ev);
+  };
 
   constructor(
     readonly lake: LakeId,
@@ -82,6 +101,7 @@ export class World implements NpcWorldHost {
         : lake === 'michigan'
           ? new LockSystem(CHICAGO_LOCK_CONFIG)
           : null;
+    this.berthSystem = new BerthSystem(lake, this.geo);
   }
 
   setDepthField(df: DepthField | null): void {
@@ -136,6 +156,7 @@ export class World implements NpcWorldHost {
       this.units.set(id, newUnit);
       this.vessels.set(newUnit.tug.id, newUnit.tug);
       this.vessels.set(newUnit.bargeId, newUnit.barge);
+      this.cargoSystem.syncLoadPreset(id, newUnit.barge, base.bargeDef, loadId);
     }
 
     for (const [id, oldVessel] of this.vessels) {
@@ -148,6 +169,7 @@ export class World implements NpcWorldHost {
       const nextVessel = new Vessel(id, loadedDef, oldVessel.state);
       copyVesselRuntime(nextVessel, oldVessel);
       this.vessels.set(id, nextVessel);
+      this.cargoSystem.syncLoadPreset(id, nextVessel, baseDef, loadId);
     }
 
     this.refreshZeroStep();
@@ -204,11 +226,11 @@ export class World implements NpcWorldHost {
     for (const unit of this.units.values()) {
       unitVesselIds.add(unit.tug.id);
       unitVesselIds.add(unit.bargeId);
-      unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+      unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem);
     }
     for (const [id, v] of this.vessels) {
       if (!unitVesselIds.has(id)) {
-        v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+        v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem);
       }
     }
   }
@@ -277,6 +299,99 @@ export class World implements NpcWorldHost {
     }
   }
 
+  handleBerthAction(
+    action: 'toggleMoor' | 'select',
+    berthId?: string,
+    actorId = 'player',
+    ownerName?: string,
+  ): BerthMoorResult | boolean {
+    if (action === 'select' && berthId) {
+      return this.berthSystem.selectBerth(actorId, berthId);
+    }
+    if (action === 'toggleMoor') {
+      const unit = this.units.get(actorId);
+      const targetVessel = unit ? unit.barge : this.vessels.get(actorId);
+      if (!targetVessel) {
+        return { ok: false, moored: false, berthId: berthId ?? '', reason: 'Vessel not found' };
+      }
+      return this.berthSystem.toggleMoor(
+        actorId,
+        targetVessel.toBerthPose(),
+        berthId,
+        ownerName,
+        unit?.couplingType === 'hawser',
+        this.emitEvent,
+      );
+    }
+    return false;
+  }
+
+  private resolveCargoTarget(actorId: string): { vessel: Vessel; baseDef: VesselDefinition } | null {
+    const unit = this.units.get(actorId);
+    if (unit) {
+      const base = this.baseUnitDefs.get(actorId);
+      if (!base) return null;
+      return { vessel: unit.barge, baseDef: base.bargeDef };
+    }
+    const vessel = this.vessels.get(actorId);
+    const baseDef = this.baseVesselDefs.get(actorId);
+    if (!vessel || !baseDef) return null;
+    return { vessel, baseDef };
+  }
+
+  handleCargoAction(
+    action: CargoActionKind,
+    commodityId?: CommodityId,
+    actorId = 'player',
+  ): CargoActionResult {
+    const target = this.resolveCargoTarget(actorId);
+    const active = this.contractManager.getActiveContract(actorId);
+    const mooredBerthId = this.berthSystem.getMooredBerthIdForActor(actorId);
+    let effCommodity = commodityId;
+    let overrideTargetDraftFactor: number | undefined;
+    if (action === 'startLoad' && active && mooredBerthId === active.spec.originBerthId) {
+      effCommodity = commodityId ?? active.spec.commodityId;
+      if (effCommodity === active.spec.commodityId) {
+        overrideTargetDraftFactor = active.spec.targetDraftFactor;
+      }
+    }
+    const res = this.cargoSystem.handleAction(
+      actorId,
+      action,
+      effCommodity,
+      target?.vessel,
+      target?.baseDef,
+      this.berthSystem,
+      overrideTargetDraftFactor,
+    );
+    if (res.ok) {
+      const nextLoad = this.cargoSystem.getLoadIdForActor(actorId);
+      if (nextLoad) this.actorLoadIds.set(actorId, nextLoad);
+    }
+    return res;
+  }
+
+  handleContractAction(
+    action: ContractActionKind,
+    contractId?: string,
+    actorId = 'player',
+  ): ContractActionResult {
+    const target = this.resolveCargoTarget(actorId);
+    const cargoSnap = this.cargoSystem.snapshotForActor(actorId, target?.vessel, this.berthSystem);
+    const res = this.contractManager.handleAction(
+      actorId,
+      action,
+      contractId,
+      target?.vessel,
+      cargoSnap,
+      this.time,
+    );
+    if (res.ok) {
+      this.onContractStateChanged?.(actorId);
+    }
+    return res;
+  }
+
   private spawnVesselInternal(
     id: string,
     def: VesselDefinition,
@@ -302,11 +417,15 @@ export class World implements NpcWorldHost {
     if (isPlayer && this.autoPrepareLocksOnSpawn) {
       this.lockSystem?.autoPrepareForSpawn(east, north, v.L, v.B, id);
     }
-    if (this.depthField || this.lockSystem) {
+    if (this.depthField || this.lockSystem || this.berthSystem) {
       // Populate initial depth/UKC/surfaceY immediately for the first snapshot.
-      v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+      v.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem);
     }
     this.vessels.set(id, v);
+    if (isPlayer) {
+      this.cargoSystem.registerActor(id, v, def, effLoad);
+      this.contractManager.registerActor(id, def.id, v.L, this.env.seed, v.damage.hullIntegrity);
+    }
     return v;
   }
 
@@ -347,10 +466,20 @@ export class World implements NpcWorldHost {
       const spanLen = unit.tug.L + unit.barge.L;
       this.lockSystem?.autoPrepareForSpawn(east, north, spanLen, Math.max(unit.tug.B, unit.barge.B), id);
     }
-    unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+    unit.step(0, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem);
     this.units.set(id, unit);
     this.vessels.set(unit.tug.id, unit.tug);
     this.vessels.set(unit.bargeId, unit.barge);
+    if (isPlayer) {
+      this.cargoSystem.registerActor(id, unit.barge, bargeDef, effLoad);
+      this.contractManager.registerActor(
+        id,
+        bargeDef.id,
+        unit.barge.L,
+        this.env.seed,
+        unit.barge.damage.hullIntegrity,
+      );
+    }
     return unit;
   }
 
@@ -379,7 +508,10 @@ export class World implements NpcWorldHost {
 
   despawnVesselOrUnit(id: string): void {
     this.actorLoadIds.delete(id);
+    this.cargoSystem.removeActor(id);
+    this.contractManager.removeActor(id);
     this.lockSystem?.releaseActor(id);
+    this.berthSystem.releaseActor(id);
     const unit = this.units.get(id);
     if (unit) {
       this.vessels.delete(unit.tug.id);
@@ -450,12 +582,71 @@ export class World implements NpcWorldHost {
     }
   }
 
-  /** Restores saved vessel poses, controls, damage/flooding, couplings, and lock states. */
-  restoreState(saved: SavedWorldState): void {
-    this.time = Math.max(0, saved.simTime);
+  /** Extracts one actor's full physics, damage, cargo, berth, and active contract state. */
+  extractActorSavedState(actorId = 'player'): SavedWorldState {
+    const unit = this.units.get(actorId);
+    const savedCargo = this.cargoSystem.extractSavedCargo(actorId);
+    const encodeVessel = (v: Vessel, normId: string, attachCargo: boolean): SavedVesselState => ({
+      id: normId,
+      east: v.state.east,
+      north: v.state.north,
+      psi: v.state.psi,
+      u: v.state.u,
+      v: v.state.v,
+      r: v.state.r,
+      rpm: [...v.act.rpm],
+      rudder: [...v.act.rudder],
+      thruster: v.act.thruster,
+      input: { ...v.input },
+      damage: {
+        hullIntegrity: v.damage.hullIntegrity,
+        floodFraction: v.damage.floodFraction,
+        girderStress: v.damage.girderStress,
+        girderHogging: v.damage.girderHogging,
+        structuralFatigue: v.damage.structuralFatigue,
+        isGrounded: v.damage.isGrounded,
+        isBroken: v.damage.isBroken,
+        isSunk: v.damage.isSunk,
+      },
+      ...(attachCargo && savedCargo ? { cargo: savedCargo } : {}),
+    });
+
+    const vessels: SavedVesselState[] = [];
+    if (unit) {
+      vessels.push(encodeVessel(unit.tug, 'player', false));
+      vessels.push(encodeVessel(unit.barge, 'player-barge', true));
+    } else {
+      const v = this.vessels.get(actorId);
+      if (v) vessels.push(encodeVessel(v, 'player', true));
+    }
+
+    const mooredBerthId = this.berthSystem.getMooredBerthIdForActor(actorId) ?? undefined;
+    const activeContract = this.contractManager.getActiveContract(actorId) ?? undefined;
+    const coupling = unit
+      ? { status: unit.coupling.status, fatigue: unit.coupling.fatigue }
+      : undefined;
+
+    return {
+      simTime: this.time,
+      vessels,
+      ...(coupling ? { coupling } : {}),
+      ...(mooredBerthId ? { mooredBerthId } : {}),
+      ...(activeContract ? { activeContract: cloneActiveContract(activeContract) } : {}),
+    };
+  }
+
+  /** Restores saved vessel poses, controls, damage/flooding, cargo, couplings, and contracts for a specific actor. */
+  restoreActorState(actorId: string, saved: SavedWorldState, restoreLocks = false): void {
+    const unit = this.units.get(actorId);
+    let restoredCargoState = undefined as SavedVesselState['cargo'];
 
     for (const sv of saved.vessels) {
-      const v = this.vessels.get(sv.id);
+      const v =
+        sv.id === 'player'
+          ? (unit?.tug ?? this.vessels.get(actorId))
+          : sv.id === 'player-barge'
+            ? (unit?.barge ?? this.vessels.get(`${actorId}-barge`))
+            : this.vessels.get(sv.id);
       if (!v) continue;
       v.state = {
         east: sv.east,
@@ -489,21 +680,61 @@ export class World implements NpcWorldHost {
         isBroken: broken,
         isSunk: Boolean(sv.damage.isSunk),
       };
-    }
-
-    if (saved.coupling) {
-      const playerUnit = this.units.get('player');
-      if (playerUnit) {
-        playerUnit.coupling.status = saved.coupling.status;
-        playerUnit.coupling.fatigue = clamp(saved.coupling.fatigue, 0, 100);
+      if (sv.cargo) {
+        restoredCargoState = sv.cargo;
       }
     }
 
-    if (saved.locks && this.lockSystem) {
-      this.lockSystem.restoreState(saved.locks, this.actorLockPoses('player'));
+    if (saved.coupling && unit) {
+      unit.coupling.status = saved.coupling.status;
+      unit.coupling.fatigue = clamp(saved.coupling.fatigue, 0, 100);
+    }
+
+    const cargoTarget = this.resolveCargoTarget(actorId);
+    if (cargoTarget && restoredCargoState) {
+      this.cargoSystem.restoreActorCargo(
+        actorId,
+        cargoTarget.vessel,
+        cargoTarget.baseDef,
+        restoredCargoState,
+      );
+      const nextLoad = this.cargoSystem.getLoadIdForActor(actorId);
+      if (nextLoad) this.actorLoadIds.set(actorId, nextLoad);
+    }
+
+    if (saved.activeContract) {
+      this.contractManager.restoreActorContract(
+        actorId,
+        saved.activeContract,
+        cargoTarget?.vessel.damage.hullIntegrity ?? 100,
+      );
+    }
+
+    if (restoreLocks && saved.locks && this.lockSystem) {
+      this.lockSystem.restoreState(saved.locks, this.actorLockPoses(actorId));
     }
 
     this.refreshZeroStep();
+
+    if (saved.mooredBerthId && cargoTarget) {
+      const berth = this.berthSystem.getBerth(saved.mooredBerthId);
+      if (berth) {
+        this.berthSystem.toggleMoor(
+          actorId,
+          cargoTarget.vessel.toBerthPose(),
+          saved.mooredBerthId,
+          undefined,
+          unit?.couplingType === 'hawser',
+          this.emitEvent,
+        );
+      }
+    }
+  }
+
+  /** Restores saved vessel poses, controls, damage/flooding, couplings, and lock states. */
+  restoreState(saved: SavedWorldState): void {
+    this.time = Math.max(0, saved.simTime);
+    this.restoreActorState('player', saved, true);
   }
 
   setControls(id: string, input: ControlInput): void {
@@ -529,21 +760,66 @@ export class World implements NpcWorldHost {
       unitVesselIds.add(unit.tug.id);
       unitVesselIds.add(unit.bargeId);
       coupledPairs.add(collisionPairKey(unit.tug.id, unit.bargeId));
-      unit.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+      unit.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem, this.emitEvent);
     }
     for (const [id, v] of this.vessels) {
       if (!unitVesselIds.has(id)) {
-        v.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem);
+        v.step(dt, this.geo, this.depthField, this.env, this.time, this.lockSystem, this.berthSystem, this.emitEvent);
       }
     }
     resolveVesselCollisions(this.vessels.values(), coupledPairs, dt);
+    const changedActors = this.cargoSystem.step(
+      dt,
+      (aid) => this.resolveCargoTarget(aid),
+      this.berthSystem,
+      this.emitEvent,
+    );
+    for (const aid of changedActors) {
+      const nextLoad = this.cargoSystem.getLoadIdForActor(aid);
+      if (nextLoad) this.actorLoadIds.set(aid, nextLoad);
+    }
+    for (const aid of this.actorLoadIds.keys()) {
+      const target = this.resolveCargoTarget(aid);
+      if (!target) continue;
+      const cargoSnap = this.cargoSystem.snapshotForActor(aid, target.vessel, this.berthSystem);
+      const mooredBerthId = this.berthSystem.getMooredBerthIdForActor(aid);
+      let inLockComplexId: 'soo' | 'chicago' | null = null;
+      if (this.lockSystem) {
+        const lSnap = this.lockSystem.snapshotForActor(aid, this.actorLockPoses(aid));
+        if (lSnap.clearance?.insideChamber) {
+          inLockComplexId = this.lockSystem.config.complexId;
+        }
+      }
+      if (
+        this.contractManager.stepActor(
+          dt,
+          aid,
+          target.vessel,
+          cargoSnap,
+          mooredBerthId,
+          inLockComplexId,
+          this.time,
+          this.emitEvent,
+        )
+      ) {
+        this.onContractStateChanged?.(aid);
+      }
+    }
     this.time += dt;
   }
 
   snapshot(timeScale: number, paused: boolean, viewerActorId = 'player'): WorldSnapshot {
     const viewerPoses = this.actorLockPoses(viewerActorId);
     const lockSnap = this.lockSystem ? this.lockSystem.snapshotForActor(viewerActorId, viewerPoses) : undefined;
-    const viewer = this.vessels.get(viewerActorId) ?? this.vessels.get('player');
+    const unit = this.units.get(viewerActorId);
+    const viewer = unit ? unit.barge : (this.vessels.get(viewerActorId) ?? this.vessels.get('player'));
+    const harborSnap = this.berthSystem.snapshotForActor(
+      viewerActorId,
+      viewer?.toBerthPose(),
+      unit?.couplingType === 'hawser',
+    );
+    const cargoSnap = this.cargoSystem.snapshotForActor(viewerActorId, viewer, this.berthSystem);
+    const contractsSnap = this.contractManager.snapshotForActor(viewerActorId);
     const localHsM = viewer
       ? this.env.localHsM(this.geo, viewer.state.east, viewer.state.north)
       : this.env.preset.hsM;
@@ -560,6 +836,9 @@ export class World implements NpcWorldHost {
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
       couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
       ...(lockSnap ? { locks: lockSnap } : {}),
+      harbor: harborSnap,
+      ...(cargoSnap ? { cargo: cargoSnap } : {}),
+      ...(contractsSnap ? { contracts: contractsSnap } : {}),
     };
   }
 }

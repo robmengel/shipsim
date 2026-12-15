@@ -1,8 +1,10 @@
 // Main-thread bridge over SimSessionTransport + Cubic Hermite SnapshotBuffer.
 
-import type { WaveFieldInfo } from '@shipsim/sim-core';
+import { getBerthIndexById, type WaveFieldInfo } from '@shipsim/sim-core';
 import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig } from '@shipsim/sim-core/shared/messages';
 import type {
+  CargoActionKind,
+  ContractActionKind,
   ControlInput,
   LoadConditionId,
   LockId,
@@ -13,6 +15,7 @@ import type {
 import type { WeatherId } from '@shipsim/sim-core/sim/environment/Weather';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import type { CommodityId } from '@shipsim/sim-core/sim/world/Ports';
 import { SnapshotBuffer } from '../net/SnapshotBuffer';
 import { WorkerSessionTransport } from '../net/WorkerSessionTransport';
 import { WsSessionTransport, type WsJoinOptions } from '../net/WsSessionTransport';
@@ -123,6 +126,7 @@ export class SimBridge {
   private onlineLoadId?: LoadConditionId;
   private onlineUsername?: string;
   private savedInit: SavedInitCall | null = null;
+  private pendingPortalHandoff: { toLake: LakeId; handoffToken: string } | null = null;
   onWaveField: (info: WaveFieldInfo) => void = () => {};
   onModeChanged?: (isOnline: boolean) => void;
   onPlayerEvent?: (ev: { kind: 'join' | 'leave'; username: string; defId: string }) => void;
@@ -407,9 +411,13 @@ export class SimBridge {
       this.onlineDefId = playerChoiceId;
       this.onlineSpawnId = spawnId;
       this.onlineLoadId = loadId;
+      const handoff =
+        this.pendingPortalHandoff?.toLake === lake ? this.pendingPortalHandoff : null;
+      this.pendingPortalHandoff = null;
       return this.connectOnline(
         {
           lake,
+          ...(handoff ? { handoffToken: handoff.handoffToken } : {}),
           ...(playerChoiceId ? { defId: playerChoiceId } : {}),
           ...(spawnId ? { spawnId } : {}),
           ...(loadId ? { loadId } : {}),
@@ -561,6 +569,52 @@ export class SimBridge {
       return;
     }
     this.send({ type: 'lockAction', action, lockId });
+  }
+
+  sendBerthAction(action: 'toggleMoor' | 'select', berthId?: string): void {
+    if (this.mpEnabled) {
+      const idx = berthId ? getBerthIndexById(berthId) : -1;
+      this.wsTransport?.sendCommand({
+        kind: 'berthAction',
+        action,
+        ...(idx >= 0 ? { berthIdx: idx } : {}),
+      });
+      return;
+    }
+    this.send({ type: 'berthAction', action, ...(berthId ? { berthId } : {}) });
+  }
+
+  sendCargoAction(action: CargoActionKind, commodityId?: CommodityId): void {
+    if (this.mpEnabled) {
+      this.wsTransport?.sendCommand({
+        kind: 'cargoAction',
+        action,
+        ...(commodityId ? { commodityId } : {}),
+      });
+      return;
+    }
+    this.send({ type: 'cargoAction', action, ...(commodityId ? { commodityId } : {}) });
+  }
+
+  sendContractAction(action: ContractActionKind, contractId?: string): void {
+    if (this.mpEnabled) {
+      const cmdMap: Record<ContractActionKind, string> = {
+        accept: 'acceptContract',
+        abandon: 'abandonContract',
+        clearReceipt: 'clearContractReceipt',
+      };
+      this.wsTransport?.sendJsonCommand(cmdMap[action], contractId ? { contractId } : {});
+      return;
+    }
+    this.send({ type: 'contractAction', action, ...(contractId ? { contractId } : {}) });
+  }
+
+  async prepareOnlinePortalHandoff(toLake: LakeId): Promise<boolean> {
+    if (!this.mpEnabled || !this.wsTransport) return false;
+    const token = await this.wsTransport.requestPortalHandoff(toLake);
+    if (!token) return false;
+    this.pendingPortalHandoff = { toLake, handoffToken: token };
+    return true;
   }
 
   setTimeScale(timeScale: number): void {

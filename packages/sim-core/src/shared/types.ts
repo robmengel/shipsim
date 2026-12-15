@@ -1,7 +1,23 @@
 // Types shared by the main thread and the sim worker.
 
+import type {
+  ActiveContractState,
+  ContractActionKind,
+  ContractSettlementReceipt,
+  ContractsSnapshot,
+} from '../sim/contracts/ContractTypes';
 import type { LoadConditionId } from '../sim/vessel/Loading';
-export type { LoadConditionId };
+import type { CommodityId } from '../sim/world/Ports';
+export type {
+  ActiveContractState,
+  ContractActionKind,
+  ContractSettlementReceipt,
+  ContractsSnapshot,
+  LoadConditionId,
+};
+
+export type CargoTransferMode = 'idle' | 'loading' | 'unloading';
+export type CargoActionKind = 'startLoad' | 'startUnload' | 'stop';
 
 /** Operator commands for one vessel. */
 export interface ControlInput {
@@ -72,6 +88,12 @@ export interface VesselSnapshot {
   rudder: number[];
   thruster: number;
   input: ControlInput;
+  /** Live bulk cargo state (populated for cargo-eligible hulls / barges). */
+  cargoFillFrac?: number;
+  commodityId?: CommodityId | null;
+  cargoTransferMode?: CargoTransferMode;
+  cargoTargetDraftFactor?: number;
+  cargoPaused?: boolean;
 }
 
 export type CouplingType = 'itb' | 'atb' | 'hawser';
@@ -197,6 +219,70 @@ export interface AisContactSnapshot {
   isGrounded?: boolean;
 }
 
+export interface BerthClearanceSnapshot {
+  berthId: string;
+  berthName: string;
+  portName: string;
+  fits: boolean;
+  fitReason?: string;
+  /** Perpendicular clearance from quay fender face to dockside bow shoulder & stern quarter (m). */
+  foreQuayDistM: number;
+  aftQuayDistM: number;
+  /** Longitudinal offset from berth center (m) & margins to fore/aft box ends (m; >= 0 = inside). */
+  sCenterM: number;
+  fwdMarginM: number;
+  aftMarginM: number;
+  /** Signed lateral velocity toward quay (+ = closing on quay, - = drifting off, m/s). */
+  lateralClosingMs: number;
+  surgeMs: number;
+  /** Signed heading error relative to nearest valid berth direction (rad, -pi..pi). */
+  headingErrorRad: number;
+  insideBerthBox: boolean;
+  canMoor: boolean;
+  canCastOff: boolean;
+  isMoored: boolean;
+  occupiedByName?: string;
+  maxLineLoadRatio: number;
+  lastTouchSpeedMs: number;
+  distToBerthM: number;
+}
+
+export interface BerthOccupancySnapshot {
+  berthId: string;
+  mooredVesselId: string | null;
+  occupiedByName?: string;
+  mooringLines?: [number, number, number, number, number, number, number][];
+  maxLineLoadRatio?: number;
+}
+
+export interface HarborStateSnapshot {
+  berths: BerthOccupancySnapshot[];
+  clearance: BerthClearanceSnapshot | null;
+  /** World ENU endpoints [shipE, shipN, shipY, bollardE, bollardN, bollardY, loadRatio] for active mooring lines. */
+  mooringLines: [number, number, number, number, number, number, number][];
+}
+
+export interface CargoHoldSnapshot {
+  eligible: boolean;
+  vesselId: string;
+  defId: string;
+  commodityId: CommodityId | null;
+  fillFrac: number;
+  cargoTons: number;
+  capacityTons: number;
+  targetDraftFactor: number;
+  transferMode: CargoTransferMode;
+  transferBerthId: string | null;
+  transferRateTps: number;
+  ballastDraftM: number;
+  currentDraftM: number;
+  targetDraftM: number;
+  ukcM: number | null;
+  pausedReason?: string;
+  availableLoads: CommodityId[];
+  availableUnloads: CommodityId[];
+}
+
 export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
@@ -210,7 +296,16 @@ export interface WorldSnapshot {
   vessels: VesselSnapshot[];
   couplings: CouplingSnapshot[];
   locks?: LockComplexSnapshot;
+  harbor?: HarborStateSnapshot;
+  cargo?: CargoHoldSnapshot;
+  contracts?: ContractsSnapshot;
   aisContacts?: AisContactSnapshot[];
+}
+
+export interface SavedCargoState {
+  commodityId: CommodityId | null;
+  fillFrac: number;
+  targetDraftFactor: number;
 }
 
 export interface SavedVesselState {
@@ -226,6 +321,7 @@ export interface SavedVesselState {
   thruster: number;
   input: ControlInput;
   damage: DamageSnapshot;
+  cargo?: SavedCargoState;
 }
 
 export interface SavedCouplingState {
@@ -254,4 +350,6 @@ export interface SavedWorldState {
   vessels: SavedVesselState[];
   coupling?: SavedCouplingState;
   locks?: SavedLockComplexState;
+  mooredBerthId?: string;
+  activeContract?: ActiveContractState;
 }

@@ -2,6 +2,7 @@
 // coupling telemetry, hull status, interactive touch/mouse helm gauges, and responsive mobile layout.
 
 import type { UiAction } from '../input/Controls';
+import { getCommoditySpec } from '@shipsim/sim-core';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -11,6 +12,7 @@ export interface HudCallbacks {
   onRudder?: (rad: number) => void;
   onThruster?: (val: number | null) => void;
   onAction?: (action: UiAction) => void;
+  onContracts?: () => void;
   onInvite?: () => void;
   onLobby?: () => void;
 }
@@ -112,8 +114,8 @@ Q/E      bow thruster port/stbd
 L        lock / tie lines
 U        uncouple / couple
 C camera   [ ] time   P pause
-M chart    Tab lake map  -/= zoom
-R reset    H hide help · drag to orbit`;
+K freight contracts · M moor / chart · Tab lake map
+-/= zoom · R reset · H hide help · drag to orbit`;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -199,6 +201,7 @@ export class Hud {
   private readonly camBtn: HTMLButtonElement;
   private readonly timeBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
+  private readonly contractsBtn: HTMLButtonElement;
   private readonly couplingBtn: HTMLButtonElement;
   private readonly inviteBtn: HTMLButtonElement;
   private isOnline = false;
@@ -252,6 +255,8 @@ export class Hud {
     this.timeBtn = makeButton('1×', 'btn', actions, () => cb.onAction?.('timeCycle'));
     this.pauseBtn = makeButton('⏸', 'btn', actions, () => cb.onAction?.('pause'));
     makeButton('MAP', 'btn', actions, () => cb.onAction?.('chart'));
+    this.contractsBtn = makeButton('CARGO', 'btn', actions, () => cb.onContracts?.());
+    this.contractsBtn.title = 'Open freight contract board (K)';
     this.couplingBtn = makeButton('PIN', 'btn warn-btn', actions, () => cb.onAction?.('toggleCoupling'));
     this.couplingBtn.style.display = 'none';
     this.inviteBtn = makeButton('INVITE', 'btn warn-btn', actions, () => cb.onInvite?.());
@@ -358,6 +363,10 @@ export class Hud {
     this.titleEl.textContent = vesselName;
     this.maxRudderRad = maxRudderRad;
     this.maxRpm = maxRpm;
+  }
+
+  setContractsSupported(supported: boolean): void {
+    this.contractsBtn.style.display = supported ? '' : 'none';
   }
 
   showNotice(text: string, durationMs = 4200): void {
@@ -488,6 +497,24 @@ export class Hud {
 
     this.summaryEl.innerHTML = `<strong>${msToKn(v.sog).toFixed(1)} kn</strong> · ${fmtDeg(v.heading)} · UKC ${ukcShort}`;
 
+    const ctr = world.contracts?.active;
+    let contractRow = '';
+    if (ctr) {
+      const comm = getCommoditySpec(ctr.spec.commodityId).shortLabel;
+      const cls = ctr.status === 'failed' ? 'bad' : 'warn';
+      const stageTxt =
+        ctr.status === 'accepted'
+          ? `Load ${comm}`
+          : ctr.status === 'loading'
+            ? `Loading ${comm}`
+            : ctr.status === 'in_transit'
+              ? `Deliver ${comm} (${ctr.spec.distanceNm}nm)`
+              : ctr.status === 'unloading'
+                ? `Unload ${comm}`
+                : ctr.status.toUpperCase();
+      contractRow = `<div class="row"><span class="lbl">CONTRACT</span><span class="${cls}">${stageTxt}</span></div>`;
+    }
+
     this.navBody.innerHTML = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
@@ -501,6 +528,7 @@ export class Hud {
       <div class="row"><span class="lbl">ROLL / PITCH</span><span>${attStr}</span></div>
       <div class="row"><span class="lbl">STRESS</span><span>${stressStr}</span></div>
       ${couplingRow}
+      ${contractRow}
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
 

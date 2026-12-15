@@ -1,0 +1,85 @@
+{
+  "id": "wilfred-sykes",
+  "name": "SS Wilfred Sykes",
+  "description": "678 ft x 70 ft Inland Steel Co. flagship straight-deck bulk freighter (1949/1950, Lorain Hull #866), 7,000 shp steam turbine, 20 hatches, shown at 24.5 ft connecting-channel draft.",
+  "dimensions": {
+    "length": 206.65,
+    "beam": 21.34,
+    "draft": 7.47,
+    "depth": 11.28,
+    "blockCoefficient": 0.84
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 6880,
+    "Ct": 0.00225,
+    "asternFactor": 1.5
+  },
+  "mmg": {
+    "mx": 0.02,
+    "my": 0.108,
+    "Jz": 0.0054,
+    "Xvv": -0.04,
+    "Xvr": 0.002,
+    "Xrr": 0.011,
+    "Xvvvv": 0.771,
+    "Yv": -0.318,
+    "Yr": 0.04,
+    "Yvvv": -1.607,
+    "Yvvr": 0.379,
+    "Yvrr": -0.391,
+    "Yrrr": 0.008,
+    "Nv": -0.071,
+    "Nr": -0.044,
+    "Nvvv": -0.03,
+    "Nvvr": -0.294,
+    "Nvrr": 0.055,
+    "Nrrr": -0.013
+  },
+  "driveUnits": [
+    {
+      "y": 0,
+      "propeller": {
+        "diameter": 5.64,
+        "maxRpm": 108,
+        "rpmRate": 7.5,
+        "kt": [0.39, -0.35, -0.12],
+        "wakeFraction": 0.29,
+        "thrustDeduction": 0.19,
+        "asternFactor": 0.58
+      },
+      "rudder": {
+        "area": 20.5,
+        "span": 6.0,
+        "aspectRatio": 1.76,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 2.9,
+        "xR": -0.5,
+        "tR": 0.28,
+        "aH": 0.26,
+        "xH": -0.45,
+        "epsilon": 1.02,
+        "kappa": 0.55,
+        "lR": -0.9,
+        "gammaR": 0.48
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 88.0,
+    "maxThrust": 62000,
+    "rampTime": 5,
+    "fadeSpeed": 1.6
+  },
+  "visual": {
+    "style": "wilfred-sykes",
+    "hullColor": "#78231d",
+    "bottomColor": "#2b1918",
+    "deckColor": "#7d3529",
+    "houseColor": "#f3f2ed",
+    "trimColor": "#8d959d",
+    "stackColor": "#c8cfd6",
+    "stackBandColor": "#b51f1e",
+    "hatchCount": 20
+  }
+}

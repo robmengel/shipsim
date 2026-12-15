@@ -13,9 +13,11 @@ import type {
   LockSignal,
   VesselSnapshot,
 } from '../shared/types';
+import { packCargoWireBytes } from '../sim/cargo/Commodities';
 import { clamp, wrap2Pi } from '../sim/core/math';
 import type { WeatherId } from '../sim/environment/Weather';
 import type { LakeId } from '../sim/world/Geo';
+import type { CommodityId } from '../sim/world/Ports';
 
 export const OP_CONTROL_INTENT = 0x01;
 export const OP_COMMAND = 0x02;
@@ -25,6 +27,7 @@ export const OP_AIS_DIGEST = 0x11;
 export const OP_CATALOG_DELTA = 0x12;
 export const OP_ENV_LOCK_STATE = 0x13;
 export const OP_CLOCK_PONG = 0x14;
+export const OP_HARBOR_STATE = 0x15;
 
 export const LAKE_IDS: readonly LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario'];
 export const WIRE_LOAD_IDS: readonly LoadConditionId[] = ['ballast', 'half', 'loaded', 'heavy'];
@@ -32,6 +35,11 @@ export const WIRE_WEATHER_IDS: readonly WeatherId[] = ['auto', 'calm', 'moderate
 export const WIRE_LOCK_IDS: readonly LockId[] = ['poe', 'macarthur', 'chicago'];
 export const WIRE_LOCK_ACTIONS = ['request', 'toggleMoor', 'select'] as const;
 export type WireLockAction = (typeof WIRE_LOCK_ACTIONS)[number];
+export const WIRE_BERTH_ACTIONS = ['toggleMoor', 'select'] as const;
+export type WireBerthAction = (typeof WIRE_BERTH_ACTIONS)[number];
+export const WIRE_CARGO_ACTIONS = ['startLoad', 'startUnload', 'stop'] as const;
+export type WireCargoAction = (typeof WIRE_CARGO_ACTIONS)[number];
+export const WIRE_COMMODITY_IDS: readonly CommodityId[] = ['taconite', 'coal', 'grain', 'limestone', 'salt'];
 export const WIRE_LOCK_PHASES: readonly LockPhase[] = [
   'idle',
   'equalizing_entry',
@@ -78,6 +86,10 @@ export interface VesselLocalRecord {
   hullIntegrity: number;
   floodFraction: number;
   girderStress: number;
+  /** Quantized cargo hold fill fraction (0..255). */
+  cargoFillQ?: number;
+  /** Packed cargo flags: bits 0..2 commodityIdx, bits 3..4 mode, bits 5..7 draft tier. */
+  cargoFlags?: number;
 }
 
 export interface CouplingWireRecord {
@@ -117,7 +129,23 @@ export interface AisDigestFrame {
 export type ClientCommand =
   | { kind: 'setLoadCondition'; loadId: LoadConditionId }
   | { kind: 'lockAction'; action: WireLockAction; lockId?: LockId }
-  | { kind: 'toggleCoupling' };
+  | { kind: 'toggleCoupling' }
+  | { kind: 'berthAction'; action: WireBerthAction; berthIdx?: number }
+  | { kind: 'cargoAction'; action: WireCargoAction; commodityId?: CommodityId };
+
+export interface HarborOccupiedWireRecord {
+  berthIdx: number;
+  lineLoadRatio: number;
+  mooredNetId: number;
+  touchSpeedMs: number;
+}
+
+export interface HarborStateFrame {
+  lake: LakeId;
+  serverTick: number;
+  viewerBerthIdx?: number;
+  occupied: HarborOccupiedWireRecord[];
+}
 
 export interface CatalogEntryWireRecord {
   netId: number;
@@ -276,6 +304,17 @@ export function encodeCommand(cmd: ClientCommand): ArrayBuffer {
     dv.setUint8(1, 1);
     dv.setUint8(2, actionIdx >= 0 ? actionIdx : 0);
     dv.setUint8(3, lockByte >= 0 ? lockByte : 0);
+  } else if (cmd.kind === 'berthAction') {
+    const actionIdx = WIRE_BERTH_ACTIONS.indexOf(cmd.action);
+    dv.setUint8(1, 4);
+    dv.setUint8(2, actionIdx >= 0 ? actionIdx : 0);
+    dv.setUint8(3, cmd.berthIdx !== undefined ? cmd.berthIdx & 0xff : 255);
+  } else if (cmd.kind === 'cargoAction') {
+    const actionIdx = WIRE_CARGO_ACTIONS.indexOf(cmd.action);
+    const commByte = cmd.commodityId ? WIRE_COMMODITY_IDS.indexOf(cmd.commodityId) + 1 : 0;
+    dv.setUint8(1, 5);
+    dv.setUint8(2, actionIdx >= 0 ? actionIdx : 2);
+    dv.setUint8(3, commByte > 0 ? commByte : 0);
   } else {
     dv.setUint8(1, 2);
     dv.setUint8(2, 0);
@@ -312,6 +351,25 @@ export function decodeCommand(buf: ArrayBuffer): ClientCommand {
   }
   if (kindCode === 2) {
     return { kind: 'toggleCoupling' };
+  }
+  if (kindCode === 4) {
+    const action = WIRE_BERTH_ACTIONS[arg0];
+    if (!action) throw new Error(`Invalid C2S_COMMAND berthAction code: ${arg0}`);
+    return {
+      kind: 'berthAction',
+      action,
+      ...(arg1 !== 255 ? { berthIdx: arg1 } : {}),
+    };
+  }
+  if (kindCode === 5) {
+    const action = WIRE_CARGO_ACTIONS[arg0];
+    if (!action) throw new Error(`Invalid C2S_COMMAND cargoAction code: ${arg0}`);
+    if (arg1 === 0) {
+      return { kind: 'cargoAction', action };
+    }
+    const commodityId = WIRE_COMMODITY_IDS[arg1 - 1];
+    if (!commodityId) throw new Error(`Invalid C2S_COMMAND commodityId code: ${arg1}`);
+    return { kind: 'cargoAction', action, commodityId };
   }
   throw new Error(`Invalid C2S_COMMAND kind code: ${kindCode}`);
 }
@@ -400,7 +458,9 @@ export function encodeLocalSnapshot(frame: LocalSnapshotFrame): ArrayBuffer {
     const floodNibble = clamp(Math.round(v.floodFraction * 15), 0, 15);
     const stressNibble = clamp(Math.round(v.girderStress * 10), 0, 15);
     dv.setUint8(off + 37, (floodNibble << 4) | stressNibble);
-    dv.setUint32(off + 38, 0, true);
+    dv.setUint16(off + 38, 0, true); // reserved for Milestone 7 searchlight aim
+    dv.setUint8(off + 40, clamp(Math.round(v.cargoFillQ ?? 0), 0, 255));
+    dv.setUint8(off + 41, (v.cargoFlags ?? 0) & 0xff);
     off += 42;
   }
 
@@ -462,6 +522,8 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
       hullIntegrity: dv.getUint8(off + 36) / 2,
       floodFraction: ((packed >> 4) & 0x0f) / 15,
       girderStress: (packed & 0x0f) / 10,
+      cargoFillQ: dv.getUint8(off + 40),
+      cargoFlags: dv.getUint8(off + 41),
     };
     off += 42;
   }
@@ -778,11 +840,67 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
   };
 }
 
+export function encodeHarborState(frame: HarborStateFrame): ArrayBuffer {
+  const count = Math.min(frame.occupied.length, 255);
+  const buf = new ArrayBuffer(8 + count * 8);
+  const dv = new DataView(buf);
+  const lakeIdx = Math.max(0, LAKE_IDS.indexOf(frame.lake)) & 0xff;
+  dv.setUint8(0, OP_HARBOR_STATE);
+  dv.setUint8(1, lakeIdx);
+  dv.setUint8(2, count);
+  dv.setUint8(3, frame.viewerBerthIdx !== undefined ? frame.viewerBerthIdx & 0xff : 255);
+  dv.setUint32(4, frame.serverTick >>> 0, true);
+
+  let off = 8;
+  for (let i = 0; i < count; i++) {
+    const rec = frame.occupied[i]!;
+    dv.setUint8(off, rec.berthIdx & 0xff);
+    dv.setUint8(off + 1, clamp(Math.round(rec.lineLoadRatio * 100), 0, 255));
+    dv.setUint16(off + 2, rec.mooredNetId & 0xffff, true);
+    dv.setUint16(off + 4, clamp(Math.round(rec.touchSpeedMs * 1000), 0, 65535), true);
+    dv.setUint16(off + 6, 0, true);
+    off += 8;
+  }
+  return buf;
+}
+
+export function decodeHarborState(buf: ArrayBuffer): HarborStateFrame {
+  const dv = new DataView(buf);
+  if (dv.byteLength < 8 || dv.getUint8(0) !== OP_HARBOR_STATE) {
+    throw new Error(`Invalid S2C_HARBOR_STATE frame (len=${dv.byteLength})`);
+  }
+  const lake = LAKE_IDS[dv.getUint8(1)] ?? 'stclair';
+  const count = dv.getUint8(2);
+  const viewerRaw = dv.getUint8(3);
+  const serverTick = dv.getUint32(4, true);
+  if (dv.byteLength < 8 + count * 8) {
+    throw new Error(`Truncated S2C_HARBOR_STATE frame (len=${dv.byteLength})`);
+  }
+  const occupied: HarborOccupiedWireRecord[] = new Array(count);
+  let off = 8;
+  for (let i = 0; i < count; i++) {
+    occupied[i] = {
+      berthIdx: dv.getUint8(off),
+      lineLoadRatio: dv.getUint8(off + 1) / 100,
+      mooredNetId: dv.getUint16(off + 2, true),
+      touchSpeedMs: dv.getUint16(off + 4, true) / 1000,
+    };
+    off += 8;
+  }
+  return {
+    lake,
+    serverTick,
+    ...(viewerRaw !== 255 ? { viewerBerthIdx: viewerRaw } : {}),
+    occupied,
+  };
+}
+
 export function vesselSnapshotToLocalRecord(
   netId: number,
   v: VesselSnapshot,
   maxRudderRad: number,
   isMoored = false,
+  isBerthMoored = false,
 ): VesselLocalRecord {
   const safeMaxRudder = Math.max(0.01, maxRudderRad);
   const stateFlags =
@@ -790,7 +908,19 @@ export function vesselSnapshotToLocalRecord(
     (v.damage.isBroken ? 0x02 : 0) |
     (v.damage.isSunk ? 0x04 : 0) |
     (v.damage.girderHogging ? 0x08 : 0) |
-    (isMoored ? 0x10 : 0);
+    (isMoored || isBerthMoored ? 0x10 : 0) |
+    (isBerthMoored ? 0x20 : 0);
+
+  const cargoWire =
+    v.cargoFillFrac !== undefined || v.cargoTransferMode !== undefined || v.commodityId !== undefined
+      ? packCargoWireBytes(
+          v.cargoFillFrac ?? 0,
+          v.commodityId ?? null,
+          v.cargoTransferMode ?? 'idle',
+          v.cargoPaused ? 'MIN UKC REACHED' : undefined,
+          v.cargoTargetDraftFactor ?? 1.0,
+        )
+      : null;
 
   return {
     netId,
@@ -814,6 +944,7 @@ export function vesselSnapshotToLocalRecord(
     hullIntegrity: v.damage.hullIntegrity,
     floodFraction: v.damage.floodFraction,
     girderStress: v.damage.girderStress,
+    ...(cargoWire ?? {}),
   };
 }
 

@@ -7,6 +7,13 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 
 import { buildMarkVMesh } from './MarkVMesh';
 import { buildTregurthaMesh } from './TregurthaMesh';
+import {
+  buildWilfredSykesMesh,
+  createWilfredSykes,
+  type WilfredSykesParts,
+} from './WilfredSykesMesh';
+
+export { createWilfredSykes, type WilfredSykesParts };
 
 export interface VesselMeshInfo {
   defId: string;
@@ -376,6 +383,7 @@ function strutBetween(
 export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   if (def.visual.style === 'tregurtha') return buildTregurthaMesh(def);
   if (def.visual.style === 'mark-v') return buildMarkVMesh(def);
+  if (def.visual.style === 'wilfred-sykes') return buildWilfredSykesMesh(def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const isFitz = vis.style === 'fitzgerald';

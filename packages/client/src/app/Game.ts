@@ -4,6 +4,7 @@ import { Controls, type UiAction } from '../input/Controls';
 import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
+import { computeContractDispatchSpawn, type CargoContractSpec } from '@shipsim/sim-core';
 import type { NpcFleetEntry } from '@shipsim/sim-core/shared/messages';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { DEG } from '@shipsim/sim-core/shared/units';
@@ -35,6 +36,8 @@ import {
 } from '@shipsim/sim-core/sim/world/LakeTransitions';
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 import { ChartOverlay } from '../ui/ChartOverlay';
+import { ContractsModal } from '../ui/ContractsModal';
+import { DockingHud } from '../ui/DockingHud';
 import { Hud } from '../ui/Hud';
 import { getSavedUsername, type GameLaunchOptions } from '../ui/LandingPage';
 import { LockHud } from '../ui/LockHud';
@@ -84,6 +87,8 @@ export class Game {
   private controls!: Controls;
   private hud!: Hud;
   private lockHud!: LockHud;
+  private dockingHud!: DockingHud;
+  private contractsModal!: ContractsModal;
   private chart!: ChartOverlay;
   private shipLabels!: ShipLabels;
   private menu!: Menu;
@@ -238,10 +243,23 @@ export class Game {
       onRudder: (rad) => this.controls.setRudder(rad),
       onThruster: (val) => this.controls.setTouchThruster(val),
       onAction: (a) => this.controls.triggerAction(a),
+      onContracts: () => this.contractsModal.toggle(),
       onInvite: () => this.copyInviteLink(),
       onLobby: () => this.returnToLobby(),
     });
     this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
+    this.dockingHud = new DockingHud(
+      this.hud.root,
+      (action, berthId) => this.bridge.sendBerthAction(action, berthId),
+      (action, commodityId) => this.bridge.sendCargoAction(action, commodityId),
+    );
+    this.contractsModal = new ContractsModal(this.hud.root, {
+      onAcceptHere: (contractId) => this.bridge.sendContractAction('accept', contractId),
+      onAcceptAndDispatch: (spec) => void this.dispatchToContractOrigin(spec),
+      onAbandon: () => this.bridge.sendContractAction('abandon'),
+      onDismissReceipt: () => this.bridge.sendContractAction('clearReceipt'),
+    });
+    this.syncContractsModalVessel();
     this.shipLabels = new ShipLabels(this.hud.root);
     this.chart = new ChartOverlay(this.hud.root);
     this.chart.setVesselDefs(this.vesselDefsById);
@@ -296,6 +314,7 @@ export class Game {
     };
     syncOnlineUi();
     this.menu.setLoadSupported(!this.currentResolved.isPlaning);
+    this.hud.setContractsSupported(!this.currentResolved.isPlaning && this.currentChoice.id !== 'great-lakes-tug');
     this.bridge.onModeChanged = (online) => {
       syncOnlineUi();
       if (!online) {
@@ -433,6 +452,10 @@ export class Game {
       const targetSpawn = findNearestSpawnInLake(this.ports.spawns, targetLake, lat, lon);
       if (!targetSpawn) return;
 
+      if (this.bridge.isOnline) {
+        await this.bridge.prepareOnlinePortalHandoff(targetLake);
+      }
+
       const reprojectedWorld = reprojectSavedWorldState(extractSavedWorldState(world), fromLake, targetLake);
       const reprojectedTrail = reprojectTrail(this.chart.getTrailSnapshot(250), fromLake, targetLake);
       const persisted: PersistedSession = {
@@ -507,6 +530,8 @@ export class Game {
     this.controls.setMaxRudder(resolved.maxRudder);
     this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
     this.menu.setLoadSupported(!resolved.isPlaning);
+    this.syncContractsModalVessel();
+    this.hud.setContractsSupported(!resolved.isPlaning && choice.id !== 'great-lakes-tug');
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.controls.reset();
@@ -568,8 +593,22 @@ export class Game {
         break;
       case 'lockAction': {
         const locks = this.bridge.latest?.locks;
+        const lockActive = Boolean(
+          locks && (!locks.clearance || locks.clearance.distToLockM <= locks.hudRevealDistM),
+        );
+        const dockingWins = Boolean(
+          this.dockingHud.isVisible() && !locks?.clearance?.insideChamber &&
+          (!locks?.clearance ||
+            this.bridge.latest?.harbor?.clearance?.isMoored ||
+            (this.bridge.latest?.harbor?.clearance?.distToBerthM ?? Infinity) < locks.clearance.distToLockM),
+        );
+        if (dockingWins || !lockActive) {
+          if (this.dockingHud.isVisible()) {
+            this.bridge.sendBerthAction('toggleMoor', this.bridge.latest?.harbor?.clearance?.berthId);
+          }
+          break;
+        }
         if (!locks) break;
-        if (locks.clearance && locks.clearance.distToLockM > locks.hudRevealDistM) break;
         const activeCh = locks.locks.find((l) => l.id === locks.activeLockId);
         if (locks.clearance?.canCastOff || locks.clearance?.canMoor || activeCh?.moored) {
           this.bridge.sendLockAction('toggleMoor');
@@ -601,7 +640,11 @@ export class Game {
         this.hud.toggleHelp();
         break;
       case 'chart':
-        this.chart.toggle();
+        if (this.dockingHud.isActiveForMooring()) {
+          this.bridge.sendBerthAction('toggleMoor', this.bridge.latest?.harbor?.clearance?.berthId);
+        } else {
+          this.chart.toggle();
+        }
         break;
       case 'chartExpand':
         this.chart.toggleExpanded();
@@ -609,10 +652,68 @@ export class Game {
       case 'chartZoomIn':
         this.chart.zoomIn();
         break;
+      case 'contracts':
+        this.contractsModal.toggle();
+        break;
       case 'chartZoomOut':
         this.chart.zoomOut();
         break;
     }
+  }
+
+  private cargoDefForResolved(): { defId: string; beamM: number } {
+    const t = this.currentResolved.target;
+    if ('coupling' in t) {
+      return { defId: t.barge.id, beamM: t.barge.dimensions.beam };
+    }
+    return { defId: t.id, beamM: t.dimensions.beam };
+  }
+
+  private syncContractsModalVessel(): void {
+    this.contractsModal?.setVesselDefId(this.cargoDefForResolved().defId);
+  }
+
+  private async dispatchToContractOrigin(spec: CargoContractSpec): Promise<void> {
+    if (this.bridge.isOnline) {
+      this.bridge.sendContractAction('accept', spec.id);
+      return;
+    }
+    const { beamM } = this.cargoDefForResolved();
+    const dispatch = computeContractDispatchSpawn(spec.originBerthId, beamM);
+    if (!dispatch) return;
+
+    clearPersistedSession();
+    this.lastSaveMs = performance.now();
+    this.currentLoadId = 'ballast';
+    this.menu.loadSelect.value = 'ballast';
+
+    if (dispatch.lake !== this.currentSpawn.lake) {
+      const baseSpawn =
+        findNearestSpawnInLake(this.ports.spawns, dispatch.lake, dispatch.spawn.lat, dispatch.spawn.lon) ??
+        this.currentSpawn;
+      this.menu.setSelectedSpawn(baseSpawn.id);
+      await this.loadLake({
+        ...baseSpawn,
+        lat: dispatch.spawn.lat,
+        lon: dispatch.spawn.lon,
+        headingDeg: dispatch.spawn.headingDeg,
+      });
+    } else {
+      this.controls.reset();
+      this.cameraRig.resetTarget();
+      this.chart.clearTrail();
+      this.bridge.respawn(
+        dispatch.spawn,
+        this.currentResolved.target,
+        'ballast',
+        this.currentWaterLevelM,
+        this.currentChoice.id,
+        this.currentWeatherSeed,
+        this.currentSpawn.id,
+      );
+    }
+    this.bridge.sendContractAction('accept', spec.id);
+    this.hud.showNotice(`Dispatched in ballast to ${spec.title}`);
   }
 
   private frame(now: number): void {
@@ -626,7 +727,7 @@ export class Game {
     const simTime = this.bridge.interpolatedSimTime(interpNow);
     const world = this.bridge.latest;
     const couplings = world?.couplings ?? [];
-    this.scene.update(vessels, couplings, simTime, this.renderer.camera, world?.locks);
+    this.scene.update(vessels, couplings, simTime, this.renderer.camera, world?.locks, world?.harbor);
 
     const activeNotch = couplings.find(
       (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
@@ -657,7 +758,30 @@ export class Game {
       }
     }
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
-    this.lockHud.update(world?.locks, playerSnap);
+    const clrBerth = world?.harbor?.clearance;
+    const clrLock = world?.locks?.clearance;
+    const dockingWins = Boolean(
+      clrBerth &&
+        !clrLock?.insideChamber &&
+        (!clrLock || clrBerth.isMoored || clrBerth.distToBerthM < clrLock.distToLockM),
+    );
+    this.lockHud.update(dockingWins ? undefined : world?.locks, playerSnap);
+    this.dockingHud.update(
+      world?.harbor,
+      Boolean(clrLock?.insideChamber || (!dockingWins && clrLock && clrLock.distToLockM <= (world?.locks?.hudRevealDistM ?? 0))),
+      world?.cargo,
+      world?.contracts?.active,
+    );
+    this.contractsModal.update(world?.contracts, this.bridge.isOnline);
+    const activeCtr = world?.contracts?.active;
+    this.menu.setLoadLocked(
+      Boolean(
+        activeCtr &&
+          activeCtr.status !== 'completed' &&
+          activeCtr.status !== 'failed' &&
+          activeCtr.status !== 'abandoned',
+      ),
+    );
     this.chart.update(playerSnap, world ?? undefined);
     const vw = this.renderer.gl.domElement.clientWidth || window.innerWidth;
     const vh = this.renderer.gl.domElement.clientHeight || window.innerHeight;

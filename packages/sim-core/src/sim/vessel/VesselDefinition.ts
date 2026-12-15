@@ -101,7 +101,7 @@ export interface ThrusterDef {
 }
 
 export interface VisualDef {
-  style: 'laker' | 'fitzgerald' | 'tug' | 'barge' | 'tregurtha' | 'mark-v';
+  style: 'laker' | 'fitzgerald' | 'wilfred-sykes' | 'tug' | 'barge' | 'tregurtha' | 'mark-v';
   hullColor: string;
   bottomColor: string;
   deckColor: string;

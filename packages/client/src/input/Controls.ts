@@ -27,7 +27,8 @@ export type UiAction =
   | 'chart'
   | 'chartExpand'
   | 'chartZoomIn'
-  | 'chartZoomOut';
+  | 'chartZoomOut'
+  | 'contracts';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
@@ -38,6 +39,7 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyP: 'pause',
   KeyR: 'reset',
   KeyH: 'help',
+  KeyK: 'contracts',
   KeyM: 'chart',
   Tab: 'chartExpand',
   Equal: 'chartZoomIn',

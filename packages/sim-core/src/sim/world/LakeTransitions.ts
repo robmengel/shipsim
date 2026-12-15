@@ -38,6 +38,28 @@ export function checkLakeTransition(currentLake: LakeId, lat: number, lon: numbe
 }
 
 /**
+ * Validates whether an actor at `(lat, lon)` in `fromLake` is inside (or within ~2 km of) the portal boundary into `toLake`.
+ */
+export function isValidPortalHandoff(
+  fromLake: LakeId,
+  toLake: LakeId,
+  lat: number,
+  lon: number,
+  marginDeg = 0.02,
+): boolean {
+  if (fromLake === toLake) return false;
+  if (checkLakeTransition(fromLake, lat, lon) === toLake) return true;
+  for (const dLat of [-marginDeg, 0, marginDeg]) {
+    for (const dLon of [-marginDeg, 0, marginDeg]) {
+      if (checkLakeTransition(fromLake, lat + dLat, lon + dLon) === toLake) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Reprojects saved player vessel/tug-barge coordinates from `fromLake` into `toLake`'s local ENU frame.
  * Secondary unit hulls preserve their exact metric offset from the primary hull so notch couplings stay locked.
  */
@@ -59,7 +81,7 @@ export function reprojectSavedWorldState(saved: SavedWorldState, fromLake: LakeI
     };
   });
 
-  const { locks: _droppedLocks, ...rest } = saved;
+  const { locks: _droppedLocks, mooredBerthId: _droppedBerth, ...rest } = saved;
   return { ...rest, vessels };
 }
 

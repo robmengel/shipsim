@@ -2,7 +2,9 @@
 // shipping channel, wake trail, full-lake AIS contacts, and clickable vessel roster.
 
 import type {
+  ActiveContractState,
   AisContactSnapshot,
+  HarborStateSnapshot,
   LockComplexSnapshot,
   VesselSnapshot,
   WorldSnapshot,
@@ -11,7 +13,8 @@ import { DEG, msToKn } from '@shipsim/sim-core/shared/units';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import { BARGE_BOW_FRAC, TUG_BITT_FRAC } from '@shipsim/sim-core/sim/tugbarge/couplings/Hawser';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
-import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { LAKE_ORIGINS, type Geo, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { getBerthsForLake } from '@shipsim/sim-core/sim/world/Ports';
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
 import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 
@@ -1045,6 +1048,9 @@ export class ChartOverlay {
     if (world?.locks && rangeKm <= 35) {
       this.drawLocksOverlay(ctx, world.locks, toPx);
     }
+    if (this.geo && (rangeKm <= 40 || world?.contracts?.active)) {
+      this.drawBerthsOverlay(ctx, this.geo, world?.harbor, toPx, pxPerM, rangeKm, world?.contracts?.active);
+    }
 
     // Breadcrumb trail
     if (this.trail.length >= 2) {
@@ -1535,6 +1541,115 @@ export class ChartOverlay {
         ctx.moveTo(p0x, p0y);
         ctx.lineTo(p1x, p1y);
         ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawBerthsOverlay(
+    ctx: CanvasRenderingContext2D,
+    geo: Geo,
+    harbor: HarborStateSnapshot | undefined,
+    toPx: (east: number, north: number) => [number, number],
+    pxPerM: number,
+    rangeKm: number,
+    activeContract?: ActiveContractState | null,
+  ): void {
+    const lakeEntry = (Object.keys(LAKE_ORIGINS) as LakeId[]).find(
+      (id) =>
+        Math.abs(LAKE_ORIGINS[id].lat - geo.origin.lat) < 1e-4 &&
+        Math.abs(LAKE_ORIGINS[id].lon - geo.origin.lon) < 1e-4,
+    );
+    if (!lakeEntry) return;
+    const berths = getBerthsForLake(lakeEntry);
+    if (berths.length === 0) return;
+
+    const targetBerthId = !activeContract
+      ? null
+      : activeContract.status === 'accepted' || activeContract.status === 'loading'
+        ? activeContract.spec.originBerthId
+        : activeContract.status === 'in_transit' || activeContract.status === 'unloading'
+          ? activeContract.spec.destBerthId
+          : null;
+
+    const occById = new Map(harbor?.berths.map((b) => [b.berthId, b]) ?? []);
+    const clr = harbor?.clearance;
+    ctx.save();
+    for (const b of berths) {
+      const [oe, on] = geo.toLocal({ lat: b.lat, lon: b.lon });
+      const rad = b.headingDeg * DEG;
+      const axE = Math.sin(rad);
+      const axN = Math.cos(rad);
+      const stE = Math.cos(rad);
+      const stN = -Math.sin(rad);
+      const hl = b.lengthM * 0.5;
+
+      const [e0, n0] = [oe - hl * axE, on - hl * axN];
+      const [e1, n1] = [oe + hl * axE, on + hl * axN];
+      const [p0x, p0y] = toPx(e0, n0);
+      const [p1x, p1y] = toPx(e1, n1);
+
+      const boxW = b.boxWidthM;
+      const boxE0 = e0 + boxW * b.waterNormalSide * stE;
+      const boxN0 = n0 + boxW * b.waterNormalSide * stN;
+      const boxE1 = e1 + boxW * b.waterNormalSide * stE;
+      const boxN1 = n1 + boxW * b.waterNormalSide * stN;
+      const [q0x, q0y] = toPx(boxE0, boxN0);
+      const [q1x, q1y] = toPx(boxE1, boxN1);
+
+      const occ = occById.get(b.id);
+      const isOccupiedByOther = Boolean(occ?.mooredVesselId && !(clr?.berthId === b.id && clr.isMoored));
+      const isActive = clr?.berthId === b.id;
+      const isContractTarget = b.id === targetBerthId;
+
+      const strokeCol = isContractTarget
+        ? '#ffcf4a'
+        : isOccupiedByOther
+          ? '#ff5b52'
+          : isActive && (clr?.isMoored || clr?.canMoor)
+            ? '#4be38a'
+            : '#3fa7e0';
+
+      if (pxPerM >= 0.04) {
+        ctx.fillStyle = isContractTarget
+          ? 'rgba(255, 207, 74, 0.24)'
+          : isOccupiedByOther
+            ? 'rgba(255, 91, 82, 0.2)'
+            : isActive && (clr?.isMoored || clr?.canMoor)
+              ? 'rgba(75, 227, 138, 0.22)'
+              : 'rgba(63, 167, 224, 0.16)';
+        ctx.beginPath();
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(q1x, q1y);
+        ctx.lineTo(q0x, q0y);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = isContractTarget ? 2.6 : 2;
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y);
+      ctx.lineTo(p1x, p1y);
+      ctx.stroke();
+
+      if (isContractTarget) {
+        const [cx, cy] = toPx(oe, on);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffcf4a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      if (rangeKm <= 16 || isContractTarget) {
+        const [cx, cy] = toPx(oe, on);
+        const prefix = isContractTarget ? '★ ' : '';
+        const tag = occ?.occupiedByName ? `${prefix}${b.berthName} (${occ.occupiedByName})` : `${prefix}${b.berthName}`;
+        ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = strokeCol;
+        ctx.fillText(tag, cx + 8, cy - 4);
       }
     }
     ctx.restore();

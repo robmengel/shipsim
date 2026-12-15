@@ -75,36 +75,52 @@ export const WATER_LEVEL_BY_ID: Record<WaterLevelId, WaterLevelPreset> = Object.
   WATER_LEVEL_LIST.map((w) => [w.id, w]),
 ) as Record<WaterLevelId, WaterLevelPreset>;
 
-/** Returns a derived VesselDefinition adjusted for the requested cargo/ballast load condition. */
-export function applyLoadCondition(baseDef: VesselDefinition, loadId: LoadConditionId): VesselDefinition {
+export const BALLAST_DRAFT_FACTOR = 0.64;
+export const BALLAST_CB_FACTOR = 0.92;
+
+export interface ContinuousLoadParams {
+  draft: number;
+  designDraft: number;
+  blockCoefficient: number;
+  wettedArea: number;
+  windage?: { frontalArea?: number; lateralArea?: number };
+}
+
+/** Smooth continuous hydrostatic parameters from ballast (fillFrac = 0) up to targetDraftFactor (fillFrac = 1). */
+export function computeContinuousLoadParams(
+  baseDef: VesselDefinition,
+  fillFrac: number,
+  targetDraftFactor = 1.0,
+): ContinuousLoadParams {
   const designDraft = baseDef.dimensions.designDraft ?? baseDef.dimensions.draft;
   const isPlaning = baseDef.hullType === 'planing' || baseDef.planing?.regime === 'planing';
-  if (loadId === 'loaded' || isPlaning) {
+  if (isPlaning) {
     return {
-      ...baseDef,
-      dimensions: { ...baseDef.dimensions, designDraft },
+      draft: baseDef.dimensions.draft,
+      designDraft,
+      blockCoefficient: baseDef.dimensions.blockCoefficient,
+      wettedArea: baseDef.resistance.wettedArea,
+      ...(baseDef.windage ? { windage: { ...baseDef.windage } } : {}),
     };
   }
 
-  const p = LOAD_PRESETS[loadId];
+  const f = clamp(fillFrac, 0, 1);
+  const tdf = clamp(targetDraftFactor, BALLAST_DRAFT_FACTOR, 1.08);
+  const draftFactor = BALLAST_DRAFT_FACTOR + (tdf - BALLAST_DRAFT_FACTOR) * f;
+  const targetCbFactor = tdf <= 1.0 ? 1.0 : 1.0 + 0.02 * ((tdf - 1.0) / 0.08);
+  const cbFactor = BALLAST_CB_FACTOR + (targetCbFactor - BALLAST_CB_FACTOR) * f;
+
   const { beam: B, depth: D, blockCoefficient: baseCb } = baseDef.dimensions;
-  const newDraft = clamp(designDraft * p.draftFactor, designDraft * 0.45, D * 0.86);
-  const newCb = clamp(baseCb * p.cbFactor, Math.min(0.45, baseCb * 0.85), 0.92);
-  const wetScale = (B + 2 * newDraft) / Math.max(B + 2 * designDraft, 0.1);
-  const freeboardScale = Math.max(D - newDraft, 1) / Math.max(D - designDraft, 1);
+  const draft = clamp(designDraft * draftFactor, designDraft * 0.45, D * 0.86);
+  const blockCoefficient = clamp(baseCb * cbFactor, Math.min(0.45, baseCb * 0.85), 0.92);
+  const wetScale = (B + 2 * draft) / Math.max(B + 2 * designDraft, 0.1);
+  const freeboardScale = Math.max(D - draft, 1) / Math.max(D - designDraft, 1);
 
   return {
-    ...baseDef,
-    dimensions: {
-      ...baseDef.dimensions,
-      draft: newDraft,
-      designDraft,
-      blockCoefficient: newCb,
-    },
-    resistance: {
-      ...baseDef.resistance,
-      wettedArea: baseDef.resistance.wettedArea * wetScale,
-    },
+    draft,
+    designDraft,
+    blockCoefficient,
+    wettedArea: baseDef.resistance.wettedArea * wetScale,
     ...(baseDef.windage
       ? {
           windage: {
@@ -117,5 +133,56 @@ export function applyLoadCondition(baseDef: VesselDefinition, loadId: LoadCondit
           },
         }
       : {}),
+  };
+}
+
+export function initialCargoFillForLoad(loadId: LoadConditionId): {
+  fillFrac: number;
+  targetDraftFactor: number;
+} {
+  if (loadId === 'ballast') return { fillFrac: 0, targetDraftFactor: 1.0 };
+  if (loadId === 'half') return { fillFrac: 0.5, targetDraftFactor: 1.0 };
+  if (loadId === 'heavy') return { fillFrac: 1.0, targetDraftFactor: 1.08 };
+  return { fillFrac: 1.0, targetDraftFactor: 1.0 };
+}
+
+export function nearestLoadConditionForDraftFactor(draftFactor: number): LoadConditionId {
+  if (draftFactor < 0.73) return 'ballast';
+  if (draftFactor < 0.91) return 'half';
+  if (draftFactor < 1.04) return 'loaded';
+  return 'heavy';
+}
+
+/** Returns a derived VesselDefinition adjusted for the requested cargo/ballast load condition. */
+export function applyLoadCondition(baseDef: VesselDefinition, loadId: LoadConditionId): VesselDefinition {
+  const designDraft = baseDef.dimensions.designDraft ?? baseDef.dimensions.draft;
+  const isPlaning = baseDef.hullType === 'planing' || baseDef.planing?.regime === 'planing';
+  if (loadId === 'loaded' || isPlaning) {
+    return {
+      ...baseDef,
+      dimensions: { ...baseDef.dimensions, designDraft },
+    };
+  }
+
+  const p = LOAD_PRESETS[loadId];
+  const { fillFrac, targetDraftFactor } = initialCargoFillForLoad(loadId);
+  const params =
+    loadId === 'half'
+      ? computeContinuousLoadParams(baseDef, fillFrac, targetDraftFactor)
+      : computeContinuousLoadParams(baseDef, 1, p.draftFactor);
+
+  return {
+    ...baseDef,
+    dimensions: {
+      ...baseDef.dimensions,
+      draft: params.draft,
+      designDraft: params.designDraft,
+      blockCoefficient: params.blockCoefficient,
+    },
+    resistance: {
+      ...baseDef.resistance,
+      wettedArea: params.wettedArea,
+    },
+    ...(params.windage ? { windage: params.windage } : {}),
   };
 }

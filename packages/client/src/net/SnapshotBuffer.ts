@@ -84,6 +84,7 @@ export class SnapshotBuffer {
         surfaceY: lerp(p.surfaceY, c.surfaceY, t),
         pitch: lerp(p.pitch, c.pitch, t),
         roll: lerp(p.roll, c.roll, t),
+        draft: lerp(p.draft, c.draft, t),
         thruster: lerp(p.thruster, c.thruster, t),
         rudder: c.rudder.map((r, i) => lerp(p.rudder[i] ?? r, r, t)),
       };
