@@ -9,6 +9,7 @@ import { loadPersistedSession, type PersistedSession } from '../app/SessionStore
 
 const LAST_MP_SERVER_KEY = 'shipsim:lastMpServer:v1';
 const MP_USERNAME_KEY = 'shipsim:mp-username';
+const MAILING_LIST_KEY = 'shipsim:mailing-list-subscribed';
 
 export function getSavedUsername(): string {
   try {
@@ -57,6 +58,7 @@ const LANDING_CSS = `
 .lp-field-lbl{font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:#9fc3dc;margin-top:2px}
 .lp-hint{font-size:11px;color:#86a6bc;min-height:15px}
 .lp-hint.warn{color:#ffd257}
+.lp-hint.ok{color:#66efb0}
 .lp-btns{display:flex;flex-direction:column;gap:7px;margin-top:auto}
 .lp-btn{width:100%;border-radius:6px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:600;letter-spacing:.03em;cursor:pointer;border:1px solid rgba(160,200,230,.32);background:rgba(18,38,56,.9);color:#e6f2fa;transition:background .15s ease,border-color .15s ease}
 .lp-btn:hover:not(:disabled){background:rgba(32,64,92,.95);border-color:rgba(150,210,245,.6)}
@@ -70,10 +72,17 @@ const LANDING_CSS = `
 .lp-dispatch-lbl{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#8fb0c6;margin:0 0 9px}
 .lp-grid{display:grid;grid-template-columns:1.3fr .7fr;gap:8px;margin-bottom:8px}
 .lp-select{width:100%;background:rgba(14,28,42,.95);color:#e8f1f7;border:1px solid rgba(160,200,230,.28);border-radius:5px;padding:7px 8px;font:inherit;font-size:12px;cursor:pointer}
+.lp-mail{margin-top:12px;background:rgba(11,23,35,.68);border:1px solid rgba(160,200,230,.16);border-radius:9px;padding:11px 15px;display:flex;flex-direction:column;gap:7px}
+.lp-mail-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.lp-mail-lbl{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#8fb0c6}
+.lp-mail-sub{font-size:11px;color:#7f9fb5}
+.lp-mail-form{display:flex;gap:6px;align-items:center}
+.lp-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
 @media (max-width:680px){
   .lp-shell{padding:16px}
   .lp-title{font-size:18px}
   .lp-cards,.lp-grid{grid-template-columns:1fr}
+  .lp-mail-form{flex-direction:column;align-items:stretch}
 }
 `;
 
@@ -317,6 +326,19 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
           <div class="lp-grid" data-slot="top-selects"></div>
           <div data-slot="bottom-select"></div>
         </div>
+
+        <div class="lp-mail">
+          <div class="lp-mail-head">
+            <span class="lp-mail-lbl">ShipSim Mailing List</span>
+            <span class="lp-mail-sub">Occasional updates on new ships, lakes &amp; multiplayer events</span>
+          </div>
+          <form class="lp-mail-form" data-slot="mail-form" novalidate>
+            <input class="lp-input" data-slot="mail-email" type="email" maxlength="254" autocomplete="email" placeholder="captain@example.com" aria-label="Email address for ShipSim mailing list" required />
+            <input class="lp-hp" data-slot="mail-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+            <button class="lp-btn mini" data-slot="mail-btn" type="submit">Subscribe</button>
+          </form>
+          <div class="lp-hint" data-slot="mail-hint"></div>
+        </div>
       </div>
     `;
     container.appendChild(root);
@@ -331,6 +353,78 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
     const mpJoinBtn = root.querySelector('[data-slot="mp-join"]') as HTMLButtonElement;
     const topSelects = root.querySelector('[data-slot="top-selects"]') as HTMLElement;
     const bottomSelect = root.querySelector('[data-slot="bottom-select"]') as HTMLElement;
+    const mailForm = root.querySelector('[data-slot="mail-form"]') as HTMLFormElement;
+    const mailEmail = root.querySelector('[data-slot="mail-email"]') as HTMLInputElement;
+    const mailHp = root.querySelector('[data-slot="mail-hp"]') as HTMLInputElement;
+    const mailBtn = root.querySelector('[data-slot="mail-btn"]') as HTMLButtonElement;
+    const mailHint = root.querySelector('[data-slot="mail-hint"]') as HTMLElement;
+
+    const setMailStatus = (text: string, cls: '' | 'ok' | 'warn' = '') => {
+      mailHint.textContent = text;
+      mailHint.className = cls ? `lp-hint ${cls}` : 'lp-hint';
+    };
+
+    try {
+      const prevSub = localStorage.getItem(MAILING_LIST_KEY);
+      if (prevSub) {
+        mailEmail.value = prevSub;
+        setMailStatus(`Subscribed (${prevSub})`, 'ok');
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+
+    mailForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const email = mailEmail.value.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        mailEmail.classList.add('invalid');
+        setMailStatus('Please enter a valid email address.', 'warn');
+        mailEmail.focus();
+        return;
+      }
+      mailEmail.classList.remove('invalid');
+      mailBtn.disabled = true;
+      mailBtn.textContent = 'Joining...';
+      setMailStatus('Subscribing...');
+
+      void fetch('/api/mailing-list', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, website: mailHp.value, source: 'lobby' }),
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            alreadySubscribed?: boolean;
+            error?: string;
+          };
+          if (res.ok && data.ok) {
+            try {
+              localStorage.setItem(MAILING_LIST_KEY, email);
+            } catch {
+              // Ignore storage errors.
+            }
+            setMailStatus(
+              data.alreadySubscribed ? `Already subscribed (${email}).` : `Subscribed! Welcome aboard, ${email}.`,
+              'ok',
+            );
+            return;
+          }
+          if (res.status === 404 && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+            setMailStatus('Local Vite dev server does not run Cloudflare Functions — test on shipsim.pages.dev.', 'warn');
+            return;
+          }
+          setMailStatus(data.error ?? `Subscription failed (HTTP ${res.status}).`, 'warn');
+        })
+        .catch(() => {
+          setMailStatus('Could not reach mailing list endpoint — try again shortly.', 'warn');
+        })
+        .finally(() => {
+          mailBtn.disabled = false;
+          mailBtn.textContent = 'Subscribe';
+        });
+    });
 
     mpUserInput.value = getSavedUsername();
 
