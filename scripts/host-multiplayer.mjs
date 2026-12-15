@@ -47,6 +47,7 @@ let tunnelProc = null;
 let currentHttpsTunnelUrl = null;
 let currentWssTunnelUrl = null;
 let consecutiveHealthFailures = 0;
+let consecutiveTunnelExits = 0;
 
 async function fetchWithTimeout(url, init = {}, timeoutMs = 8_000) {
   const ctrl = new AbortController();
@@ -140,9 +141,13 @@ function startCloudflaredTunnel() {
 
   const onChunk = (chunk) => {
     const text = chunk.toString();
+    if (/429|rate limit/i.test(text)) {
+      console.warn('[mp-host] cloudflared rate-limited (HTTP 429); backing off before retry.');
+    }
     if (!currentHttpsTunnelUrl) {
       const match = TUNNEL_URL_RE.exec(text);
       if (match) {
+        consecutiveTunnelExits = 0;
         currentHttpsTunnelUrl = match[0];
         currentWssTunnelUrl = currentHttpsTunnelUrl.replace(/^https:/i, 'wss:');
         onTunnelReady(currentHttpsTunnelUrl, currentWssTunnelUrl);
@@ -159,8 +164,10 @@ function startCloudflaredTunnel() {
 
   proc.on('exit', (code, sig) => {
     if (shuttingDown || tunnelProc !== proc) return;
-    console.warn(`[mp-host] cloudflared exited (code=${code}, sig=${sig}); restarting in 3s...`);
-    setTimeout(() => startCloudflaredTunnel(), 3_000);
+    consecutiveTunnelExits++;
+    const backoffMs = Math.min(60_000, 5_000 * 2 ** (consecutiveTunnelExits - 1));
+    console.warn(`[mp-host] cloudflared exited (code=${code}, sig=${sig}); restarting in ${Math.round(backoffMs / 1000)}s...`);
+    setTimeout(() => startCloudflaredTunnel(), backoffMs);
   });
 }
 
