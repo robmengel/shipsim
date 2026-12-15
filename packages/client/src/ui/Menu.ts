@@ -1,5 +1,6 @@
 // Vessel, spawn location, weather, cargo load, and water-level selectors in the top-left HUD panel.
 
+import type { FogVisibilityId, TimeOfDayId } from '@shipsim/sim-core';
 import { LAKE_LABELS, type VesselChoice } from '../app/config';
 import type { WeatherPreset } from '@shipsim/sim-core/sim/environment/Weather';
 import type { LoadPreset, WaterLevelPreset } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -10,10 +11,26 @@ export interface MenuCallbacks {
   onSelectVessel: (vessel: VesselChoice) => void;
   onSelectSpawn: (spawn: PortSpawn) => void;
   onSelectWeather: (weather: WeatherPreset) => void;
+  onSelectTimeOfDay?: (id: TimeOfDayId) => void;
+  onSelectFog?: (id: FogVisibilityId) => void;
   onSelectLoad: (load: LoadPreset) => void;
   onSelectWaterLevel: (waterLevel: WaterLevelPreset) => void;
   onReset: () => void;
 }
+
+const TIME_OF_DAY_OPTIONS: readonly { id: TimeOfDayId; label: string }[] = [
+  { id: 'auto', label: 'Time: Auto Cycle' },
+  { id: 'day', label: 'Time: Day' },
+  { id: 'dusk', label: 'Time: Dusk' },
+  { id: 'night', label: 'Time: Night' },
+];
+
+const FOG_OPTIONS: readonly { id: FogVisibilityId; label: string }[] = [
+  { id: 'auto', label: 'Vis: Auto' },
+  { id: 'clear', label: 'Vis: Clear' },
+  { id: 'haze', label: 'Vis: Haze' },
+  { id: 'dense_fog', label: 'Vis: Dense Fog' },
+];
 
 function makeSelect<T extends { id: string }>(
   slot: HTMLElement,
@@ -72,8 +89,13 @@ export class Menu {
   readonly vesselSelect: HTMLSelectElement;
   readonly spawnSelect: HTMLSelectElement;
   readonly weatherSelect: HTMLSelectElement;
+  readonly timeOfDaySelect: HTMLSelectElement;
+  readonly fogSelect: HTMLSelectElement;
   readonly loadSelect: HTMLSelectElement;
   readonly waterLevelSelect: HTMLSelectElement;
+  private readonly resetBtn: HTMLButtonElement;
+  private exitChallengeBtn: HTMLButtonElement | null = null;
+  private readonly atmoRow: HTMLElement;
   private readonly pairRow: HTMLElement;
   private readonly spawnGroups = new Map<LakeId, HTMLOptGroupElement>();
   private onlineMode = false;
@@ -92,6 +114,8 @@ export class Menu {
     waterLevels: readonly WaterLevelPreset[],
     initialWaterLevelId: string,
     cb: MenuCallbacks,
+    initialTimeOfDayId: TimeOfDayId = 'day',
+    initialFogId: FogVisibilityId = 'clear',
   ) {
     this.vesselSelect = makeSelect(
       slot,
@@ -135,6 +159,30 @@ export class Menu {
       cb.onSelectWeather,
     );
 
+    const atmoRow = document.createElement('div');
+    atmoRow.className = 'select-pair';
+    slot.appendChild(atmoRow);
+    this.atmoRow = atmoRow;
+
+    this.timeOfDaySelect = makeSelect(
+      atmoRow,
+      'tod-select',
+      'Time of day',
+      TIME_OF_DAY_OPTIONS,
+      (t) => t.label,
+      initialTimeOfDayId,
+      (t) => cb.onSelectTimeOfDay?.(t.id),
+    );
+    this.fogSelect = makeSelect(
+      atmoRow,
+      'fog-select',
+      'Atmospheric visibility',
+      FOG_OPTIONS,
+      (f) => f.label,
+      initialFogId,
+      (f) => cb.onSelectFog?.(f.id),
+    );
+
     const pair = document.createElement('div');
     pair.className = 'select-pair';
     slot.appendChild(pair);
@@ -169,6 +217,36 @@ export class Menu {
       cb.onReset();
     });
     slot.appendChild(resetBtn);
+    this.resetBtn = resetBtn;
+  }
+
+  setChallengeLocked(locked: boolean, onExit?: () => void): void {
+    this.vesselSelect.disabled = locked;
+    this.spawnSelect.disabled = locked;
+    this.weatherSelect.disabled = locked;
+    this.timeOfDaySelect.disabled = locked;
+    this.fogSelect.disabled = locked;
+    this.loadSelect.disabled = locked;
+    this.waterLevelSelect.disabled = locked;
+    this.resetBtn.textContent = locked ? '↺ Retry Challenge (R)' : '↺ Reset Voyage (R)';
+
+    if (this.exitChallengeBtn) {
+      this.exitChallengeBtn.remove();
+      this.exitChallengeBtn = null;
+    }
+    if (locked && onExit && this.resetBtn.parentElement) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-mini warn-btn reset-voyage-btn';
+      btn.textContent = '✕ Exit Challenge';
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', () => {
+        btn.blur();
+        onExit();
+      });
+      this.resetBtn.parentElement.appendChild(btn);
+      this.exitChallengeBtn = btn;
+    }
   }
 
   setSelectedSpawn(spawnId: string): void {
@@ -202,6 +280,7 @@ export class Menu {
     const showWater = !this.onlineMode;
     const showLoad = this.loadSupported;
     this.weatherSelect.style.display = this.onlineMode ? 'none' : '';
+    this.atmoRow.style.display = this.onlineMode ? 'none' : '';
     this.waterLevelSelect.style.display = showWater ? '' : 'none';
     this.loadSelect.style.display = showLoad ? '' : 'none';
     if (!showWater && !showLoad) {

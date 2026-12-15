@@ -562,14 +562,6 @@ export function buildMarkVMesh(def: VesselDefinition): VesselMeshInfo {
   satcom.position.set(0, roofY + 0.14, -2.95);
   foreGroup.add(satcom);
 
-  const navPort = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: '#ff3838' }));
-  navPort.position.set(-0.82, mastTopY - 0.78, mastBaseZ + 0.44);
-  const navStbd = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: '#38ff7a' }));
-  navStbd.position.set(0.82, mastTopY - 0.78, mastBaseZ + 0.44);
-  const navMast = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), new THREE.MeshBasicMaterial({ color: '#fff7d6' }));
-  navMast.position.set(0, mastTopY + 0.36, mastTopZ);
-  foreGroup.add(navPort, navStbd, navMast);
-
   // Carried CRRC / Zodiac inflatable inside the open aft well deck (aftGroup, z = +5.8 m).
   const wellFloorY = evalHullStation(5.8, L, B, T, D, deadriseDeg).ySheer - 0.61;
   addCrrcBoat(5.8, wellFloorY, mTube, mBlack, aftGroup);

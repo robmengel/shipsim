@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
 import { buildMarkVMesh } from './MarkVMesh';
+import { NavLightRig, createStandardNavLightDefs } from './NavLights';
+import { SearchlightRig, WhistlePuffRig } from './SearchlightRig';
 import { buildTregurthaMesh } from './TregurthaMesh';
 import {
   buildWilfredSykesMesh,
@@ -13,9 +15,9 @@ import {
   type WilfredSykesParts,
 } from './WilfredSykesMesh';
 
-export { createWilfredSykes, type WilfredSykesParts };
+export { createWilfredSykes, type VesselMeshInfo, type WilfredSykesParts };
 
-export interface VesselMeshInfo {
+interface VesselMeshInfo {
   defId: string;
   length: number;
   draft: number;
@@ -25,6 +27,9 @@ export interface VesselMeshInfo {
   /** Eye position on the bridge in local coords. */
   bridgeEye: THREE.Vector3;
   rudders: THREE.Object3D[];
+  navLights?: NavLightRig;
+  searchlight?: SearchlightRig | null;
+  whistlePuff?: WhistlePuffRig | null;
 }
 
 type RingPt = readonly [x: number, fwd: number];
@@ -380,10 +385,78 @@ function strutBetween(
   return mesh;
 }
 
+function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): VesselMeshInfo {
+  const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
+  const style = def.visual.style;
+  const deckY = Math.max(1.0, D - T);
+  const eye = info.bridgeEye;
+  const isBarge = style === 'barge';
+  const isPlaning = style === 'mark-v' || def.id === 'clair-runner';
+  const isTug = style === 'tug';
+
+  if (isBarge) {
+    const defs = createStandardNavLightDefs({
+      beamM: B,
+      lengthM: L,
+      sideZ: -L * 0.42,
+      sideY: deckY + 2.5,
+      mastForeY: deckY + 3.0,
+      mastForeZ: -L * 0.43,
+      sternY: deckY + 2.2,
+      sternZ: L * 0.47,
+      isBarge: true,
+    });
+    info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+    info.searchlight = null;
+    info.whistlePuff = null;
+    return info;
+  }
+
+  const sideZ = isPlaning ? -L * 0.14 : isTug ? -L * 0.08 : eye.z;
+  const sideY = isPlaning ? eye.y + 1.1 : eye.y + 0.35;
+  const mastForeY = isPlaning ? eye.y + 2.25 : isTug ? eye.y + 3.8 : eye.y + 6.5;
+  const mastForeZ = isPlaning ? sideZ + 0.5 : isTug ? eye.z + 1.2 : eye.z + 1.4;
+  const mastAftY = eye.y + 7.5;
+  const mastAftZ = L * 0.41;
+  const sternY = isPlaning ? deckY + 1.1 : isTug ? deckY + 2.8 : deckY + 5.2;
+  const sternZ = L * 0.48;
+
+  const defs = createStandardNavLightDefs({
+    beamM: B,
+    lengthM: L,
+    sideZ,
+    sideY,
+    mastForeY,
+    mastForeZ,
+    ...(L >= 50 && style !== 'tregurtha' && style !== 'wilfred-sykes' ? { mastAftY, mastAftZ } : {}),
+    sternY,
+    sternZ,
+  });
+  info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+
+  const slOrigin = new THREE.Vector3(0, eye.y + (isPlaning ? 1.15 : 1.75), eye.z + (isPlaning ? 0.6 : 0.8));
+  const slGroup = slOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+  info.searchlight = new SearchlightRig(slOrigin, slGroup, isPlaning ? 0.55 : isTug ? 0.78 : 1.0);
+
+  if (!isPlaning) {
+    const stackOrigin = new THREE.Vector3(
+      0,
+      isTug ? deckY + 6.4 : deckY + 11.2,
+      isTug ? L * 0.12 : L * 0.42,
+    );
+    const puffGroup = stackOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    info.whistlePuff = new WhistlePuffRig(stackOrigin, puffGroup, isTug ? 0.65 : 1.0);
+  } else {
+    info.whistlePuff = null;
+  }
+
+  return info;
+}
+
 export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
-  if (def.visual.style === 'tregurtha') return buildTregurthaMesh(def);
-  if (def.visual.style === 'mark-v') return buildMarkVMesh(def);
-  if (def.visual.style === 'wilfred-sykes') return buildWilfredSykesMesh(def);
+  if (def.visual.style === 'tregurtha') return attachVesselEquipment(buildTregurthaMesh(def), def);
+  if (def.visual.style === 'mark-v') return attachVesselEquipment(buildMarkVMesh(def), def);
+  if (def.visual.style === 'wilfred-sykes') return attachVesselEquipment(buildWilfredSykesMesh(def), def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const isFitz = vis.style === 'fitzgerald';
@@ -491,7 +564,10 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
     }
   });
 
-  return { defId: def.id, length: L, draft: T, group: g, foreGroup, aftGroup, bridgeEye, rudders };
+  return attachVesselEquipment(
+    { defId: def.id, length: L, draft: T, group: g, foreGroup, aftGroup, bridgeEye, rudders },
+    def,
+  );
 }
 
 function populateStandardLaker(

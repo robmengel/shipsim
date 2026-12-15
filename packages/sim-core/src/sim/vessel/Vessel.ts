@@ -138,6 +138,11 @@ export class Vessel {
   cargoTargetDraftFactor?: number;
   cargoPaused?: boolean;
 
+  hornActive = false;
+  searchlightOn = false;
+  searchlightYawRad = 0;
+  searchlightPitchRad = 0;
+
   constructor(
     readonly id: string,
     def: VesselDefinition,
@@ -750,6 +755,14 @@ export class Vessel {
       ...(this.cargoTransferMode !== undefined ? { cargoTransferMode: this.cargoTransferMode } : {}),
       ...(this.cargoTargetDraftFactor !== undefined ? { cargoTargetDraftFactor: this.cargoTargetDraftFactor } : {}),
       ...(this.cargoPaused !== undefined ? { cargoPaused: this.cargoPaused } : {}),
+      ...(this.hornActive ? { hornActive: true } : {}),
+      ...(this.searchlightOn ? { searchlightOn: true } : {}),
+      ...(this.searchlightOn || Math.abs(this.searchlightYawRad) > 1e-3 || Math.abs(this.searchlightPitchRad) > 1e-3
+        ? {
+            searchlightYawRad: this.searchlightYawRad,
+            searchlightPitchRad: this.searchlightPitchRad,
+          }
+        : {}),
     };
   }
 }

@@ -4,7 +4,20 @@ import { Controls, type UiAction } from '../input/Controls';
 import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
-import { computeContractDispatchSpawn, type CargoContractSpec } from '@shipsim/sim-core';
+import {
+  FLAG_HORN_ACTIVE,
+  FLAG_SEARCHLIGHT_ON,
+  computeContractDispatchSpawn,
+  encodeChallengeShareToken,
+  findNearestSpawnInLake,
+  type CargoContractSpec,
+  type ChallengeSpec,
+  type ChallengesFile,
+  type FogVisibilityId,
+  type ShareTargetRecord,
+  type TimeOfDayId,
+} from '@shipsim/sim-core';
+import { AudioEngine } from '../audio/AudioEngine';
 import type { NpcFleetEntry } from '@shipsim/sim-core/shared/messages';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { DEG } from '@shipsim/sim-core/shared/units';
@@ -30,21 +43,25 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import {
   checkLakeTransition,
-  findNearestSpawnInLake,
   reprojectSavedWorldState,
   reprojectTrail,
 } from '@shipsim/sim-core/sim/world/LakeTransitions';
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
+import { ChallengeHud } from '../ui/ChallengeHud';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { ContractsModal } from '../ui/ContractsModal';
 import { DockingHud } from '../ui/DockingHud';
 import { Hud } from '../ui/Hud';
 import { getSavedUsername, type GameLaunchOptions } from '../ui/LandingPage';
 import { LockHud } from '../ui/LockHud';
+import { LogbookModal } from '../ui/LogbookModal';
 import { Menu } from '../ui/Menu';
+import { ReportCardModal } from '../ui/ReportCardModal';
 import { ShipLabels } from '../ui/ShipLabels';
 import { assetUrl, bathymetryUrlForLake, CONFIG, LAKE_LABELS, type VesselChoice } from './config';
 import type { ShorelineData } from '../render/terrain/ShorelineMesh';
+import { LogbookStore } from './LogbookStore';
+import { LogTracker } from './LogTracker';
 import {
   clearPersistedSession,
   extractSavedWorldState,
@@ -80,15 +97,26 @@ export class Game {
   private readonly scene: SceneManager;
   private readonly cameraRig: CameraRig;
   private readonly bridge: SimBridge;
+  private readonly logbookStore: LogbookStore;
+  private readonly logTracker: LogTracker;
   private readonly vesselDefsByFile = new Map<string, VesselDefinition>();
   private readonly vesselDefsById = new Map<string, VesselDefinition>();
   private readonly resolvedChoices = new Map<string, ResolvedVessel>();
+  private challengesCatalog: ChallengeSpec[] = [];
+  private activeChallenge: {
+    spec: ChallengeSpec;
+    target: ShareTargetRecord | null;
+    finishedHandled: boolean;
+  } | null = null;
   private fleet: NpcFleetEntry[] = [];
   private controls!: Controls;
   private hud!: Hud;
   private lockHud!: LockHud;
   private dockingHud!: DockingHud;
   private contractsModal!: ContractsModal;
+  private logbookModal!: LogbookModal;
+  private challengeHud!: ChallengeHud;
+  private reportCardModal!: ReportCardModal;
   private chart!: ChartOverlay;
   private shipLabels!: ShipLabels;
   private menu!: Menu;
@@ -100,9 +128,14 @@ export class Game {
   private currentGeo: Geo = new Geo(LAKE_ORIGINS[CONFIG.lake]);
   private currentWeatherId: WeatherId = CONFIG.defaultWeatherId;
   private currentWeatherSeed: number = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
+  private currentTimeOfDayId: TimeOfDayId = 'day';
+  private currentFogId: FogVisibilityId = 'clear';
   private currentLoadId: LoadConditionId = CONFIG.defaultLoadId;
   private currentWaterLevelId: WaterLevelId = CONFIG.defaultWaterLevelId;
   private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
+  private readonly audio = new AudioEngine();
+  private lastSentFlags = 0;
+  private lastAimSendMs = 0;
   private depthField: DepthField | null = null;
   private mainTileLoader: TileLoader | null = null;
   private windowCenter: { lat: number; lon: number } | null = null;
@@ -129,6 +162,12 @@ export class Game {
           : null;
     const username = launchOpts?.username ?? getSavedUsername();
     this.bridge = new SimBridge(bridgeArg, username);
+    this.logbookStore = new LogbookStore(
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      username,
+    );
+    if (username) this.logbookStore.setCallsign(username);
+    this.logTracker = new LogTracker(this.logbookStore);
   }
 
   async start(): Promise<void> {
@@ -141,12 +180,18 @@ export class Game {
       }
     }
 
-    const [loadedDefs, ports] = await Promise.all([
+    const [loadedDefs, ports, challenges] = await Promise.all([
       Promise.all([...fileUrls].map(async (url) => [url, await loadJson<VesselDefinition>(url)] as const)),
       this.launchOpts?.preloadedPorts
         ? Promise.resolve(this.launchOpts.preloadedPorts)
         : loadJson<PortsFile>(CONFIG.portsFile),
+      this.launchOpts?.preloadedChallenges
+        ? Promise.resolve(this.launchOpts.preloadedChallenges)
+        : loadJson<ChallengesFile>(assetUrl('data/challenges.json'))
+            .then((f) => f.challenges ?? [])
+            .catch(() => [] as ChallengeSpec[]),
     ]);
+    this.challengesCatalog = challenges;
 
     for (const [url, def] of loadedDefs) {
       this.vesselDefsByFile.set(url, def);
@@ -226,6 +271,8 @@ export class Game {
       if (restored.weatherSeed !== undefined) {
         this.currentWeatherSeed = restored.weatherSeed;
       }
+      if (restored.timeOfDayId) this.currentTimeOfDayId = restored.timeOfDayId;
+      if (restored.fogId) this.currentFogId = restored.fogId;
       this.currentLoadId = restored.loadId;
       this.currentWaterLevelId = restored.waterLevelId;
       this.currentWaterLevelM = WATER_LEVEL_BY_ID[restored.waterLevelId].offsetM;
@@ -238,14 +285,41 @@ export class Game {
 
     this.controls = new Controls(window, resolved.maxRudder);
     this.controls.onAction = (a) => this.onAction(a);
+    this.controls.onAudioGesture = () => this.audio.unlock();
+    window.addEventListener('pointerdown', () => this.audio.unlock(), { passive: true });
     this.hud = new Hud(this.container, resolved.name, resolved.maxRudder, resolved.maxRpm, {
       onThrottle: (val) => this.controls.setThrottle(val),
       onRudder: (rad) => this.controls.setRudder(rad),
       onThruster: (val) => this.controls.setTouchThruster(val),
       onAction: (a) => this.controls.triggerAction(a),
       onContracts: () => this.contractsModal.toggle(),
+      onLogbook: () => this.logbookModal.toggle(),
       onInvite: () => this.copyInviteLink(),
       onLobby: () => this.returnToLobby(),
+      onHornHold: (held) => {
+        this.audio.unlock();
+        this.controls.setTouchHorn(held);
+      },
+      onSalute: (id) => this.audio.triggerSalute(id),
+      onToggleSearchlight: () => {
+        this.audio.unlock();
+        this.controls.toggleSearchlight();
+      },
+      onCenterSearchlight: () => this.controls.setSearchlightAim(0, 0),
+      onAimNudge: (dYaw, dPitch) =>
+        this.controls.setSearchlightAim(
+          this.controls.searchlightYawRad + dYaw,
+          this.controls.searchlightPitchRad + dPitch,
+        ),
+      onToggleMute: () => {
+        this.audio.unlock();
+        this.audio.setMuted(!this.audio.muted);
+      },
+      onVolumeChange: (vol) => {
+        this.audio.unlock();
+        this.audio.setMasterVolume(vol);
+        if (vol > 0 && this.audio.muted) this.audio.setMuted(false);
+      },
     });
     this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
     this.dockingHud = new DockingHud(
@@ -258,6 +332,18 @@ export class Game {
       onAcceptAndDispatch: (spec) => void this.dispatchToContractOrigin(spec),
       onAbandon: () => this.bridge.sendContractAction('abandon'),
       onDismissReceipt: () => this.bridge.sendContractAction('clearReceipt'),
+    });
+    this.logbookModal = new LogbookModal(this.hud.root, this.logbookStore, {
+      challenges: this.challengesCatalog,
+      onLaunchChallenge: (spec) => void this.startChallenge(spec, null),
+      onNotice: (txt) => this.hud.showNotice(txt),
+    });
+    this.challengeHud = new ChallengeHud(this.hud.root);
+    this.reportCardModal = new ReportCardModal(this.hud.root, {
+      onRetry: () => this.retryActiveChallenge(),
+      onOpenLogbook: () => this.logbookModal.open('challenges'),
+      onExit: () => void this.exitChallenge(),
+      onNotice: (txt) => this.hud.showNotice(txt),
     });
     this.syncContractsModalVessel();
     this.shipLabels = new ShipLabels(this.hud.root);
@@ -288,6 +374,16 @@ export class Game {
           this.bridge.setWeather(w.id, seed);
           this.lastSaveMs = 0;
         },
+        onSelectTimeOfDay: (id) => {
+          this.currentTimeOfDayId = id;
+          this.bridge.setAtmosphere({ timeOfDayId: id });
+          this.lastSaveMs = 0;
+        },
+        onSelectFog: (id) => {
+          this.currentFogId = id;
+          this.bridge.setAtmosphere({ fogId: id });
+          this.lastSaveMs = 0;
+        },
         onSelectLoad: (l) => {
           this.currentLoadId = l.id;
           this.bridge.setLoad(l.id);
@@ -304,6 +400,8 @@ export class Game {
         },
         onReset: () => this.resetVoyage(),
       },
+      this.currentTimeOfDayId,
+      this.currentFogId,
     );
 
     const syncOnlineUi = () => {
@@ -338,8 +436,29 @@ export class Game {
 
     this.bridge.onWaveField = (info) =>
       this.scene.setWaveField(info.waveComponents, info.hsM, info.seed, this.currentSpawn.lake);
+    this.bridge.onSimEvent = (ev) => {
+      if (ev.type === 'berth_moored') {
+        this.audio.triggerBerthTouch(ev.touchSpeedMs);
+      } else if (ev.type === 'berth_lines_parted') {
+        this.audio.triggerMooringSnap();
+      }
+      this.logTracker.recordSimEvent(ev, {
+        isOnline: this.bridge.isOnline,
+        lake: this.currentSpawn.lake,
+        choiceId: this.currentChoice.id,
+        isChallengeActive: this.activeChallenge !== null,
+      });
+    };
 
-    await this.loadLake(spawn, restored ?? undefined);
+    if (this.logbookStore.getSyncKey()) {
+      void this.logbookStore.syncWithCloud(false);
+    }
+
+    if (this.launchOpts?.mode === 'challenge' && this.launchOpts.challengeSpec) {
+      await this.startChallenge(this.launchOpts.challengeSpec, this.launchOpts.challengeTarget ?? null);
+    } else {
+      await this.loadLake(spawn, restored ?? undefined);
+    }
 
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -421,6 +540,7 @@ export class Game {
         channel?.waypoints,
         this.currentWeatherSeed,
         spawn.id,
+        { timeOfDayId: this.currentTimeOfDayId, fogId: this.currentFogId },
       ),
       loader.init(tileCenter.lat, tileCenter.lon, spawn.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
       loadJson<ShorelineData>(assetUrl(`data/shorelines/${spawn.lake}.json`)).catch(() => null),
@@ -466,6 +586,8 @@ export class Game {
         lake: targetLake,
         weatherId: this.currentWeatherId,
         weatherSeed: this.currentWeatherSeed,
+        timeOfDayId: this.currentTimeOfDayId,
+        fogId: this.currentFogId,
         loadId: this.currentLoadId,
         waterLevelId: this.currentWaterLevelId,
         waterLevelM: this.currentWaterLevelM,
@@ -481,6 +603,7 @@ export class Game {
       if (loaded) {
         this.menu.setSelectedSpawn(targetSpawn.id);
         this.hud.showNotice(`Entering ${LAKE_LABELS[targetLake]}`);
+        this.logTracker.onSeamlessLakeTransition(fromLake, targetLake, this.bridge.isOnline, this.currentChoice.id);
         this.saveSessionNow();
       }
     } finally {
@@ -521,9 +644,11 @@ export class Game {
   }
 
   private switchVessel(choice: VesselChoice): void {
+    if (this.activeChallenge) return;
     const resolved = this.resolvedChoices.get(choice.id);
     if (!resolved) return;
     clearPersistedSession();
+    this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
     this.currentChoice = choice;
     this.currentResolved = resolved;
@@ -548,7 +673,9 @@ export class Game {
   }
 
   private async respawn(spawn: PortSpawn): Promise<void> {
+    if (this.activeChallenge) return;
     clearPersistedSession();
+    this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
     this.rollWeatherSeed();
     if (spawn.lake !== this.currentSpawn.lake) {
@@ -619,12 +746,14 @@ export class Game {
       }
       case 'timeUp':
       case 'timeDown': {
+        if (this.activeChallenge) break;
         const n = CONFIG.timeScales.length;
         this.timeScaleIdx = Math.max(0, Math.min(n - 1, this.timeScaleIdx + (a === 'timeUp' ? 1 : -1)));
         this.bridge.setTimeScale(CONFIG.timeScales[this.timeScaleIdx]!);
         break;
       }
       case 'timeCycle': {
+        if (this.activeChallenge) break;
         this.timeScaleIdx = (this.timeScaleIdx + 1) % CONFIG.timeScales.length;
         this.bridge.setTimeScale(CONFIG.timeScales[this.timeScaleIdx]!);
         break;
@@ -638,6 +767,9 @@ export class Game {
         break;
       case 'help':
         this.hud.toggleHelp();
+        break;
+      case 'toggleSearchlight':
+        this.controls.toggleSearchlight();
         break;
       case 'chart':
         if (this.dockingHud.isActiveForMooring()) {
@@ -653,7 +785,10 @@ export class Game {
         this.chart.zoomIn();
         break;
       case 'contracts':
-        this.contractsModal.toggle();
+        if (!this.activeChallenge) this.contractsModal.toggle();
+        break;
+      case 'logbook':
+        this.logbookModal.toggle();
         break;
       case 'chartZoomOut':
         this.chart.zoomOut();
@@ -674,6 +809,7 @@ export class Game {
   }
 
   private async dispatchToContractOrigin(spec: CargoContractSpec): Promise<void> {
+    if (this.activeChallenge) return;
     if (this.bridge.isOnline) {
       this.bridge.sendContractAction('accept', spec.id);
       return;
@@ -683,6 +819,7 @@ export class Game {
     if (!dispatch) return;
 
     clearPersistedSession();
+    this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
     this.currentLoadId = 'ballast';
     this.menu.loadSelect.value = 'ballast';
@@ -720,14 +857,48 @@ export class Game {
     const dt = Math.min((now - this.lastFrame) / 1000, 0.1);
     this.lastFrame = now;
 
-    if (this.controls.update(dt)) this.bridge.sendControls(this.controls.input);
+    const inputsChanged = this.controls.update(dt);
+    const effectiveHorn = this.controls.hornHeld || this.audio.saluteHornActive;
+    const flags =
+      (effectiveHorn ? FLAG_HORN_ACTIVE : 0) |
+      (this.controls.searchlightOn ? FLAG_SEARCHLIGHT_ON : 0);
+    if (inputsChanged || flags !== this.lastSentFlags) {
+      this.bridge.sendControls(this.controls.input, flags);
+      this.lastSentFlags = flags;
+    }
+    if (now - this.lastAimSendMs >= 65 && this.controls.consumeAimDirty()) {
+      this.bridge.setSearchlightAim(this.controls.searchlightYawRad, this.controls.searchlightPitchRad);
+      this.lastAimSendMs = now;
+    }
 
     const interpNow = performance.now();
-    const vessels = this.bridge.interpolated(interpNow);
-    const simTime = this.bridge.interpolatedSimTime(interpNow);
+    const rawVessels = this.bridge.interpolated(interpNow);
     const world = this.bridge.latest;
+    const vessels = rawVessels.map((v) =>
+      v.id === 'player'
+        ? {
+            ...v,
+            hornActive: effectiveHorn || Boolean(v.hornActive),
+            searchlightOn: this.controls.searchlightOn || Boolean(v.searchlightOn),
+            searchlightYawRad: this.controls.searchlightYawRad,
+            searchlightPitchRad: this.controls.searchlightPitchRad,
+          }
+        : v,
+    );
+    const simTime = this.bridge.interpolatedSimTime(interpNow);
     const couplings = world?.couplings ?? [];
-    this.scene.update(vessels, couplings, simTime, this.renderer.camera, world?.locks, world?.harbor);
+    this.scene.update(
+      vessels,
+      couplings,
+      simTime,
+      this.renderer.camera,
+      world?.locks,
+      world?.harbor,
+      world?.challenge?.activeGate,
+      world?.atmosphere,
+      dt,
+      world?.timeScale ?? 1,
+    );
 
     const activeNotch = couplings.find(
       (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
@@ -743,7 +914,9 @@ export class Game {
     const playerSnap = world?.vessels.find((v) => v.id === 'player');
     if (playerSnap && world && this.depthField && !this.lakeTransitioning) {
       const posLatLon = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
-      const nextLake = checkLakeTransition(this.currentSpawn.lake, posLatLon.lat, posLatLon.lon);
+      const nextLake = this.activeChallenge
+        ? null
+        : checkLakeTransition(this.currentSpawn.lake, posLatLon.lat, posLatLon.lon);
       if (nextLake) {
         void this.transitionToLake(nextLake, world, playerSnap);
         this.renderer.render(this.scene.scene);
@@ -757,7 +930,79 @@ export class Game {
         }
       }
     }
+    if (playerSnap && world) {
+      this.logTracker.sampleWorld({
+        world,
+        playerSnap,
+        couplings,
+        dtRealS: dt,
+        isOnline: this.bridge.isOnline,
+        choiceId: this.currentChoice.id,
+        lake: this.currentSpawn.lake,
+        isChallengeActive: this.activeChallenge !== null,
+      });
+    }
+    const chalSnap = world?.challenge;
+    if (this.activeChallenge && chalSnap) {
+      this.challengeHud.update(
+        chalSnap,
+        this.activeChallenge.target,
+        this.logbookStore.getLog().challenges[this.activeChallenge.spec.id],
+      );
+      if (
+        !this.activeChallenge.finishedHandled &&
+        (chalSnap.status === 'passed' || chalSnap.status === 'failed') &&
+        chalSnap.reportCard
+      ) {
+        this.activeChallenge.finishedHandled = true;
+        const card = chalSnap.reportCard;
+        const spec = this.activeChallenge.spec;
+        const callsign = this.logbookStore.getLog().callsign || getSavedUsername() || 'Captain';
+        const shareToken = card.passed
+          ? encodeChallengeShareToken({
+              challengeId: spec.id,
+              totalScore: card.totalScore,
+              elapsedS: card.elapsedS,
+              grade: card.grade,
+              touchKn: card.touchSpeedKn,
+              minHullPct: card.minHullIntegrity,
+              cleanRun: card.minHullIntegrity >= 99.5 && !card.hadGrounding,
+              callsign,
+            })
+          : null;
+        const isPb = this.logTracker.recordChallengeResult(card, spec, shareToken);
+        this.reportCardModal.show(card, spec, callsign, isPb, this.activeChallenge.target);
+      }
+    } else {
+      this.challengeHud.update(undefined, null, undefined);
+    }
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
+    const playerTarget = this.currentResolved.target;
+    const playerDefId = 'coupling' in playerTarget ? playerTarget.tug.id : playerTarget.id;
+    this.hud.syncLightingAndAudioState({
+      hornActive: effectiveHorn,
+      searchlightOn: this.controls.searchlightOn,
+      searchlightSupported: playerDefId !== 'great-lakes-barge',
+      muted: this.audio.muted,
+      volume: this.audio.masterVolume,
+    });
+    const camMat = this.renderer.camera.matrixWorld.elements;
+    this.audio.update({
+      snap: world
+        ? { ...world, vessels: vessels.length > 0 ? vessels : world.vessels }
+        : null,
+      playerDefId,
+      maxRpm: this.currentResolved.maxRpm,
+      cameraMode: this.cameraRig.mode,
+      listenerEast: this.renderer.camera.position.x,
+      listenerNorth: -this.renderer.camera.position.z,
+      listenerRightEast: camMat[0] ?? 1,
+      listenerRightNorth: -(camMat[2] ?? 0),
+      playerHornOverride: effectiveHorn,
+      paused: Boolean(world?.paused ?? this.paused),
+      nowMs: now,
+      realDt: dt,
+    });
     const clrBerth = world?.harbor?.clearance;
     const clrLock = world?.locks?.clearance;
     const dockingWins = Boolean(
@@ -802,7 +1047,12 @@ export class Game {
   }
 
   private resetVoyage(): void {
+    if (this.activeChallenge) {
+      this.retryActiveChallenge();
+      return;
+    }
     clearPersistedSession();
+    this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -816,6 +1066,144 @@ export class Game {
         });
       }
     }
+  }
+
+  private retryActiveChallenge(): void {
+    if (!this.activeChallenge) return;
+    const { spec } = this.activeChallenge;
+    this.reportCardModal.close();
+    this.activeChallenge.finishedHandled = false;
+    this.logTracker.resetPositionAnchor();
+    this.logTracker.recordChallengeAttempt(spec.id);
+    this.controls.reset();
+    if (spec.spawn.initialThrottle !== undefined) {
+      this.controls.setThrottle(spec.spawn.initialThrottle);
+    }
+    this.cameraRig.resetTarget();
+    this.chart.clearTrail();
+    this.paused = false;
+    this.bridge.reset(spec.weather.waveSeed);
+  }
+
+  private async startChallenge(spec: ChallengeSpec, target: ShareTargetRecord | null): Promise<void> {
+    const choice = CONFIG.vessels.find((v) => v.id === spec.vesselChoiceId);
+    const resolved = choice ? this.resolvedChoices.get(choice.id) : undefined;
+    if (!choice || !resolved) {
+      this.hud.showNotice(`Unavailable vessel for challenge: ${spec.vesselChoiceId}`);
+      return;
+    }
+
+    const gen = ++this.loadGen;
+    this.reportCardModal.close();
+    this.contractsModal.close();
+    this.logbookModal.close();
+    this.activeChallenge = { spec, target, finishedHandled: false };
+    this.logTracker.resetPositionAnchor();
+    this.logTracker.recordChallengeAttempt(spec.id);
+
+    this.currentChoice = choice;
+    this.currentResolved = resolved;
+    this.currentLoadId = spec.loadId;
+    this.currentWaterLevelM = spec.waterLevelM;
+    this.currentWaterLevelId =
+      WATER_LEVEL_LIST.find((w) => Math.abs(w.offsetM - spec.waterLevelM) < 0.05)?.id ?? 'datum';
+    this.timeScaleIdx = 0;
+    this.paused = false;
+
+    const baseSpawn = findNearestSpawnInLake(this.ports.spawns, spec.lake, spec.spawn.lat, spec.spawn.lon) ?? this.ports.spawns[0]!;
+    this.currentSpawn = {
+      ...baseSpawn,
+      lake: spec.lake,
+      lat: spec.spawn.lat,
+      lon: spec.spawn.lon,
+      headingDeg: spec.spawn.headingDeg,
+    };
+    this.currentGeo = new Geo(LAKE_ORIGINS[spec.lake]);
+    this.depthField = null;
+    this.windowCenter = null;
+
+    this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
+    this.hud.setContractsSupported(false);
+    this.hud.setChallengeMode(true);
+    this.menu.vesselSelect.value = choice.id;
+    this.menu.setLoadSupported(!resolved.isPlaning);
+    this.menu.loadSelect.value = spec.loadId;
+    this.menu.weatherSelect.value = spec.weather.presetId;
+    this.menu.timeOfDaySelect.value = spec.atmosphere?.timeOfDay ?? 'day';
+    this.menu.fogSelect.value = spec.atmosphere?.visibility ?? 'clear';
+    this.menu.waterLevelSelect.value = this.currentWaterLevelId;
+    this.menu.setChallengeLocked(true, () => void this.exitChallenge());
+
+    this.controls.setMaxRudder(resolved.maxRudder);
+    this.controls.reset();
+    if (spec.spawn.initialThrottle !== undefined) {
+      this.controls.setThrottle(spec.spawn.initialThrottle);
+    }
+    this.cameraRig.setVesselLength(resolved.unitLength);
+    this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
+    this.cameraRig.resetTarget();
+    this.chart.clearTrail();
+    this.chart.setRangeIdx(spec.lake === 'soo' ? 0 : 2);
+    this.chart.setLakeName(LAKE_LABELS[spec.lake]);
+    this.chart.setShoreline(null, this.currentGeo);
+    this.chart.setBridges(spec.lake, this.currentGeo);
+    this.chart.setWaterLevel(spec.waterLevelM);
+    this.scene.setLake(spec.lake);
+    this.scene.setWaterLevel(spec.waterLevelM);
+    this.scene.setShoreline(null, this.currentGeo);
+    this.scene.setShorelineSurfacesUrl(spec.lake, assetUrl(`data/surfaces/${spec.lake}`));
+    this.scene.setShorelineBuildingsUrl(spec.lake, assetUrl(`data/buildings/${spec.lake}`));
+    this.scene.setShorelineRoadsUrl(spec.lake, assetUrl(`data/roads/${spec.lake}`));
+
+    const channel = this.ports.channels?.find((c) => c.lake === spec.lake);
+    const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
+    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, spec.lake === 'soo' ? 450 : 600);
+    this.chart.setChannel(channelLocal);
+
+    const bathyUrl = new URL(bathymetryUrlForLake(spec.lake), window.location.href).href;
+    const loader = new TileLoader(new HttpBathymetrySource(bathyUrl));
+    loader.onTilesLoaded = () => this.scheduleWindowRefresh();
+    loader.onLoadError = (err) => console.warn('[tile loader]', err);
+    this.mainTileLoader = loader;
+
+    const [waveInfo, depthField, shorelineData] = await Promise.all([
+      this.bridge.initChallenge(spec, resolved.target, this.fleet, bathyUrl),
+      loader.init(spec.spawn.lat, spec.spawn.lon, spec.lake === 'stclair' ? 0.18 : VISUAL_RADIUS_DEG),
+      loadJson<ShorelineData>(assetUrl(`data/shorelines/${spec.lake}.json`)).catch(() => null),
+    ]);
+    if (gen !== this.loadGen) return;
+
+    this.depthField = depthField;
+    this.depthField.waterLevel = spec.waterLevelM;
+    this.scene.setWaveField(waveInfo.waveComponents, waveInfo.hsM, waveInfo.seed, spec.lake);
+    if (shorelineData) {
+      this.scene.setShoreline(shorelineData, this.currentGeo);
+      this.chart.setShoreline(shorelineData, this.currentGeo);
+    }
+    this.applyBathymetryWindow(spec.spawn.lat, spec.spawn.lon);
+    this.hud.showNotice(`Challenge started: ${spec.title}`);
+  }
+
+  private async exitChallenge(): Promise<void> {
+    if (!this.activeChallenge) return;
+    const prevLake = this.currentSpawn.lake;
+    this.activeChallenge = null;
+    this.reportCardModal.close();
+    this.challengeHud.update(undefined, null, undefined);
+    this.menu.setChallengeLocked(false);
+    this.menu.timeOfDaySelect.value = this.currentTimeOfDayId;
+    this.menu.fogSelect.value = this.currentFogId;
+    this.hud.setChallengeMode(false);
+    this.hud.setContractsSupported(!this.currentResolved.isPlaning && this.currentChoice.id !== 'great-lakes-tug');
+    this.logTracker.resetPositionAnchor();
+
+    const fallbackSpawn =
+      this.ports.spawns.find((s) => s.lake === prevLake) ??
+      this.ports.spawns.find((s) => s.id === CONFIG.spawnId) ??
+      this.ports.spawns[0]!;
+    this.menu.setSelectedSpawn(fallbackSpawn.id);
+    window.history.replaceState(null, '', `${window.location.pathname}?solo=1`);
+    await this.loadLake(fallbackSpawn);
   }
 
   private copyInviteLink(): void {
@@ -886,7 +1274,8 @@ export class Game {
   }
 
   private saveSessionNow(now = performance.now()): void {
-    if (this.bridge.isOnline) return;
+    this.logbookStore.flushNow();
+    if (this.bridge.isOnline || this.activeChallenge) return;
     const world = this.bridge.latest;
     if (!world || world.vessels.length === 0) return;
     const saved = savePersistedSession({
@@ -897,6 +1286,8 @@ export class Game {
       lake: this.currentSpawn.lake,
       weatherId: this.currentWeatherId,
       weatherSeed: this.currentWeatherSeed,
+      timeOfDayId: this.currentTimeOfDayId,
+      fogId: this.currentFogId,
       loadId: this.currentLoadId,
       waterLevelId: this.currentWaterLevelId,
       waterLevelM: this.currentWaterLevelM,

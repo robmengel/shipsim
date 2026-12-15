@@ -21,7 +21,7 @@ import { clamp } from './core/math';
 import { ContractManager, type ContractActionResult } from './contracts/ContractManager';
 import { cloneActiveContract } from './contracts/ContractTypes';
 import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
-import { Environment } from './environment/Environment';
+import { Environment, type AtmosphereConfig } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { computeVesselWakeSource, type VesselWakeSource } from './hydro/WakePhysics';
 import { CHICAGO_LOCK_CONFIG } from './locks/ChicagoLockSpec';
@@ -52,6 +52,10 @@ function copyVesselRuntime(dst: Vessel, src: Vessel): void {
   dst.input = { ...src.input };
   dst.damage = { ...src.damage };
   dst.seakeeping = { ...src.seakeeping };
+  dst.hornActive = src.hornActive;
+  dst.searchlightOn = src.searchlightOn;
+  dst.searchlightYawRad = src.searchlightYawRad;
+  dst.searchlightPitchRad = src.searchlightPitchRad;
 }
 
 export class World implements NpcWorldHost {
@@ -746,6 +750,24 @@ export class World implements NpcWorldHost {
     this.vessels.get(id)?.setInput(input);
   }
 
+  setHornAndSearchlight(id: string, hornActive: boolean, searchlightOn: boolean): void {
+    const v = this.units.get(id)?.tug ?? this.vessels.get(id);
+    if (!v) return;
+    v.hornActive = hornActive;
+    v.searchlightOn = searchlightOn;
+  }
+
+  setSearchlightAim(id: string, yawRad: number, pitchRad: number): void {
+    const v = this.units.get(id)?.tug ?? this.vessels.get(id);
+    if (!v) return;
+    v.searchlightYawRad = clamp(yawRad, -Math.PI, Math.PI);
+    v.searchlightPitchRad = clamp(pitchRad, -0.65, 0.25);
+  }
+
+  setAtmosphere(config: AtmosphereConfig): void {
+    this.env.setAtmosphere(config);
+  }
+
   toggleCoupling(id: string): boolean {
     return this.units.get(id)?.toggleCoupling() ?? false;
   }
@@ -835,6 +857,7 @@ export class World implements NpcWorldHost {
       loadId: this.getLoadCondition(viewerActorId),
       vessels: [...this.vessels.values()].map((v) => v.snapshot(this.geo)),
       couplings: [...this.units.values()].map((u) => u.couplingSnapshot()),
+      atmosphere: this.env.getAtmosphere(this.time),
       ...(lockSnap ? { locks: lockSnap } : {}),
       harbor: harborSnap,
       ...(cargoSnap ? { cargo: cargoSnap } : {}),

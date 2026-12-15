@@ -1,5 +1,13 @@
 // Browser localStorage persistence for active voyage state (position, controls, damage, sea state, locks).
 
+import {
+  FOG_VISIBILITY_IDS,
+  TIME_OF_DAY_IDS,
+  isValidFogVisibilityId,
+  isValidTimeOfDayId,
+  type FogVisibilityId,
+  type TimeOfDayId,
+} from '@shipsim/sim-core';
 import type { SavedWorldState, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { WEATHER_PRESETS, type WeatherId } from '@shipsim/sim-core/sim/environment/Weather';
 import {
@@ -22,6 +30,8 @@ export interface PersistedSession {
   lake: LakeId;
   weatherId: WeatherId;
   weatherSeed?: number;
+  timeOfDayId?: TimeOfDayId;
+  fogId?: FogVisibilityId;
   loadId: LoadConditionId;
   waterLevelId: WaterLevelId;
   waterLevelM: number;
@@ -299,6 +309,16 @@ export function loadPersistedSession(
       typeof parsed.weatherSeed === 'number' && Number.isFinite(parsed.weatherSeed)
         ? (Math.floor(parsed.weatherSeed) >>> 0) || 1
         : undefined;
+    const cleanTod =
+      typeof parsed.timeOfDayId === 'string' && isValidTimeOfDayId(parsed.timeOfDayId)
+        ? (parsed.timeOfDayId as TimeOfDayId)
+        : undefined;
+    const cleanFog =
+      typeof parsed.fogId === 'string' && isValidFogVisibilityId(parsed.fogId)
+        ? (parsed.fogId as FogVisibilityId)
+        : undefined;
+    void TIME_OF_DAY_IDS;
+    void FOG_VISIBILITY_IDS;
 
     return {
       version: 1,
@@ -308,6 +328,8 @@ export function loadPersistedSession(
       lake: parsed.lake!,
       weatherId: parsed.weatherId,
       ...(cleanWeatherSeed !== undefined ? { weatherSeed: cleanWeatherSeed } : {}),
+      ...(cleanTod ? { timeOfDayId: cleanTod } : {}),
+      ...(cleanFog ? { fogId: cleanFog } : {}),
       loadId: parsed.loadId,
       waterLevelId: parsed.waterLevelId,
       waterLevelM: WATER_LEVEL_BY_ID[parsed.waterLevelId].offsetM,

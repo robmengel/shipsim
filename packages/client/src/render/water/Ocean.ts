@@ -250,6 +250,13 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uSpecGain;
+uniform float uSpecPower;
+uniform float uFoamGain;
+uniform float uNightFactor;
+uniform int uSpotCount;
+uniform vec3 uSpotPos[3];
+uniform vec3 uSpotDir[3];
 uniform float uGrid;
 uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds;
@@ -516,8 +523,8 @@ void main() {
   float fres = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
 
   vec3 col = mix(waterDeep, skyCol, fres);
-  float spec = pow(max(dot(R, uSunDir), 0.0), 350.0);
-  col += uSunColor * spec * 6.0;
+  float spec = pow(max(dot(R, uSunDir), 0.0), uSpecPower);
+  col += uSunColor * spec * uSpecGain;
 
   // Whitecaps on steep storm/gale crests.
   float localHs = uHs * shelterB;
@@ -525,14 +532,29 @@ void main() {
     float crest = smoothstep(0.32 * localHs, 0.72 * localHs, vEta);
     float steep = smoothstep(0.24, 0.56, length(waveSl));
     float foam = clamp(crest * 0.65 + steep * 0.65, 0.0, 1.0) * smoothstep(1.0, 3.0, localHs);
-    col = mix(col, vec3(0.91, 0.95, 0.97), foam * 0.72 * shoreAtten * waveDistFade);
+    col = mix(col, vec3(0.91, 0.95, 0.97) * uFoamGain, foam * 0.72 * shoreAtten * waveDistFade);
   }
 
   // Aerated wake, prop wash & bow thruster whitewater foam.
   if (wakeRes.z > 0.005) {
     float wakeFoamDistFade = 1.0 - smoothstep(1400.0, 3400.0, dist);
-    vec3 wakeCol = mix(vec3(0.75, 0.86, 0.89), vec3(0.93, 0.96, 0.98), wakeRes.z);
+    vec3 wakeCol = mix(vec3(0.75, 0.86, 0.89), vec3(0.93, 0.96, 0.98), wakeRes.z) * uFoamGain;
     col = mix(col, wakeCol, wakeRes.z * 0.78 * bedAtten * wakeFoamDistFade);
+  }
+
+  // Analytical searchlight scatter across water & wakes (max 3 pooled vessels).
+  for (int i = 0; i < 3; i++) {
+    if (i >= uSpotCount) break;
+    vec3 toSurf = vWorld - uSpotPos[i];
+    float range = length(toSurf);
+    if (range > 1.0 && range < 420.0) {
+      vec3 ray = toSurf / range;
+      float cone = smoothstep(0.94, 0.988, dot(ray, uSpotDir[i]));
+      float atten = (1.0 - smoothstep(140.0, 420.0, range)) * exp(-uFogDensity * uFogDensity * range * range * 0.25);
+      float grazing = clamp(0.28 + 0.72 * (1.0 - cosT), 0.0, 1.0);
+      float wakeBoost = 1.0 + wakeRes.z * 2.2;
+      col += vec3(1.0, 0.96, 0.84) * cone * atten * (0.28 * grazing * wakeBoost);
+    }
   }
 
   // Reference grid: 100 m minor, 1 km major; fades with distance.
@@ -665,6 +687,13 @@ export class Ocean {
       uSunColor: { value: new THREE.Color('#fff1d6') },
       uFogColor: { value: fogColor.clone() },
       uFogDensity: { value: fogDensity },
+      uSpecGain: { value: 6.0 },
+      uSpecPower: { value: 350.0 },
+      uFoamGain: { value: 1.0 },
+      uNightFactor: { value: 0 },
+      uSpotCount: { value: 0 },
+      uSpotPos: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] },
+      uSpotDir: { value: [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)] },
       uGrid: { value: 1 },
       uBathyTex: { value: this.bathyTex },
       uBathyBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
@@ -796,6 +825,39 @@ export class Ocean {
       0,
       Math.round(camera.position.z / step) * step,
     );
+  }
+
+  setAtmosphere(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    fogColor: THREE.Color,
+    fogDensity: number,
+    nightFactor: number,
+  ): void {
+    (this.uniforms['uSunDir']!.value as THREE.Vector3).copy(sunDir);
+    (this.uniforms['uSunColor']!.value as THREE.Color).copy(sunColor);
+    (this.uniforms['uFogColor']!.value as THREE.Color).copy(fogColor);
+    this.uniforms['uFogDensity']!.value = fogDensity;
+    this.uniforms['uNightFactor']!.value = nightFactor;
+    this.uniforms['uSpecGain']!.value = 6.0 - 3.8 * nightFactor;
+    this.uniforms['uSpecPower']!.value = 350.0 - 130.0 * nightFactor;
+    this.uniforms['uFoamGain']!.value = 1.0 - 0.62 * nightFactor;
+    (this.uniforms['uDeep']!.value as THREE.Color).set('#0d2d3b').lerp(new THREE.Color('#040d16'), nightFactor);
+    (this.uniforms['uMidShoal']!.value as THREE.Color).set('#194a52').lerp(new THREE.Color('#071822'), nightFactor);
+    (this.uniforms['uNearShore']!.value as THREE.Color).set('#2f5c4e').lerp(new THREE.Color('#0d2022'), nightFactor);
+    (this.uniforms['uHorizon']!.value as THREE.Color).copy(fogColor);
+    (this.uniforms['uZenith']!.value as THREE.Color).set('#4f7fa8').lerp(new THREE.Color('#07111e'), nightFactor);
+  }
+
+  setSpotlights(count: number, positions: readonly THREE.Vector3[], dirs: readonly THREE.Vector3[]): void {
+    const c = Math.min(3, count);
+    this.uniforms['uSpotCount']!.value = c;
+    const posArr = this.uniforms['uSpotPos']!.value as THREE.Vector3[];
+    const dirArr = this.uniforms['uSpotDir']!.value as THREE.Vector3[];
+    for (let i = 0; i < c; i++) {
+      posArr[i]!.copy(positions[i]!);
+      dirArr[i]!.copy(dirs[i]!);
+    }
   }
 
   setGrid(on: boolean): void {

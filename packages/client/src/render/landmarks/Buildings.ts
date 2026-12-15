@@ -97,7 +97,7 @@ function buildRenaissanceCenter(): THREE.Group {
     new THREE.MeshStandardMaterial({
       color: '#bfe3f7',
       emissive: '#6cbbe0',
-      emissiveIntensity: 0.7,
+      emissiveIntensity: 1.05,
       roughness: 0.25,
       metalness: 0.35,
     }),
@@ -158,7 +158,13 @@ function buildCoboHall(): THREE.Group {
   addPart(
     group,
     atriumGlass,
-    new THREE.MeshStandardMaterial({ color: '#4d7894', roughness: 0.24, metalness: 0.48 }),
+    new THREE.MeshStandardMaterial({
+      color: '#4d7894',
+      emissive: '#3b6a88',
+      emissiveIntensity: 0.45,
+      roughness: 0.24,
+      metalness: 0.48,
+    }),
   );
   addPart(
     group,

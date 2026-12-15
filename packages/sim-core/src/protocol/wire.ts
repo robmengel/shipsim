@@ -15,6 +15,12 @@ import type {
 } from '../shared/types';
 import { packCargoWireBytes } from '../sim/cargo/Commodities';
 import { clamp, wrap2Pi } from '../sim/core/math';
+import {
+  FOG_VISIBILITY_IDS,
+  TIME_OF_DAY_IDS,
+  type FogVisibilityId,
+  type TimeOfDayId,
+} from '../sim/environment/Environment';
 import type { WeatherId } from '../sim/environment/Weather';
 import type { LakeId } from '../sim/world/Geo';
 import type { CommodityId } from '../sim/world/Ports';
@@ -51,6 +57,10 @@ export const WIRE_LOCK_PHASES: readonly LockPhase[] = [
   'ready_exit',
 ];
 export const WIRE_LOCK_SIGNALS: readonly LockSignal[] = ['red', 'amber', 'green'];
+export const FLAG_HORN_ACTIVE = 0x04;
+export const FLAG_SEARCHLIGHT_ON = 0x08;
+export const STATE_HORN_ACTIVE = 0x40;
+export const STATE_SEARCHLIGHT_ON = 0x80;
 
 const COUPLING_TYPES: readonly CouplingType[] = ['itb', 'atb', 'hawser'];
 const COUPLING_STATUSES: readonly CouplingStatus[] = ['coupled', 'warning', 'disconnected', 'parted'];
@@ -90,6 +100,9 @@ export interface VesselLocalRecord {
   cargoFillQ?: number;
   /** Packed cargo flags: bits 0..2 commodityIdx, bits 3..4 mode, bits 5..7 draft tier. */
   cargoFlags?: number;
+  /** Pilothouse searchlight aim relative to vessel heading (rad). */
+  searchlightYawRad?: number;
+  searchlightPitchRad?: number;
 }
 
 export interface CouplingWireRecord {
@@ -130,6 +143,7 @@ export type ClientCommand =
   | { kind: 'setLoadCondition'; loadId: LoadConditionId }
   | { kind: 'lockAction'; action: WireLockAction; lockId?: LockId }
   | { kind: 'toggleCoupling' }
+  | { kind: 'setSearchlightAim'; yawRad: number; pitchRad: number }
   | { kind: 'berthAction'; action: WireBerthAction; berthIdx?: number }
   | { kind: 'cargoAction'; action: WireCargoAction; commodityId?: CommodityId };
 
@@ -195,6 +209,10 @@ export interface EnvLockStateFrame {
   activeLockId?: LockId;
   serverTick: number;
   chambers: EnvLockChamberWireRecord[];
+  timeOfDayId?: TimeOfDayId;
+  fogId?: FogVisibilityId;
+  solarHour?: number;
+  atmosphereLocked?: boolean;
 }
 
 function encodeUtf8(str: string): Uint8Array {
@@ -315,6 +333,10 @@ export function encodeCommand(cmd: ClientCommand): ArrayBuffer {
     dv.setUint8(1, 5);
     dv.setUint8(2, actionIdx >= 0 ? actionIdx : 2);
     dv.setUint8(3, commByte > 0 ? commByte : 0);
+  } else if (cmd.kind === 'setSearchlightAim') {
+    dv.setUint8(1, 3);
+    dv.setInt8(2, Math.round(clamp(cmd.yawRad / Math.PI, -1, 1) * 127));
+    dv.setInt8(3, Math.round(clamp(cmd.pitchRad / 0.8, -1, 1) * 127));
   } else {
     dv.setUint8(1, 2);
     dv.setUint8(2, 0);
@@ -351,6 +373,13 @@ export function decodeCommand(buf: ArrayBuffer): ClientCommand {
   }
   if (kindCode === 2) {
     return { kind: 'toggleCoupling' };
+  }
+  if (kindCode === 3) {
+    return {
+      kind: 'setSearchlightAim',
+      yawRad: (dv.getInt8(2) / 127) * Math.PI,
+      pitchRad: (dv.getInt8(3) / 127) * 0.8,
+    };
   }
   if (kindCode === 4) {
     const action = WIRE_BERTH_ACTIONS[arg0];
@@ -458,7 +487,8 @@ export function encodeLocalSnapshot(frame: LocalSnapshotFrame): ArrayBuffer {
     const floodNibble = clamp(Math.round(v.floodFraction * 15), 0, 15);
     const stressNibble = clamp(Math.round(v.girderStress * 10), 0, 15);
     dv.setUint8(off + 37, (floodNibble << 4) | stressNibble);
-    dv.setUint16(off + 38, 0, true); // reserved for Milestone 7 searchlight aim
+    dv.setInt8(off + 38, Math.round(clamp((v.searchlightYawRad ?? 0) / Math.PI, -1, 1) * 127));
+    dv.setInt8(off + 39, Math.round(clamp((v.searchlightPitchRad ?? 0) / 0.8, -1, 1) * 127));
     dv.setUint8(off + 40, clamp(Math.round(v.cargoFillQ ?? 0), 0, 255));
     dv.setUint8(off + 41, (v.cargoFlags ?? 0) & 0xff);
     off += 42;
@@ -522,6 +552,8 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
       hullIntegrity: dv.getUint8(off + 36) / 2,
       floodFraction: ((packed >> 4) & 0x0f) / 15,
       girderStress: (packed & 0x0f) / 10,
+      searchlightYawRad: (dv.getInt8(off + 38) / 127) * Math.PI,
+      searchlightPitchRad: (dv.getInt8(off + 39) / 127) * 0.8,
       cargoFillQ: dv.getUint8(off + 40),
       cargoFlags: dv.getUint8(off + 41),
     };
@@ -730,10 +762,15 @@ export function decodeCatalogDelta(buf: ArrayBuffer): CatalogDeltaFrame {
   return { serverTick, isBaseline, upserts, removedNetIds };
 }
 
-/** Encodes 0x13 S2C_ENV_LOCK_STATE (16 B header + 22 B per lock chamber). */
+/** Encodes 0x13 S2C_ENV_LOCK_STATE (16 B header + 22 B per lock chamber + optional 4 B atmosphere trailer). */
 export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
   const cCount = Math.min(frame.chambers.length, 255);
-  const buf = new ArrayBuffer(16 + cCount * 22);
+  const hasAtmo =
+    frame.timeOfDayId !== undefined ||
+    frame.fogId !== undefined ||
+    frame.solarHour !== undefined ||
+    frame.atmosphereLocked !== undefined;
+  const buf = new ArrayBuffer(16 + cCount * 22 + (hasAtmo ? 4 : 0));
   const dv = new DataView(buf);
 
   const lakeIdx = Math.max(0, LAKE_IDS.indexOf(frame.lake)) & 0x0f;
@@ -773,6 +810,15 @@ export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
     dv.setUint16(off + 18, (ch.mooredNetId ?? 0) & 0xffff, true);
     dv.setUint16(off + 20, 0, true);
     off += 22;
+  }
+
+  if (hasAtmo) {
+    const todIdx = frame.timeOfDayId ? Math.max(0, TIME_OF_DAY_IDS.indexOf(frame.timeOfDayId)) & 0x0f : 0;
+    const fogIdx = frame.fogId ? Math.max(0, FOG_VISIBILITY_IDS.indexOf(frame.fogId)) & 0x0f : 0;
+    dv.setUint8(off, todIdx | (fogIdx << 4));
+    dv.setUint8(off + 1, frame.atmosphereLocked ? 1 : 0);
+    const wrappedHour = (((frame.solarHour ?? 12) % 24) + 24) % 24;
+    dv.setUint16(off + 2, clamp(Math.round((wrappedHour / 24) * 65535), 0, 65535), true);
   }
 
   return buf;
@@ -827,6 +873,17 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
     off += 22;
   }
 
+  const hasAtmoTrailer = dv.byteLength >= off + 4;
+  let atmoFields: Partial<Pick<EnvLockStateFrame, 'timeOfDayId' | 'fogId' | 'solarHour' | 'atmosphereLocked'>> = {};
+  if (hasAtmoTrailer) {
+    const packedAtmo = dv.getUint8(off);
+    const timeOfDayId = TIME_OF_DAY_IDS[packedAtmo & 0x0f] ?? 'auto';
+    const fogId = FOG_VISIBILITY_IDS[(packedAtmo >> 4) & 0x0f] ?? 'auto';
+    const atmosphereLocked = (dv.getUint8(off + 1) & 0x01) !== 0;
+    const solarHour = (dv.getUint16(off + 2, true) / 65535) * 24;
+    atmoFields = { timeOfDayId, fogId, solarHour, atmosphereLocked };
+  }
+
   return {
     lake,
     weatherId,
@@ -837,6 +894,7 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
     ...(activeLockId ? { activeLockId } : {}),
     serverTick,
     chambers,
+    ...atmoFields,
   };
 }
 
@@ -909,7 +967,9 @@ export function vesselSnapshotToLocalRecord(
     (v.damage.isSunk ? 0x04 : 0) |
     (v.damage.girderHogging ? 0x08 : 0) |
     (isMoored || isBerthMoored ? 0x10 : 0) |
-    (isBerthMoored ? 0x20 : 0);
+    (isBerthMoored ? 0x20 : 0) |
+    (v.hornActive ? STATE_HORN_ACTIVE : 0) |
+    (v.searchlightOn ? STATE_SEARCHLIGHT_ON : 0);
 
   const cargoWire =
     v.cargoFillFrac !== undefined || v.cargoTransferMode !== undefined || v.commodityId !== undefined
@@ -944,6 +1004,8 @@ export function vesselSnapshotToLocalRecord(
     hullIntegrity: v.damage.hullIntegrity,
     floodFraction: v.damage.floodFraction,
     girderStress: v.damage.girderStress,
+    searchlightYawRad: v.searchlightYawRad ?? 0,
+    searchlightPitchRad: v.searchlightPitchRad ?? 0,
     ...(cargoWire ?? {}),
   };
 }

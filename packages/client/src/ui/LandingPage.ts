@@ -1,11 +1,21 @@
 // Pre-voyage landing screen for choosing Single-Player vs. Live Multiplayer,
 // probing self-hosted Quick Tunnel /health status, and selecting vessel/harbor/load.
 
+import {
+  countGoldMedals,
+  decodeChallengeShareToken,
+  getTotalNm,
+  type ChallengeSpec,
+  type ChallengesFile,
+  type ShareTargetRecord,
+} from '@shipsim/sim-core';
 import { LOAD_IDS, LOAD_PRESETS, type LoadConditionId } from '@shipsim/sim-core/sim/vessel/Loading';
 import type { LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
-import { CONFIG, LAKE_LABELS, type VesselChoice } from '../app/config';
+import { assetUrl, CONFIG, LAKE_LABELS, type VesselChoice } from '../app/config';
+import { LogbookStore } from '../app/LogbookStore';
 import { loadPersistedSession, type PersistedSession } from '../app/SessionStore';
+import { LogbookModal } from './LogbookModal';
 
 const LAST_MP_SERVER_KEY = 'shipsim:lastMpServer:v1';
 const MP_USERNAME_KEY = 'shipsim:mp-username';
@@ -20,7 +30,7 @@ export function getSavedUsername(): string {
 }
 
 export interface GameLaunchOptions {
-  mode: 'solo' | 'online';
+  mode: 'solo' | 'online' | 'challenge';
   serverUrl?: string;
   useAutoServer?: boolean;
   username?: string;
@@ -29,6 +39,9 @@ export interface GameLaunchOptions {
   loadId?: LoadConditionId;
   resumeSaved?: boolean;
   preloadedPorts?: PortsFile;
+  challengeSpec?: ChallengeSpec;
+  challengeTarget?: ShareTargetRecord | null;
+  preloadedChallenges?: ChallengeSpec[];
 }
 
 const LANDING_CSS = `
@@ -82,6 +95,12 @@ const LANDING_CSS = `
 .lp-mail-sub{font-size:11px;color:#7f9fb5}
 .lp-mail-form{display:flex;gap:6px;align-items:center}
 .lp-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
+.lp-logbook-pill{border-radius:999px;padding:6px 12px;font:inherit;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid rgba(160,205,235,.34);background:rgba(16,36,54,.88);color:#d8eefc;white-space:nowrap}
+.lp-logbook-pill:hover{border-color:rgba(130,210,255,.7);color:#fff}
+.lp-ch-brief{display:none;flex-direction:column;gap:8px;margin-bottom:16px;padding:14px 16px;border-radius:9px;background:rgba(28,38,24,.78);border:1px solid rgba(255,210,87,.58)}
+.lp-ch-brief.show{display:flex}
+.lp-ch-target{padding:7px 10px;border-radius:6px;background:rgba(72,54,14,.55);border:1px solid rgba(255,210,87,.45);color:#ffe28a;font-size:11.5px}
+.lp-ch-actions{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:680px){
   .lp-shell{padding:16px}
   .lp-title{font-size:18px}
@@ -262,11 +281,21 @@ function buildSelect<T extends { id: string }>(
   return select;
 }
 
-export function showLandingPage(container: HTMLElement, initialServerUrl?: string): Promise<GameLaunchOptions> {
+export function showLandingPage(
+  container: HTMLElement,
+  initialServerUrl?: string,
+  challengeRequest?: { challengeId: string; rawTarget?: string | null },
+): Promise<GameLaunchOptions> {
   return new Promise((resolve) => {
     const styleEl = document.createElement('style');
     styleEl.textContent = LANDING_CSS;
     document.head.appendChild(styleEl);
+
+    const logbookStore = new LogbookStore(
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      getSavedUsername(),
+    );
+    let loadedChallenges: ChallengeSpec[] = [];
 
     const root = document.createElement('div');
     root.className = 'lp';
@@ -278,7 +307,9 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
             <h1 class="lp-title">ShipSim Bridge Dispatch</h1>
             <p class="lp-sub">6-DOF MMG displacement &amp; planing hydrodynamics · NOAA ENC bathymetry, locks &amp; wakes</p>
           </div>
+          <button type="button" class="lp-logbook-pill" data-slot="lp-logbook">LOGBOOK · 0.0 nm · 0★</button>
         </div>
+        <div class="lp-ch-brief" data-slot="ch-brief"></div>
         <div class="lp-cards">
           <div class="lp-card" data-card="solo">
             <div>
@@ -360,6 +391,36 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
     const mpHint = root.querySelector('[data-slot="mp-hint"]') as HTMLElement;
     const mpCustomToggle = root.querySelector('[data-slot="mp-custom-toggle"]') as HTMLButtonElement;
     const mpJoinBtn = root.querySelector('[data-slot="mp-join"]') as HTMLButtonElement;
+    const logbookBtn = root.querySelector('[data-slot="lp-logbook"]') as HTMLButtonElement;
+    const chBriefEl = root.querySelector('[data-slot="ch-brief"]') as HTMLDivElement;
+
+    const refreshLogbookPill = () => {
+      const curLog = logbookStore.getLog();
+      logbookBtn.textContent = `LOGBOOK · ${getTotalNm(curLog).toFixed(1)} nm · ${countGoldMedals(curLog)}★`;
+    };
+    refreshLogbookPill();
+
+    let modalNoticeTimer: number | null = null;
+    const logbookModal = new LogbookModal(root, logbookStore, {
+      challenges: loadedChallenges,
+      onLaunchChallenge: (spec) => {
+        finish({
+          mode: 'challenge',
+          challengeSpec: spec,
+          preloadedChallenges: loadedChallenges,
+        });
+      },
+      onNotice: (txt) => {
+        mpHint.textContent = txt;
+        if (modalNoticeTimer !== null) window.clearTimeout(modalNoticeTimer);
+        modalNoticeTimer = window.setTimeout(() => {
+          modalNoticeTimer = null;
+        }, 4000);
+      },
+    });
+    logbookBtn.addEventListener('click', () => {
+      logbookModal.open('career');
+    });
 
     let autoDiscoveredWsUrl: string | null = null;
     let customServerExpanded = false;
@@ -525,11 +586,13 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
 
     const finish = (opts: GameLaunchOptions) => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      logbookModal.dispose();
       root.remove();
       styleEl.remove();
       resolve({
         ...opts,
         ...(loadedPorts ? { preloadedPorts: loadedPorts } : {}),
+        ...(loadedChallenges.length > 0 ? { preloadedChallenges: loadedChallenges } : {}),
       });
     };
 
@@ -547,6 +610,80 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
       });
     });
     soloBtns.appendChild(startNewSoloBtn);
+
+    void fetch(assetUrl('data/challenges.json'))
+      .then((r) => (r.ok ? (r.json() as Promise<ChallengesFile>) : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((cf) => {
+        loadedChallenges = cf.challenges ?? [];
+        logbookModal.setChallenges(loadedChallenges);
+        if (!challengeRequest) return;
+        const spec = loadedChallenges.find((c) => c.id === challengeRequest.challengeId);
+        if (!spec) {
+          chBriefEl.classList.add('show');
+          chBriefEl.textContent = `Unknown challenge ID "${challengeRequest.challengeId}". Choose a challenge from Captain's Log or launch below.`;
+          return;
+        }
+        const decodedTarget = challengeRequest.rawTarget
+          ? decodeChallengeShareToken(challengeRequest.rawTarget, spec.id, spec.minPossibleTimeS)
+          : null;
+        chBriefEl.classList.add('show');
+        chBriefEl.innerHTML = '';
+
+        const kicker = document.createElement('div');
+        kicker.className = 'lp-kicker';
+        kicker.textContent = `Captain's Challenge · ${spec.subtitle}`;
+        const title = document.createElement('div');
+        title.className = 'lp-card-title';
+        title.textContent = spec.title;
+        const desc = document.createElement('div');
+        desc.className = 'lp-desc';
+        desc.textContent = spec.briefing;
+        chBriefEl.append(kicker, title, desc);
+
+        if (challengeRequest.rawTarget) {
+          const tBox = document.createElement('div');
+          tBox.className = 'lp-ch-target';
+          if (decodedTarget) {
+            const mm = String(Math.floor(decodedTarget.elapsedS / 60)).padStart(2, '0');
+            const ss = (decodedTarget.elapsedS % 60).toFixed(1).padStart(4, '0');
+            tBox.textContent = `Beat Capt. ${decodedTarget.callsign}: ${decodedTarget.totalScore} pts (Grade ${decodedTarget.grade}) · ${mm}:${ss}${
+              decodedTarget.touchKn !== null ? ` · Touch ${decodedTarget.touchKn.toFixed(2)} kn` : ''
+            }`;
+          } else {
+            tBox.textContent = 'Shared target link could not be verified — launching unlinked challenge.';
+          }
+          chBriefEl.appendChild(tBox);
+        }
+
+        const acts = document.createElement('div');
+        acts.className = 'lp-ch-actions';
+        const goBtn = document.createElement('button');
+        goBtn.type = 'button';
+        goBtn.className = 'lp-btn primary';
+        goBtn.style.width = 'auto';
+        goBtn.textContent = 'Launch Challenge';
+        goBtn.addEventListener('click', () => {
+          finish({
+            mode: 'challenge',
+            challengeSpec: spec,
+            challengeTarget: decodedTarget,
+            preloadedChallenges: loadedChallenges,
+          });
+        });
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'lp-btn mini';
+        dismissBtn.textContent = 'Dismiss';
+        dismissBtn.addEventListener('click', () => {
+          chBriefEl.classList.remove('show');
+          window.history.replaceState(null, '', window.location.pathname);
+        });
+        acts.append(goBtn, dismissBtn);
+        chBriefEl.appendChild(acts);
+      })
+      .catch(() => {
+        // Non-fatal: challenges catalog optional on landing page if offline cache absent.
+      });
 
     void fetch(CONFIG.portsFile)
       .then((r) => (r.ok ? (r.json() as Promise<PortsFile>) : Promise.reject(new Error(`HTTP ${r.status}`))))

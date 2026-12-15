@@ -28,10 +28,13 @@ export type UiAction =
   | 'chartExpand'
   | 'chartZoomIn'
   | 'chartZoomOut'
-  | 'contracts';
+  | 'contracts'
+  | 'logbook'
+  | 'toggleSearchlight';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
+  KeyF: 'toggleSearchlight',
   KeyU: 'toggleCoupling',
   KeyL: 'lockAction',
   BracketRight: 'timeUp',
@@ -39,7 +42,9 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyP: 'pause',
   KeyR: 'reset',
   KeyH: 'help',
+  Slash: 'help',
   KeyK: 'contracts',
+  KeyJ: 'logbook',
   KeyM: 'chart',
   Tab: 'chartExpand',
   Equal: 'chartZoomIn',
@@ -50,8 +55,15 @@ export class Controls {
   readonly input: ControlInput = { ...NEUTRAL_INPUT };
   private readonly held = new Set<string>();
   private touchThruster: number | null = null;
+  private touchHorn = false;
+  private lastHornHeld = false;
   private dirty = true;
+  private aimDirty = false;
+  searchlightOn = false;
+  searchlightYawRad = 0;
+  searchlightPitchRad = 0;
   onAction: (a: UiAction) => void = () => {};
+  onAudioGesture: () => void = () => {};
 
   constructor(
     target: Window,
@@ -62,7 +74,43 @@ export class Controls {
     target.addEventListener('blur', () => {
       this.held.clear();
       this.setTouchThruster(null);
+      this.setTouchHorn(false);
     });
+  }
+
+  get hornHeld(): boolean {
+    return this.touchHorn || this.held.has('KeyB');
+  }
+
+  setTouchHorn(active: boolean): void {
+    if (this.touchHorn !== active) {
+      this.touchHorn = active;
+      this.dirty = true;
+    }
+  }
+
+  toggleSearchlight(force?: boolean): void {
+    const next = force ?? !this.searchlightOn;
+    if (next !== this.searchlightOn) {
+      this.searchlightOn = next;
+      this.dirty = true;
+    }
+  }
+
+  setSearchlightAim(yawRad: number, pitchRad: number): void {
+    const nextYaw = clamp(yawRad, -2.35, 2.35);
+    const nextPitch = clamp(pitchRad, -0.55, 0.25);
+    if (Math.abs(nextYaw - this.searchlightYawRad) > 1e-4 || Math.abs(nextPitch - this.searchlightPitchRad) > 1e-4) {
+      this.searchlightYawRad = nextYaw;
+      this.searchlightPitchRad = nextPitch;
+      this.aimDirty = true;
+    }
+  }
+
+  consumeAimDirty(): boolean {
+    const was = this.aimDirty;
+    this.aimDirty = false;
+    return was;
   }
 
   setMaxRudder(maxRudderRad: number): void {
@@ -73,16 +121,37 @@ export class Controls {
   reset(): void {
     Object.assign(this.input, NEUTRAL_INPUT);
     this.touchThruster = null;
+    this.touchHorn = false;
+    this.lastHornHeld = false;
+    this.searchlightOn = false;
+    this.searchlightYawRad = 0;
+    this.searchlightPitchRad = 0;
     this.dirty = true;
+    this.aimDirty = true;
   }
 
   private keyDown(e: KeyboardEvent): void {
     if (e.metaKey || e.ctrlKey) return;
     if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+    this.onAudioGesture();
     const code = e.code;
     if (code === 'Space' || code === 'Tab' || code.startsWith('Arrow')) e.preventDefault();
     if (e.repeat) return;
     this.held.add(code);
+
+    if (e.shiftKey) {
+      if (code === 'Space') {
+        this.setSearchlightAim(0, 0);
+        return;
+      }
+      if (code === 'KeyW' || code === 'ArrowUp' || code === 'KeyS' || code === 'ArrowDown') {
+        return;
+      }
+      if (code === 'Slash') {
+        this.onAction('help');
+        return;
+      }
+    }
 
     const step = SIM_CONSTANTS.throttleStep;
     switch (code) {
@@ -137,9 +206,19 @@ export class Controls {
   /** Call once per frame. Returns true if the input changed and should be sent. */
   update(dt: number): boolean {
     const h = this.held;
+    const shift = h.has('ShiftLeft') || h.has('ShiftRight');
     const left = h.has('KeyA') || h.has('ArrowLeft');
     const right = h.has('KeyD') || h.has('ArrowRight');
-    if (left !== right) {
+    const up = h.has('KeyW') || h.has('ArrowUp');
+    const down = h.has('KeyS') || h.has('ArrowDown');
+
+    if (shift) {
+      const dYaw = ((right ? 1 : 0) - (left ? 1 : 0)) * 1.25 * dt;
+      const dPitch = ((up ? 1 : 0) - (down ? 1 : 0)) * 0.75 * dt;
+      if (dYaw !== 0 || dPitch !== 0) {
+        this.setSearchlightAim(this.searchlightYawRad + dYaw, this.searchlightPitchRad + dPitch);
+      }
+    } else if (left !== right) {
       const rate = SIM_CONSTANTS.rudderInputRateDeg * DEG * dt;
       this.input.rudder = clamp(this.input.rudder + (right ? rate : -rate), -this.maxRudder, this.maxRudder);
       this.dirty = true;
@@ -149,6 +228,12 @@ export class Controls {
     const thr = this.touchThruster ?? kbThr;
     if (thr !== this.input.thruster) {
       this.input.thruster = thr;
+      this.dirty = true;
+    }
+
+    const curHorn = this.hornHeld;
+    if (curHorn !== this.lastHornHeld) {
+      this.lastHornHeld = curHorn;
       this.dirty = true;
     }
 

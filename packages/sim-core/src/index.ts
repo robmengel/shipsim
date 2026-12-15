@@ -1,3 +1,23 @@
+export {
+  Environment,
+  FOG_VISIBILITY_IDS,
+  TIME_OF_DAY_IDS,
+  computeNightFactor,
+  computeSolarElevationDeg,
+  computeSolarHour,
+  computeVisibilityM,
+  isValidFogVisibilityId,
+  isValidTimeOfDayId,
+  resolveFogCategory,
+  resolveTimeOfDay,
+  type AtmosphereConfig,
+  type AtmosphereState,
+  type CoreFogVisibilityId,
+  type CoreTimeOfDayId,
+  type FogVisibilityId,
+  type TimeOfDayId,
+} from './sim/environment/Environment';
+export * from './sim/environment/Weather';
 export { World } from './sim/World';
 export { Geo, LAKE_ORIGINS, type LakeId, type LatLon } from './sim/world/Geo';
 export {
@@ -16,6 +36,10 @@ export { CargoTransferSystem, MIN_CARGO_LOAD_UKC_M, type CargoActionResult } fro
 export * from './sim/contracts/ContractTypes';
 export * from './sim/contracts/ContractGenerator';
 export { ContractManager, type ContractActionResult } from './sim/contracts/ContractManager';
+export * from './sim/challenges/ChallengeTypes';
+export * from './sim/challenges/ChallengeScoring';
+export { ChallengeEvaluator } from './sim/challenges/ChallengeEvaluator';
+export * from './sim/challenges/ShareCodec';
 export {
   checkLakeTransition,
   findNearestSpawnInLake,
@@ -29,6 +53,7 @@ export type { BathymetrySource } from './sim/bathymetry/BathymetrySource';
 export { FixedStep } from './sim/core/FixedStep';
 export { LAKE_LABELS, SIM_CONSTANTS } from './shared/constants';
 export * from './shared/events';
+export * from './shared/logbook';
 export * from './shared/units';
 export * from './shared/types';
 export * from './shared/messages';

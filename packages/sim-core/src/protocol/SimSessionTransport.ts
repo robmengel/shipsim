@@ -12,7 +12,7 @@ export interface WaveFieldInfo {
 
 export interface SimSessionTransport {
   readonly mode: 'offline' | 'online';
-  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput): void;
+  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput, flags?: number): void;
   onLocalSnapshot(cb: (frame: LocalSnapshotFrame) => void): void;
   onAisDigest(cb: (digest: AisDigestFrame) => void): void;
   onWaveField(cb: (info: WaveFieldInfo) => void): void;

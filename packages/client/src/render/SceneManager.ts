@@ -2,6 +2,7 @@
 // Coordinate mapping: sim ENU (east, north, up) -> three (x = east, y = up, z = -north).
 
 import * as THREE from 'three';
+import type { AtmosphereState, ChallengeGateVisualSpec } from '@shipsim/sim-core';
 import type { CouplingSnapshot, HarborStateSnapshot, LockComplexSnapshot, VesselSnapshot } from '@shipsim/sim-core/shared/types';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import type { WaveComponent } from '@shipsim/sim-core/sim/environment/Waves';
@@ -36,14 +37,48 @@ import {
 } from './terrain/ShorelineMesh';
 import { buildTerrainMeshWithDraper } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
+import type { TowingLightMode } from './vessels/NavLights';
 import { Ocean } from './water/Ocean';
 
 const HAWSER_SEGS = 24;
+const MAX_SPOTLIGHTS = 3;
+
+interface LanternInstance {
+  pos: [number, number, number];
+  yOffset: number;
+  color: string;
+  rhythm?: string;
+  period?: number;
+}
+
+function parseRhythmSpec(rhythm: string | undefined, period: number | undefined, isBuoy: boolean): { periodS: number; duty: number } {
+  const code = (rhythm ?? '').trim().toUpperCase();
+  const basePeriod = period && period > 0 ? period : isBuoy ? 4.0 : 2.5;
+  if (code.startsWith('F') && !code.startsWith('FL')) return { periodS: 1, duty: 1 };
+  if (code.startsWith('VQ')) return { periodS: period ?? 0.6, duty: 0.45 };
+  if (code.startsWith('Q')) return { periodS: period ?? 1.0, duty: 0.48 };
+  if (code.startsWith('ISO')) return { periodS: basePeriod, duty: 0.5 };
+  if (code.startsWith('OC')) return { periodS: basePeriod, duty: 0.72 };
+  return { periodS: basePeriod, duty: 0.22 };
+}
 
 export class SceneManager {
   readonly scene = new THREE.Scene();
   readonly sky: Sky;
   readonly ocean: Ocean;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly spotLights: THREE.SpotLight[] = [];
+  private readonly spotPosTmp = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  private readonly spotDirTmp = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  private readonly beaconUniforms = {
+    uNavClockS: { value: 0 },
+    uNavLightFactor: { value: 0 },
+    uFogColor: { value: HAZE_COLOR.clone() },
+    uFogDensity: { value: 0.00009 },
+  };
+  private currentNightFactor = 0;
+  private currentFogBoost = 0;
+  private currentNavLightFactor = 0;
   private readonly vessels = new Map<string, VesselMeshInfo>();
   private readonly defs = new Map<string, VesselDefinition>();
   private readonly buoyGroup = new THREE.Group();
@@ -75,15 +110,49 @@ export class SceneManager {
   >();
   private readonly tmpA = new THREE.Vector3();
   private readonly tmpB = new THREE.Vector3();
+  private challengeGateGroup: THREE.Group | null = null;
+  private challengePortBuoy: THREE.Mesh | null = null;
+  private challengeStbdBuoy: THREE.Mesh | null = null;
+  private challengeRibbon: THREE.Mesh | null = null;
 
   constructor(renderer: THREE.WebGLRenderer) {
+    this.renderer = renderer;
     this.sky = new Sky(this.scene, renderer);
     const fog = this.scene.fog as THREE.FogExp2;
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
+    for (let i = 0; i < MAX_SPOTLIGHTS; i++) {
+      const spot = new THREE.SpotLight(0xfff4d8, 12, 420, 0.28, 0.45, 1.35);
+      spot.castShadow = false;
+      spot.visible = false;
+      this.scene.add(spot, spot.target);
+      this.spotLights.push(spot);
+    }
     this.scene.add(this.buoyGroup);
     this.scene.add(this.shorelineSurfaces.group);
     this.scene.add(this.shorelineRoads.group);
     this.scene.add(this.shorelineBuildings.group);
+  }
+
+  private updateAtmosphere(atmo: AtmosphereState, simTime: number, timeScale: number): void {
+    this.currentNightFactor = atmo.nightFactor;
+    this.currentFogBoost = atmo.fogLightBoost;
+    this.currentNavLightFactor = atmo.navLightFactor;
+    this.sky.updateAtmosphere(this.scene, this.renderer, atmo);
+    const fog = this.scene.fog as THREE.FogExp2;
+    const density = fog?.density ?? 0.00009;
+    this.ocean.setAtmosphere(
+      this.sky.sunDir,
+      this.sky.sunLightColor,
+      this.sky.fogColor,
+      density,
+      atmo.nightFactor,
+    );
+    this.shorelineBuildings.setNightFactor(atmo.nightFactor);
+    this.berthVisuals?.setNightFactor(atmo.nightFactor);
+    this.beaconUniforms.uNavClockS.value = simTime / Math.max(1, timeScale);
+    this.beaconUniforms.uNavLightFactor.value = atmo.navLightFactor;
+    this.beaconUniforms.uFogColor.value.copy(this.sky.fogColor);
+    this.beaconUniforms.uFogDensity.value = density;
   }
 
   registerDefinition(def: VesselDefinition): void {
@@ -318,6 +387,85 @@ export class SceneManager {
     this.buoyGroup.clear();
   }
 
+  private addFlashingLanterns(lanterns: readonly LanternInstance[]): void {
+    if (lanterns.length === 0) return;
+    const geo = new THREE.SphereGeometry(0.62, 10, 8);
+    const count = lanterns.length;
+    const periods = new Float32Array(count);
+    const duties = new Float32Array(count);
+    const phases = new Float32Array(count);
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.beaconUniforms,
+      vertexShader: /* glsl */ `
+        attribute float aPeriod;
+        attribute float aDuty;
+        attribute float aPhase;
+        uniform float uNavClockS;
+        uniform float uNavLightFactor;
+        varying vec3 vCol;
+        varying float vPulse;
+        varying float vDist;
+        void main() {
+          #ifdef USE_INSTANCING_COLOR
+            vCol = instanceColor;
+          #else
+            vCol = vec3(1.0);
+          #endif
+          float ph = fract(uNavClockS / max(aPeriod, 0.25) + aPhase);
+          float flash = aDuty >= 0.99
+            ? 1.0
+            : smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(aDuty - 0.05, aDuty + 0.03, ph));
+          vPulse = (0.10 + 0.90 * flash) * (0.28 + 0.85 * uNavLightFactor);
+          vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          vDist = length(mv.xyz);
+          float expand = 1.0 + clamp(vDist * 0.0018, 0.0, 3.5) * vPulse;
+          vec4 mvScaled = modelViewMatrix * instanceMatrix * vec4(position * expand, 1.0);
+          gl_Position = projectionMatrix * mvScaled;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        varying vec3 vCol;
+        varying float vPulse;
+        varying float vDist;
+        void main() {
+          vec3 col = vCol * (0.45 + 1.45 * vPulse);
+          float fog = 1.0 - exp(-uFogDensity * uFogDensity * vDist * vDist * 0.45);
+          col = mix(col, uFogColor, fog * 0.85);
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+
+    const im = new THREE.InstancedMesh(geo, mat, count);
+    im.frustumCulled = false;
+    const dummy = new THREE.Object3D();
+    const c = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      const l = lanterns[i]!;
+      const [x, y, z] = l.pos;
+      dummy.position.set(x, y + l.yOffset, z);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      im.setColorAt(i, c.set(l.color));
+      const parsed = parseRhythmSpec(l.rhythm, l.period, l.yOffset === 0);
+      periods[i] = parsed.periodS;
+      duties[i] = parsed.duty;
+      const hash = Math.abs(Math.sin(x * 0.017 + z * 0.031) * 43758.5453);
+      phases[i] = hash - Math.floor(hash);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    geo.setAttribute('aPeriod', new THREE.InstancedBufferAttribute(periods, 1));
+    geo.setAttribute('aDuty', new THREE.InstancedBufferAttribute(duties, 1));
+    geo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phases, 1));
+    this.buoyGroup.add(im);
+  }
+
   private addInstancedMarkers(
     coords: readonly [number, number, number][],
     geomFactory: () => THREE.BufferGeometry,
@@ -346,19 +494,20 @@ export class SceneManager {
       const buoysRed: [number, number, number][] = [];
       const buoysGreen: [number, number, number][] = [];
       const buoysSpecial: [number, number, number][] = [];
-      const buoyLightsRed: [number, number, number][] = [];
-      const buoyLightsGreen: [number, number, number][] = [];
-      const buoyLightsSpecial: [number, number, number][] = [];
 
       const beaconsBase: [number, number, number][] = [];
       const beaconsRed: [number, number, number][] = [];
       const beaconsGreen: [number, number, number][] = [];
       const beaconsWhite: [number, number, number][] = [];
       const beaconsYellow: [number, number, number][] = [];
-      const beaconLightsRed: [number, number, number][] = [];
-      const beaconLightsGreen: [number, number, number][] = [];
-      const beaconLightsWhite: [number, number, number][] = [];
-      const beaconLightsYellow: [number, number, number][] = [];
+      const lanterns: LanternInstance[] = [];
+
+      const colorHex = (c: EncNavMarker['color'], isBeacon: boolean): string => {
+        if (c === 'red') return '#ff5247';
+        if (c === 'green') return '#55ff88';
+        if (c === 'yellow') return '#ffe46b';
+        return isBeacon ? '#fff8e2' : '#ffe46b';
+      };
 
       for (const m of this.encMarkers) {
         const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
@@ -376,15 +525,17 @@ export class SceneManager {
         if (m.kind === 'buoy') {
           const pos: [number, number, number] = [e, poolLift, -n];
           const lPos: [number, number, number] = [e, poolLift + (m.color === 'red' ? 4.9 : 4.4), -n];
-          if (m.color === 'red') {
-            buoysRed.push(pos);
-            if (m.lit) buoyLightsRed.push(lPos);
-          } else if (m.color === 'green') {
-            buoysGreen.push(pos);
-            if (m.lit) buoyLightsGreen.push(lPos);
-          } else {
-            buoysSpecial.push(pos);
-            if (m.lit) buoyLightsSpecial.push(lPos);
+          if (m.color === 'red') buoysRed.push(pos);
+          else if (m.color === 'green') buoysGreen.push(pos);
+          else buoysSpecial.push(pos);
+          if (m.lit) {
+            lanterns.push({
+              pos: lPos,
+              yOffset: 0,
+              color: colorHex(m.lightColor ?? m.color, false),
+              rhythm: m.rhythm,
+              period: m.period,
+            });
           }
           continue;
         }
@@ -404,11 +555,13 @@ export class SceneManager {
         else beaconsWhite.push(pos);
 
         if (m.lit) {
-          const lCol = m.lightColor ?? m.color;
-          if (lCol === 'red') beaconLightsRed.push(pos);
-          else if (lCol === 'green') beaconLightsGreen.push(pos);
-          else if (lCol === 'yellow') beaconLightsYellow.push(pos);
-          else beaconLightsWhite.push(pos);
+          lanterns.push({
+            pos,
+            yOffset: 6.35,
+            color: colorHex(m.lightColor ?? m.color, true),
+            rhythm: m.rhythm,
+            period: m.period,
+          });
         }
       }
 
@@ -430,24 +583,6 @@ export class SceneManager {
         () => new THREE.CylinderGeometry(1.2, 1.45, 3.8, 10),
         () => new THREE.MeshStandardMaterial({ color: '#e5bd2c', roughness: 0.45 }),
         1.5,
-      );
-      this.addInstancedMarkers(
-        buoyLightsGreen,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
-        0,
-      );
-      this.addInstancedMarkers(
-        buoyLightsRed,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
-        0,
-      );
-      this.addInstancedMarkers(
-        buoyLightsSpecial,
-        () => new THREE.SphereGeometry(0.5, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#ffe46b' }),
-        0,
       );
 
       // Fixed channel beacons, dike crib lights, pierhead lights, and ranges
@@ -487,30 +622,7 @@ export class SceneManager {
         () => new THREE.MeshStandardMaterial({ color: '#e5bd2c', roughness: 0.45 }),
         5.1,
       );
-      this.addInstancedMarkers(
-        beaconLightsGreen,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
-        6.35,
-      );
-      this.addInstancedMarkers(
-        beaconLightsRed,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
-        6.35,
-      );
-      this.addInstancedMarkers(
-        beaconLightsYellow,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#ffe46b' }),
-        6.35,
-      );
-      this.addInstancedMarkers(
-        beaconLightsWhite,
-        () => new THREE.SphereGeometry(0.55, 10, 8),
-        () => new THREE.MeshBasicMaterial({ color: '#fff8e2' }),
-        6.35,
-      );
+      this.addFlashingLanterns(lanterns);
       return;
     }
 
@@ -559,23 +671,15 @@ export class SceneManager {
       1.8,
     );
     this.addInstancedMarkers(
-      greenCoords,
-      () => new THREE.SphereGeometry(0.55, 10, 8),
-      () => new THREE.MeshBasicMaterial({ color: '#55ff88' }),
-      4.4,
-    );
-    this.addInstancedMarkers(
       redCoords,
       () => new THREE.ConeGeometry(1.65, 5.0, 12),
       () => new THREE.MeshStandardMaterial({ color: '#d92b21', roughness: 0.45 }),
       2.1,
     );
-    this.addInstancedMarkers(
-      redCoords,
-      () => new THREE.SphereGeometry(0.55, 10, 8),
-      () => new THREE.MeshBasicMaterial({ color: '#ff5247' }),
-      4.9,
-    );
+    this.addFlashingLanterns([
+      ...greenCoords.map((pos): LanternInstance => ({ pos, yOffset: 4.4, color: '#55ff88', rhythm: 'Fl', period: 4 })),
+      ...redCoords.map((pos): LanternInstance => ({ pos, yOffset: 4.9, color: '#ff5247', rhythm: 'Fl', period: 4 })),
+    ]);
   }
 
   update(
@@ -585,7 +689,16 @@ export class SceneManager {
     camera: THREE.Camera,
     locks?: LockComplexSnapshot,
     harbor?: HarborStateSnapshot,
+    challengeGate?: ChallengeGateVisualSpec,
+    atmosphere?: AtmosphereState,
+    realDt = 1 / 60,
+    timeScale = 1,
   ): void {
+    if (atmosphere) {
+      this.updateAtmosphere(atmosphere, simTime, timeScale);
+    } else {
+      this.beaconUniforms.uNavClockS.value = simTime / Math.max(1, timeScale);
+    }
     const activeIds = new Set(vessels.map((v) => v.id));
     for (const [id, info] of this.vessels) {
       if (!activeIds.has(id)) {
@@ -644,6 +757,76 @@ export class SceneManager {
       g.updateMatrixWorld(true);
     }
 
+    // Update COLREGs NavLights, Searchlights, Whistle puffs & pooled SpotLights (max 3).
+    const mooredVesselIds = new Set<string>();
+    if (harbor?.berths) {
+      for (const b of harbor.berths) {
+        if (b.mooredVesselId) mooredVesselIds.add(b.mooredVesselId);
+      }
+    }
+    const towingModeByVessel = new Map<string, TowingLightMode>();
+    for (const c of couplings) {
+      if (c.status === 'parted' || c.status === 'disconnected') continue;
+      if (c.type === 'itb' || c.type === 'atb') {
+        towingModeByVessel.set(c.tugId, 'notch_tug');
+        towingModeByVessel.set(c.bargeId, 'coupled_barge');
+      } else {
+        towingModeByVessel.set(c.tugId, (c.hawserLengthM ?? 120) > 200 ? 'long_tow' : 'hawser_tug');
+        towingModeByVessel.set(c.bargeId, 'barge');
+      }
+    }
+
+    const fogDensity = (this.scene.fog as THREE.FogExp2)?.density ?? 0.00009;
+    const spotCandidates: { v: VesselSnapshot; info: VesselMeshInfo; distSq: number }[] = [];
+    for (const v of vessels) {
+      const info = this.vessels.get(v.id);
+      if (!info) continue;
+      const mode: TowingLightMode =
+        towingModeByVessel.get(v.id) ?? (v.defId.includes('barge') ? 'barge' : 'none');
+      const moored = !v.damage.isSunk && mooredVesselIds.has(v.id);
+      info.navLights?.setOperatingState({
+        intensity: v.damage.isSunk ? 0 : this.currentNavLightFactor,
+        fogDensity,
+        moored,
+        towingMode: mode,
+      });
+      info.whistlePuff?.update(Boolean(v.hornActive) && !v.damage.isSunk, realDt);
+      if (info.searchlight) {
+        const slOn = Boolean(v.searchlightOn) && !v.damage.isSunk;
+        info.searchlight.update({
+          on: slOn,
+          yawRad: v.searchlightYawRad ?? 0,
+          pitchRad: v.searchlightPitchRad ?? 0,
+          nightFactor: this.currentNightFactor,
+          fogBoost: this.currentFogBoost,
+          fogDensity,
+        });
+        if (slOn) {
+          const dx = info.group.position.x - camera.position.x;
+          const dz = info.group.position.z - camera.position.z;
+          spotCandidates.push({ v, info, distSq: v.id === 'player' ? -1 : dx * dx + dz * dz });
+        }
+      }
+    }
+
+    spotCandidates.sort((a, b) => a.distSq - b.distSq);
+    const activeSpotCount = Math.min(MAX_SPOTLIGHTS, spotCandidates.length);
+    for (let i = 0; i < MAX_SPOTLIGHTS; i++) {
+      const spot = this.spotLights[i]!;
+      if (i >= activeSpotCount) {
+        spot.visible = false;
+        continue;
+      }
+      const cand = spotCandidates[i]!;
+      cand.info.searchlight!.getWorldBeam(this.spotPosTmp[i]!, this.spotDirTmp[i]!);
+      spot.position.copy(this.spotPosTmp[i]!);
+      spot.target.position.copy(this.spotPosTmp[i]!).addScaledVector(this.spotDirTmp[i]!, 100);
+      spot.target.updateMatrixWorld();
+      spot.intensity = 10 + 18 * Math.max(this.currentNightFactor, this.currentFogBoost);
+      spot.visible = true;
+    }
+    this.ocean.setSpotlights(activeSpotCount, this.spotPosTmp, this.spotDirTmp);
+
     this.lockVisual?.update(locks, simTime);
     this.berthVisuals?.update(harbor, this.waterLevelM, camera, vessels, simTime);
     const wakeSources = buildWakeSourcesFromSnapshots(
@@ -658,8 +841,77 @@ export class SceneManager {
     this.shorelineRoads.updateCamera(camera);
     this.shorelineBuildings.updateCamera(camera);
     this.updateHawserVisual(couplings);
+    this.updateChallengeGateVisual(challengeGate, simTime);
     this.sky.follow(camera);
     this.ocean.update(simTime, camera);
+  }
+
+  private ensureChallengeGateVisual(): void {
+    if (this.challengeGateGroup) return;
+    const grp = new THREE.Group();
+    const sparGeo = new THREE.CylinderGeometry(0.9, 1.35, 7.5, 10);
+    const portMat = new THREE.MeshStandardMaterial({
+      color: 0xff8c2b,
+      emissive: 0x552200,
+      roughness: 0.45,
+      metalness: 0.15,
+    });
+    const stbdMat = new THREE.MeshStandardMaterial({
+      color: 0x35e09b,
+      emissive: 0x0b402a,
+      roughness: 0.45,
+      metalness: 0.15,
+    });
+    const portBuoy = new THREE.Mesh(sparGeo, portMat);
+    const stbdBuoy = new THREE.Mesh(sparGeo, stbdMat);
+    const ribGeo = new THREE.PlaneGeometry(1, 5.5);
+    ribGeo.rotateX(-Math.PI / 2);
+    const ribMat = new THREE.MeshBasicMaterial({
+      color: 0xffc64d,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ribbon = new THREE.Mesh(ribGeo, ribMat);
+    grp.add(portBuoy, stbdBuoy, ribbon);
+    grp.visible = false;
+    this.scene.add(grp);
+    this.challengeGateGroup = grp;
+    this.challengePortBuoy = portBuoy;
+    this.challengeStbdBuoy = stbdBuoy;
+    this.challengeRibbon = ribbon;
+  }
+
+  private updateChallengeGateVisual(gate: ChallengeGateVisualSpec | undefined, simTime: number): void {
+    if (!gate) {
+      if (this.challengeGateGroup) this.challengeGateGroup.visible = false;
+      return;
+    }
+    this.ensureChallengeGateVisual();
+    const grp = this.challengeGateGroup!;
+    grp.visible = true;
+    const rad = THREE.MathUtils.degToRad(gate.headingDeg);
+    const stbdE = Math.cos(rad);
+    const stbdN = -Math.sin(rad);
+    const yBase = this.waterLevelM;
+    const bob = Math.sin(simTime * 2.2) * 0.18;
+
+    this.challengePortBuoy!.position.set(
+      gate.east - stbdE * gate.halfWidthM,
+      yBase + 2.2 + bob,
+      -(gate.north - stbdN * gate.halfWidthM),
+    );
+    this.challengeStbdBuoy!.position.set(
+      gate.east + stbdE * gate.halfWidthM,
+      yBase + 2.2 - bob,
+      -(gate.north + stbdN * gate.halfWidthM),
+    );
+    this.challengeRibbon!.position.set(gate.east, yBase + 0.35, -gate.north);
+    this.challengeRibbon!.rotation.y = -rad;
+    this.challengeRibbon!.scale.set(gate.halfWidthM * 2, 1, 1);
+    const mat = this.challengeRibbon!.material as THREE.MeshBasicMaterial;
+    mat.color.setHex(gate.kind === 'haven' ? 0x45e69f : 0xffc64d);
   }
 
   private updateHawserVisual(couplings: readonly CouplingSnapshot[]): void {

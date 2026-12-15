@@ -3,6 +3,8 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import {
+  FLAG_HORN_ACTIVE,
+  FLAG_SEARCHLIGHT_ON,
   WIRE_WEATHER_IDS,
   couplingSnapshotToWireRecord,
   encodeAisDigest,
@@ -18,6 +20,7 @@ import {
   type VesselLocalRecord,
 } from '@shipsim/sim-core/protocol/wire';
 import { DEFAULT_BERTHS, getBerthIndexById } from '@shipsim/sim-core/sim/world/Ports';
+import type { SimEvent } from '@shipsim/sim-core/shared/events';
 import type { NpcFleetEntry, SpawnSpec } from '@shipsim/sim-core/shared/messages';
 import { NEUTRAL_INPUT, type ControlInput, type CouplingType, type LoadConditionId, type WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { DEG } from '@shipsim/sim-core/shared/units';
@@ -74,6 +77,14 @@ function isNewerU16Seq(seq: number, lastSeq: number): boolean {
 interface QueuedControlIntent {
   seq: number;
   input: ControlInput;
+  flags: number;
+}
+
+interface ActorHornState {
+  heldS: number;
+  cooldownS: number;
+  requestedHorn: boolean;
+  searchlightOn: boolean;
 }
 
 export interface ShardClientHandle {
@@ -117,6 +128,7 @@ export class ShardWorker {
   private readonly pendingInputs = new Map<string, QueuedControlIntent[]>();
   private readonly highestSeqByActor = new Map<string, number>();
   private readonly ackedSeqByActor = new Map<string, number>();
+  private readonly hornStateByActor = new Map<string, ActorHornState>();
   private readonly clients = new Map<string, ShardClientHandle>();
   private readonly vesselNetIds = new Map<string, number>();
   private readonly netIdToVesselId = new Map<number, string>();
@@ -124,6 +136,7 @@ export class ShardWorker {
   private catalogChangeListener: ((delta: ShardCatalogChangeDelta) => void) | null;
   private actorDraftChangedListener: ((actorId: string) => void) | null = null;
   private actorContractChangedListener: ((actorId: string) => void) | null = null;
+  private actorSimEventListener: ((ev: SimEvent) => void) | null = null;
   private npcFleetSpawned = false;
   private nextNetId = 1;
   private running = false;
@@ -147,6 +160,7 @@ export class ShardWorker {
     );
     // Live multiplayer shards must never alter active lock states when a player spawns.
     this.world.autoPrepareLocksOnSpawn = false;
+    this.world.env.setAtmosphere({ timeOfDayId: 'auto', fogId: 'auto', locked: true });
     this.world.onSimEvent = (ev) => {
       if (ev.type === 'berth_moored' || ev.type === 'berth_lines_parted') {
         this.harborDirty = true;
@@ -154,6 +168,7 @@ export class ShardWorker {
       if (ev.type === 'cargo_transfer_completed' || ev.type === 'berth_lines_parted') {
         this.actorDraftChangedListener?.(ev.actorId);
       }
+      this.actorSimEventListener?.(ev);
     };
     this.world.onContractStateChanged = (actorId) => {
       this.actorContractChangedListener?.(actorId);
@@ -202,6 +217,10 @@ export class ShardWorker {
 
   setActorContractChangedListener(cb: ((actorId: string) => void) | null): void {
     this.actorContractChangedListener = cb;
+  }
+
+  setActorSimEventListener(cb: ((ev: SimEvent) => void) | null): void {
+    this.actorSimEventListener = cb;
   }
 
   private loadDefaultNpcFleet(): NpcFleetEntry[] {
@@ -449,7 +468,7 @@ export class ShardWorker {
    * Buffers a u16-sequence-validated control intent to be applied at the next tick boundary.
    * Returns true if accepted, false if dropped due to non-monotonic sequence or invalid input.
    */
-  enqueueControlIntent(actorId: string, seq: number, input: ControlInput): boolean {
+  enqueueControlIntent(actorId: string, seq: number, input: ControlInput, flags = 0): boolean {
     if (
       !Number.isFinite(input.throttle) ||
       !Number.isFinite(input.rudder) ||
@@ -479,12 +498,12 @@ export class ShardWorker {
     if (queue.length >= MAX_BUFFERED_INTENTS_PER_ACTOR) {
       queue.shift();
     }
-    queue.push({ seq: seqU16, input: sanitized });
+    queue.push({ seq: seqU16, input: sanitized, flags: flags & 0xff });
     return true;
   }
 
-  applyControlIntent(actorId: string, seq: number, input: ControlInput): boolean {
-    return this.enqueueControlIntent(actorId, seq, input);
+  applyControlIntent(actorId: string, seq: number, input: ControlInput, flags = 0): boolean {
+    return this.enqueueControlIntent(actorId, seq, input, flags);
   }
 
   /** Clears queued inputs, resets sequence tracking for reconnect, and zeroes vessel helm controls. */
@@ -492,7 +511,9 @@ export class ShardWorker {
     this.pendingInputs.delete(actorId);
     this.highestSeqByActor.delete(actorId);
     this.ackedSeqByActor.delete(actorId);
+    this.hornStateByActor.delete(actorId);
     this.world.setControls(actorId, { ...NEUTRAL_INPUT });
+    this.world.setHornAndSearchlight(actorId, false, false);
   }
 
   private drainPendingControlIntents(): void {
@@ -501,12 +522,51 @@ export class ShardWorker {
       const latest = queue[queue.length - 1]!;
       queue.length = 0;
       this.world.setControls(actorId, latest.input);
+      const requestedHorn = (latest.flags & FLAG_HORN_ACTIVE) !== 0;
+      const searchlightOn = (latest.flags & FLAG_SEARCHLIGHT_ON) !== 0;
+      const existingHorn = this.hornStateByActor.get(actorId);
+      if (existingHorn) {
+        existingHorn.requestedHorn = requestedHorn;
+        existingHorn.searchlightOn = searchlightOn;
+      } else {
+        this.hornStateByActor.set(actorId, {
+          heldS: 0,
+          cooldownS: 0,
+          requestedHorn,
+          searchlightOn,
+        });
+      }
       this.ackedSeqByActor.set(actorId, latest.seq);
       for (const client of this.clients.values()) {
         if (client.actorId === actorId) {
           client.lastAckSeq = latest.seq;
         }
       }
+    }
+  }
+
+  private stepActorHorns(): void {
+    for (const [actorId, st] of this.hornStateByActor) {
+      if (!this.world.vessels.has(actorId)) {
+        this.hornStateByActor.delete(actorId);
+        continue;
+      }
+      let effectiveHorn = false;
+      if (st.cooldownS > 0) {
+        st.cooldownS = Math.max(0, st.cooldownS - TICK_DT_S);
+        st.heldS = 0;
+      } else if (st.requestedHorn) {
+        st.heldS += TICK_DT_S;
+        if (st.heldS >= 12.0) {
+          st.cooldownS = 2.0;
+          st.heldS = 0;
+        } else {
+          effectiveHorn = true;
+        }
+      } else {
+        st.heldS = 0;
+      }
+      this.world.setHornAndSearchlight(actorId, effectiveHorn, st.searchlightOn);
     }
   }
 
@@ -528,6 +588,7 @@ export class ShardWorker {
       moored: ch.moored,
     }));
 
+    const atmo = snap.atmosphere ?? this.world.env.getAtmosphere(this.world.time);
     return encodeEnvLockState({
       lake: this.world.lake,
       weatherId,
@@ -538,6 +599,10 @@ export class ShardWorker {
       ...(snap.locks?.activeLockId ? { activeLockId: snap.locks.activeLockId } : {}),
       serverTick: this.serverTick,
       chambers,
+      timeOfDayId: atmo.timeOfDayId,
+      fogId: atmo.fogId,
+      solarHour: atmo.solarHour,
+      atmosphereLocked: true,
     });
   }
 
@@ -580,6 +645,7 @@ export class ShardWorker {
       return;
     }
     this.drainPendingControlIntents();
+    this.stepActorHorns();
     this.streamBathymetryAroundVessels(false);
     for (let i = 0; i < this.substepsPerTick; i++) {
       this.world.step(SUBSTEP_DT_S);
@@ -725,6 +791,9 @@ export class ShardWorker {
       }
       if (!targetClient && (this.harborDirty || this.serverTick % 10 === 0)) {
         client.sendBinary(this.buildHarborStateFrame(client.actorId));
+      }
+      if (!targetClient && this.serverTick % TICK_HZ === 0) {
+        client.sendBinary(this.buildEnvLockFrame(client.actorId));
       }
       if (!targetClient && this.serverTick % TICK_HZ === 0 && this.world.contractManager.getActiveContract(client.actorId)) {
         this.actorContractChangedListener?.(client.actorId);

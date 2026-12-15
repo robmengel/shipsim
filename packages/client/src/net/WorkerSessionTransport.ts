@@ -1,6 +1,8 @@
 // Offline SimSessionTransport wrapping the local Web Worker using the shared binary wire codec.
 
 import {
+  STATE_HORN_ACTIVE,
+  STATE_SEARCHLIGHT_ON,
   decodeLocalSnapshot,
   encodeControlIntent,
   unpackCargoWireBytes,
@@ -9,6 +11,7 @@ import {
   type SimSessionTransport,
   type WaveFieldInfo,
 } from '@shipsim/sim-core';
+import type { SimEvent } from '@shipsim/sim-core/shared/events';
 import type { MainToWorker, WorkerToMain } from '@shipsim/sim-core/shared/messages';
 import type { ControlInput, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 
@@ -19,6 +22,7 @@ export class WorkerSessionTransport implements SimSessionTransport {
   private aisDigestCb: (digest: AisDigestFrame) => void = () => {};
   private waveFieldCb: (info: WaveFieldInfo) => void = () => {};
   private fullSnapshotCb: (snapshot: WorldSnapshot) => void = () => {};
+  private simEventCb: (ev: SimEvent) => void = () => {};
   private readyCb: ((info: WaveFieldInfo) => void) | null = null;
 
   constructor() {
@@ -35,8 +39,8 @@ export class WorkerSessionTransport implements SimSessionTransport {
     this.worker.postMessage(msg);
   }
 
-  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput): void {
-    const buf = encodeControlIntent(seq, clientTimeMs, input);
+  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput, flags = 0): void {
+    const buf = encodeControlIntent(seq, clientTimeMs, input, flags);
     this.worker.postMessage(buf, [buf]);
   }
 
@@ -54,6 +58,10 @@ export class WorkerSessionTransport implements SimSessionTransport {
 
   onFullSnapshot(cb: (snapshot: WorldSnapshot) => void): void {
     this.fullSnapshotCb = cb;
+  }
+
+  onSimEvent(cb: (ev: SimEvent) => void): void {
+    this.simEventCb = cb;
   }
 
   disconnect(): void {
@@ -133,6 +141,10 @@ export class WorkerSessionTransport implements SimSessionTransport {
                   ...(cargo.pausedUkc ? { cargoPaused: true } : {}),
                 }
               : {}),
+            ...((w.stateFlags & STATE_HORN_ACTIVE) !== 0 ? { hornActive: true } : {}),
+            ...((w.stateFlags & STATE_SEARCHLIGHT_ON) !== 0 ? { searchlightOn: true } : {}),
+            ...(w.searchlightYawRad !== undefined ? { searchlightYawRad: w.searchlightYawRad } : {}),
+            ...(w.searchlightPitchRad !== undefined ? { searchlightPitchRad: w.searchlightPitchRad } : {}),
           };
         });
         const couplings = frame.couplings.map((c, i) => {
@@ -168,7 +180,12 @@ export class WorkerSessionTransport implements SimSessionTransport {
           ...(meta.harbor ? { harbor: meta.harbor } : {}),
           ...(meta.cargo ? { cargo: meta.cargo } : {}),
           ...(meta.contracts ? { contracts: meta.contracts } : {}),
+          ...(meta.challenge ? { challenge: meta.challenge } : {}),
+          ...(meta.atmosphere ? { atmosphere: meta.atmosphere } : {}),
         });
+        for (const ev of meta.events ?? []) {
+          this.simEventCb(ev);
+        }
         break;
       }
       case 'error':

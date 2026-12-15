@@ -21,6 +21,7 @@ const RECYCLE_SUNK_S = 10;
 
 export interface NpcWorldHost {
   readonly lake: LakeId;
+  readonly time: number;
   readonly geo: Geo;
   readonly depthField: DepthField | null;
   readonly env: Environment;
@@ -48,6 +49,9 @@ interface NpcAgent {
   maxRudderRad: number;
   stuckTimerS: number;
   sunkTimerS: number;
+  whistleRemS: number;
+  whistleCooldownS: number;
+  sweepPhase: number;
 }
 
 function preSpoolUnderway(v: Vessel, throttle: number): void {
@@ -233,6 +237,9 @@ export class NpcManager {
       maxRudderRad: dims.maxRudderRad,
       stuckTimerS: 0,
       sunkTimerS: 0,
+      whistleRemS: 0,
+      whistleCooldownS: 0,
+      sweepPhase: slot * 1.73,
     });
   }
 
@@ -244,6 +251,8 @@ export class NpcManager {
     this.aiAccumS = 0;
 
     const player = host.vessels.get('player');
+    const atmo = host.env.getAtmosphere(host.time);
+    const searchlightActive = atmo.navLightFactor > 0.35;
     const baseThrottle = Math.min(
       weatherThrottleScale(host.env.preset.id),
       host.lake === 'soo' ? 0.52 : 0.68,
@@ -255,6 +264,43 @@ export class NpcManager {
       if (!tug) continue;
       const unit = host.units.get(agent.vesselId);
       const navHull = unit?.isNotchCoupled ? unit.barge : tug;
+
+      if (agent.whistleRemS > 0) {
+        agent.whistleRemS = Math.max(0, agent.whistleRemS - stepDt);
+      } else if (agent.whistleCooldownS > 0) {
+        agent.whistleCooldownS = Math.max(0, agent.whistleCooldownS - stepDt);
+      }
+
+      if (!tug.damage.isSunk && agent.whistleCooldownS <= 0 && agent.whistleRemS <= 0) {
+        const tVe = tug.state.u * Math.sin(tug.state.psi) + tug.state.v * Math.cos(tug.state.psi);
+        const tVn = tug.state.u * Math.cos(tug.state.psi) - tug.state.v * Math.sin(tug.state.psi);
+        for (const other of host.vessels.values()) {
+          if (other.id === tug.id || other.id === unit?.bargeId || other.damage.isSunk) continue;
+          const dE = other.state.east - navHull.state.east;
+          const dN = other.state.north - navHull.state.north;
+          const dist = Math.hypot(dE, dN);
+          if (dist > 480 || dist < 1e-3) continue;
+          const oVe = other.state.u * Math.sin(other.state.psi) + other.state.v * Math.cos(other.state.psi);
+          const oVn = other.state.u * Math.cos(other.state.psi) - other.state.v * Math.sin(other.state.psi);
+          const closingSpeed = ((tVe - oVe) * dE + (tVn - oVn) * dN) / dist;
+          if (closingSpeed > 0.4) {
+            agent.whistleRemS = 1.4;
+            agent.whistleCooldownS = 180;
+            break;
+          }
+        }
+      }
+
+      tug.hornActive = agent.whistleRemS > 0 && !tug.damage.isSunk;
+      if (searchlightActive && !tug.damage.isSunk && tug.def.id !== 'great-lakes-barge') {
+        tug.searchlightOn = true;
+        tug.searchlightYawRad = Math.sin(host.time * 0.22 + agent.sweepPhase) * 0.42;
+        tug.searchlightPitchRad = -0.02;
+      } else {
+        tug.searchlightOn = false;
+        tug.searchlightYawRad = 0;
+        tug.searchlightPitchRad = 0;
+      }
 
       const speedMs = Math.hypot(tug.state.u, tug.state.v);
       const isAnyGrounded = tug.damage.isGrounded || Boolean(unit?.barge.damage.isGrounded);

@@ -238,6 +238,12 @@ export class Gateway {
         this.sendContractState(sess.ws, shard, actorId);
       }
     });
+    shard.setActorSimEventListener((ev) => {
+      const sess = this.activeByActor.get(ev.actorId);
+      if (sess && sess.lake === lake && sess.ws.readyState === sess.ws.OPEN) {
+        sess.ws.send(JSON.stringify({ type: 'simEvent', event: ev }));
+      }
+    });
     this.syncShardNpcCatalog(lake, shard, false);
   }
 
@@ -352,7 +358,7 @@ export class Gateway {
           if (op === OP_CONTROL_INTENT && session) {
             const frame = decodeControlIntent(buf);
             const shard = this.shards.get(session.lake);
-            shard?.enqueueControlIntent(session.actorId, frame.seq, frame.input);
+            shard?.enqueueControlIntent(session.actorId, frame.seq, frame.input, frame.flags);
             return;
           }
 
@@ -1055,6 +1061,11 @@ export class Gateway {
       } else if (res.changedDraftCatalog) {
         this.broadcastActorCatalogDraftUpdate(session.lake, shard, session.actorId, session.handle.netIds);
       }
+      return;
+    }
+
+    if (cmd.kind === 'setSearchlightAim') {
+      shard.world.setSearchlightAim(session.actorId, cmd.yawRad, cmd.pitchRad);
     }
   }
 
@@ -1075,6 +1086,21 @@ export class Gateway {
 
     if (commandName === 'toggleCoupling') {
       this.executeClientCommand(session, { kind: 'toggleCoupling' });
+      return;
+    }
+
+    if (
+      commandName === 'setSearchlightAim' &&
+      typeof msg.yawRad === 'number' &&
+      typeof msg.pitchRad === 'number' &&
+      Number.isFinite(msg.yawRad) &&
+      Number.isFinite(msg.pitchRad)
+    ) {
+      this.executeClientCommand(session, {
+        kind: 'setSearchlightAim',
+        yawRad: msg.yawRad,
+        pitchRad: msg.pitchRad,
+      });
       return;
     }
 

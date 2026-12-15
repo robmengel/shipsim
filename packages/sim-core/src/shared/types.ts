@@ -6,7 +6,9 @@ import type {
   ContractSettlementReceipt,
   ContractsSnapshot,
 } from '../sim/contracts/ContractTypes';
+import type { AtmosphereState } from '../sim/environment/Environment';
 import type { LoadConditionId } from '../sim/vessel/Loading';
+import type { ChallengeSnapshot } from '../sim/challenges/ChallengeTypes';
 import type { CommodityId } from '../sim/world/Ports';
 export type {
   ActiveContractState,
@@ -94,6 +96,11 @@ export interface VesselSnapshot {
   cargoTransferMode?: CargoTransferMode;
   cargoTargetDraftFactor?: number;
   cargoPaused?: boolean;
+  /** Live horn / searchlight state (Milestone 6–7). */
+  hornActive?: boolean;
+  searchlightOn?: boolean;
+  searchlightYawRad?: number;
+  searchlightPitchRad?: number;
 }
 
 export type CouplingType = 'itb' | 'atb' | 'hawser';
@@ -300,6 +307,8 @@ export interface WorldSnapshot {
   cargo?: CargoHoldSnapshot;
   contracts?: ContractsSnapshot;
   aisContacts?: AisContactSnapshot[];
+  challenge?: ChallengeSnapshot;
+  atmosphere?: AtmosphereState;
 }
 
 export interface SavedCargoState {

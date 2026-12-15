@@ -12,6 +12,8 @@ import {
   OP_HARBOR_STATE,
   OP_LOCAL_SNAPSHOT,
   SIM_CONSTANTS,
+  STATE_HORN_ACTIVE,
+  STATE_SEARCHLIGHT_ON,
   computeCapacityTonsForDraftFactor,
   decodeAisDigest,
   decodeCatalogDelta,
@@ -35,6 +37,7 @@ import {
   type SimSessionTransport,
   type WaveFieldInfo,
 } from '@shipsim/sim-core';
+import type { SimEvent } from '@shipsim/sim-core/shared/events';
 import type {
   AisContactSnapshot,
   CargoHoldSnapshot,
@@ -125,6 +128,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private closeCb: (intentional: boolean) => void = () => {};
   private jsonMessageCb: (msg: Record<string, unknown>) => void = () => {};
   private playerEventCb: (ev: PlayerEvent) => void = () => {};
+  private simEventCb: (ev: SimEvent) => void = () => {};
 
   constructor(wsUrl: string, joinOptions?: WsJoinOptions) {
     this.clockSync.setTimeScale(this.shardTimeScale);
@@ -219,9 +223,9 @@ export class WsSessionTransport implements SimSessionTransport {
     this.sendOrQueue(encodeCommand(cmd));
   }
 
-  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput): void {
+  sendControlIntent(seq: number, clientTimeMs: number, input: ControlInput, flags = 0): void {
     if (this.ws.readyState !== WebSocket.OPEN) return;
-    const buf = encodeControlIntent(seq, clientTimeMs, input);
+    const buf = encodeControlIntent(seq, clientTimeMs, input, flags);
     this.ws.send(buf);
   }
 
@@ -277,6 +281,10 @@ export class WsSessionTransport implements SimSessionTransport {
 
   onPlayerEvent(cb: (ev: PlayerEvent) => void): void {
     this.playerEventCb = cb;
+  }
+
+  onSimEvent(cb: (ev: SimEvent) => void): void {
+    this.simEventCb = cb;
   }
 
   leave(): void {
@@ -373,6 +381,11 @@ export class WsSessionTransport implements SimSessionTransport {
           this.fullSnapshotCb(this.latestWorldSnapshot);
         }
       }
+      return;
+    }
+
+    if (msg.type === 'simEvent' && msg.event && typeof msg.event === 'object') {
+      this.simEventCb(msg.event as SimEvent);
       return;
     }
 
@@ -515,6 +528,14 @@ export class WsSessionTransport implements SimSessionTransport {
           };
           this.latestWaveField = waveInfo;
           this.waveFieldCb(waveInfo);
+        }
+        if (this.latestEnvironment && envState.timeOfDayId !== undefined) {
+          this.latestEnvironment.setAtmosphere({
+            timeOfDayId: envState.timeOfDayId,
+            fogId: envState.fogId ?? 'auto',
+            ...(envState.solarHour !== undefined ? { customSolarHour: envState.solarHour } : {}),
+            locked: envState.atmosphereLocked ?? true,
+          });
         }
         this.envLockStateCb(envState);
         break;
@@ -758,6 +779,10 @@ export class WsSessionTransport implements SimSessionTransport {
               ...(unpackedCargo.pausedUkc ? { cargoPaused: true } : {}),
             }
           : {}),
+        ...((v.stateFlags & STATE_HORN_ACTIVE) !== 0 ? { hornActive: true } : {}),
+        ...((v.stateFlags & STATE_SEARCHLIGHT_ON) !== 0 ? { searchlightOn: true } : {}),
+        ...(v.searchlightYawRad !== undefined ? { searchlightYawRad: v.searchlightYawRad } : {}),
+        ...(v.searchlightPitchRad !== undefined ? { searchlightPitchRad: v.searchlightPitchRad } : {}),
       };
     });
 
@@ -874,6 +899,7 @@ export class WsSessionTransport implements SimSessionTransport {
       vessels,
       couplings,
       aisContacts,
+      atmosphere: env.getAtmosphere(frame.simTimeMs / 1000),
       ...(lockSnap ? { locks: lockSnap } : {}),
       harbor: harborSnap,
       ...(cargoSnap ? { cargo: cargoSnap } : {}),

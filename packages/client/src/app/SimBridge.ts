@@ -1,6 +1,13 @@
 // Main-thread bridge over SimSessionTransport + Cubic Hermite SnapshotBuffer.
 
-import { getBerthIndexById, type WaveFieldInfo } from '@shipsim/sim-core';
+import {
+  getBerthIndexById,
+  type ChallengeSpec,
+  type FogVisibilityId,
+  type TimeOfDayId,
+  type WaveFieldInfo,
+} from '@shipsim/sim-core';
+import type { SimEvent } from '@shipsim/sim-core/shared/events';
 import type { MainToWorker, NpcFleetEntry, SpawnSpec, TugBargeSpawnConfig } from '@shipsim/sim-core/shared/messages';
 import type {
   CargoActionKind,
@@ -43,6 +50,8 @@ interface SavedInitCall {
   spawn: SpawnSpec;
   bathymetryUrl?: string;
   weather?: WeatherId;
+  timeOfDayId?: TimeOfDayId;
+  fogId?: FogVisibilityId;
   loadId?: LoadConditionId;
   waterLevelM?: number;
   restoreState?: SavedWorldState;
@@ -130,6 +139,7 @@ export class SimBridge {
   onWaveField: (info: WaveFieldInfo) => void = () => {};
   onModeChanged?: (isOnline: boolean) => void;
   onPlayerEvent?: (ev: { kind: 'join' | 'leave'; username: string; defId: string }) => void;
+  onSimEvent?: (ev: SimEvent) => void;
 
   constructor(wsUrl?: string | null, username?: string) {
     if (username !== undefined) {
@@ -186,6 +196,7 @@ export class SimBridge {
       this.workerTransport = new WorkerSessionTransport();
       this.workerTransport.onWaveField((info) => this.onWaveField(info));
       this.workerTransport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
+      this.workerTransport.onSimEvent((ev) => this.onSimEvent?.(ev));
     }
     return this.workerTransport;
   }
@@ -231,6 +242,8 @@ export class SimBridge {
         spawn: p.spawn,
         bathymetryUrl: p.bathymetryUrl,
         weather: p.weather,
+        ...(p.timeOfDayId ? { timeOfDayId: p.timeOfDayId } : {}),
+        ...(p.fogId ? { fogId: p.fogId } : {}),
         loadId: p.loadId,
         waterLevelM: p.waterLevelM,
         ...(p.seed !== undefined ? { seed: p.seed } : {}),
@@ -265,6 +278,7 @@ export class SimBridge {
 
       transport.onFullSnapshot((snap) => this.buffer.push(snap, performance.now()));
       transport.onPlayerEvent((ev) => this.onPlayerEvent?.(ev));
+      transport.onSimEvent((ev) => this.onSimEvent?.(ev));
       transport.onError((err) => console.warn('[SimBridge online error]', err.code ?? '', err.message));
 
       transport.onWaveField((info) => {
@@ -390,6 +404,7 @@ export class SimBridge {
     channelWaypoints?: { lat: number; lon: number }[],
     seed?: number,
     spawnId?: string,
+    atmosphere?: { timeOfDayId?: TimeOfDayId; fogId?: FogVisibilityId },
   ): Promise<WaveFieldInfo> {
     this.savedInit = {
       lake,
@@ -397,6 +412,8 @@ export class SimBridge {
       spawn,
       bathymetryUrl,
       weather,
+      ...(atmosphere?.timeOfDayId ? { timeOfDayId: atmosphere.timeOfDayId } : {}),
+      ...(atmosphere?.fogId ? { fogId: atmosphere.fogId } : {}),
       loadId,
       waterLevelM,
       restoreState,
@@ -428,6 +445,46 @@ export class SimBridge {
     }
 
     return this.initOffline(this.ensureWorkerTransport(), this.savedInit);
+  }
+
+  initChallenge(
+    spec: ChallengeSpec,
+    target: VesselTarget,
+    fleet: NpcFleetEntry[],
+    bathymetryUrl?: string,
+  ): Promise<WaveFieldInfo> {
+    if (this.mpEnabled) {
+      this.clearReconnectTimer();
+      this.wsTransport?.leave();
+      this.wsTransport = null;
+      this.activeServerUrl = null;
+      this.mpEnabled = false;
+      this.onModeChanged?.(false);
+    }
+    this.savedInit = {
+      lake: spec.lake,
+      target,
+      spawn: spec.spawn,
+      bathymetryUrl,
+      weather: spec.weather.presetId,
+      loadId: spec.loadId,
+      waterLevelM: spec.waterLevelM,
+      playerChoiceId: spec.vesselChoiceId,
+      fleet,
+      seed: spec.weather.waveSeed,
+    };
+    const worker = this.ensureWorkerTransport();
+    this.buffer.clear();
+    return new Promise((resolve) => {
+      worker.onReady(resolve);
+      this.send({
+        type: 'initChallenge',
+        spec,
+        ...(isTugBargeTarget(target) ? { tugBarge: target } : { vessel: target }),
+        fleet,
+        ...(bathymetryUrl ? { bathymetryUrl } : {}),
+      });
+    });
   }
 
   respawn(
@@ -532,6 +589,27 @@ export class SimBridge {
     this.send({ type: 'setWeather', weather, ...(seed !== undefined ? { seed } : {}) });
   }
 
+  setAtmosphere(config: { timeOfDayId?: TimeOfDayId; fogId?: FogVisibilityId }): void {
+    if (this.mpEnabled) return;
+    if (this.savedInit) {
+      if (config.timeOfDayId) this.savedInit.timeOfDayId = config.timeOfDayId;
+      if (config.fogId) this.savedInit.fogId = config.fogId;
+    }
+    this.send({
+      type: 'setAtmosphere',
+      ...(config.timeOfDayId !== undefined ? { timeOfDayId: config.timeOfDayId } : {}),
+      ...(config.fogId !== undefined ? { fogId: config.fogId } : {}),
+    });
+  }
+
+  setSearchlightAim(yawRad: number, pitchRad: number): void {
+    if (this.mpEnabled) {
+      this.wsTransport?.sendCommand({ kind: 'setSearchlightAim', yawRad, pitchRad });
+      return;
+    }
+    this.send({ type: 'setSearchlightAim', yawRad, pitchRad });
+  }
+
   setLoad(loadId: LoadConditionId): void {
     if (this.mpEnabled) {
       this.onlineLoadId = loadId;
@@ -546,13 +624,13 @@ export class SimBridge {
     this.send({ type: 'setWaterLevel', waterLevelM });
   }
 
-  sendControls(input: ControlInput): void {
+  sendControls(input: ControlInput, flags = 0): void {
     this.controlSeq = (this.controlSeq + 1) & 0xffff;
     if (this.mpEnabled) {
-      this.wsTransport?.sendControlIntent(this.controlSeq, performance.now(), input);
+      this.wsTransport?.sendControlIntent(this.controlSeq, performance.now(), input, flags);
       return;
     }
-    this.workerTransport?.sendControlIntent(this.controlSeq, performance.now(), input);
+    this.workerTransport?.sendControlIntent(this.controlSeq, performance.now(), input, flags);
   }
 
   toggleCoupling(): void {

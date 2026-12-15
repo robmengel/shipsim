@@ -2,11 +2,17 @@
 // Web Worker entry. Runs the World at a fixed timestep and posts snapshots ~60 Hz.
 
 import {
+  ChallengeEvaluator,
+  FLAG_HORN_ACTIVE,
+  FLAG_SEARCHLIGHT_ON,
   OP_CONTROL_INTENT,
   couplingSnapshotToWireRecord,
   decodeControlIntent,
   encodeLocalSnapshot,
   vesselSnapshotToLocalRecord,
+  type ChallengeSpec,
+  type FogVisibilityId,
+  type TimeOfDayId,
 } from '@shipsim/sim-core';
 import type {
   BinarySnapshotMeta,
@@ -16,6 +22,7 @@ import type {
   TugBargeSpawnConfig,
   WorkerToMain,
 } from '@shipsim/sim-core/shared/messages';
+import type { SimEvent } from '@shipsim/sim-core/shared/events';
 import type { LoadConditionId, SavedWorldState } from '@shipsim/sim-core/shared/types';
 import { HttpBathymetrySource } from '../app/HttpBathymetrySource';
 import { TileLoader } from '@shipsim/sim-core/sim/bathymetry/TileLoader';
@@ -37,6 +44,14 @@ let serverTick = 0;
 let lastAckSeq = 0;
 
 let world: World | null = null;
+let pendingEvents: SimEvent[] = [];
+let challengeEvaluator: ChallengeEvaluator | null = null;
+let activeChallenge: {
+  spec: ChallengeSpec;
+  vessel?: VesselDefinition;
+  tugBarge?: TugBargeSpawnConfig;
+  fleet: NpcFleetEntry[];
+} | null = null;
 let tileLoader: TileLoader | null = null;
 let tilePrefetchTick = 0;
 let initArgs: {
@@ -49,6 +64,8 @@ let initArgs: {
   spawn: SpawnSpec;
   bathymetryUrl?: string;
   weather: WeatherId;
+  timeOfDayId: TimeOfDayId;
+  fogId: FogVisibilityId;
   loadId: LoadConditionId;
   waterLevelM: number;
   seed: number;
@@ -60,8 +77,87 @@ let last = performance.now();
 
 const PLAYER_ID = 'player';
 
+function preSpoolPlayer(throttle: number): void {
+  if (!world) return;
+  const clamped = Math.max(-1, Math.min(1, throttle));
+  const unit = world.units.get(PLAYER_ID);
+  const v = unit ? unit.tug : world.vessels.get(PLAYER_ID);
+  if (!v) return;
+  v.setInput({ throttle: clamped, rudder: 0, thruster: 0 });
+  v.act.rpm = v.def.driveUnits.map((d) => clamped * d.propeller.maxRpm);
+}
+
+function buildChallenge(): void {
+  if (!activeChallenge) return;
+  const { spec, vessel, tugBarge, fleet } = activeChallenge;
+  pendingEvents = [];
+  timeScale = 1;
+  paused = false;
+
+  world = new World(
+    spec.lake,
+    tileLoader?.depthField ?? null,
+    spec.weather.presetId,
+    spec.weather.waveSeed,
+    spec.waterLevelM,
+    spec.loadId,
+  );
+  if (spec.weather.override) {
+    world.env.applyOverride(spec.weather.override);
+  }
+  if (spec.atmosphere) {
+    world.setAtmosphere({
+      timeOfDayId: spec.atmosphere.timeOfDay ?? 'day',
+      fogId: spec.atmosphere.visibility ?? 'clear',
+      ...(spec.atmosphere.timeOfDayHours !== undefined ? { customSolarHour: spec.atmosphere.timeOfDayHours } : {}),
+      ...(spec.atmosphere.visibilityKm !== undefined ? { customVisibilityKm: spec.atmosphere.visibilityKm } : {}),
+      locked: true,
+    });
+  } else {
+    world.setAtmosphere({ timeOfDayId: 'day', fogId: 'clear', locked: true });
+  }
+  world.autoPrepareLocksOnSpawn = true;
+
+  if (tugBarge) {
+    world.spawnTugBarge(
+      PLAYER_ID,
+      tugBarge.tug,
+      tugBarge.barge,
+      tugBarge.coupling,
+      spec.spawn,
+      tugBarge.hawserLengthM,
+      spec.loadId,
+    );
+  } else if (vessel) {
+    world.spawnVessel(PLAYER_ID, vessel, spec.spawn, spec.loadId);
+  }
+  if (spec.spawn.initialThrottle !== undefined && spec.spawn.initialThrottle !== 0) {
+    preSpoolPlayer(spec.spawn.initialThrottle);
+  }
+
+  for (const obj of spec.objectives) {
+    if (obj.kind === 'lock_moor') {
+      world.handleLockAction('request', obj.lockId, PLAYER_ID);
+    }
+  }
+
+  const evaluator = new ChallengeEvaluator(spec, world);
+  evaluator.spawnScriptedTraffic(fleet);
+  challengeEvaluator = evaluator;
+  world.onSimEvent = (ev) => {
+    evaluator.onSimEvent(ev);
+    if (ev.actorId === PLAYER_ID) {
+      pendingEvents.push(ev);
+    }
+  };
+  stepper.reset();
+}
+
 function build(restoreState?: SavedWorldState): void {
   if (!initArgs) return;
+  challengeEvaluator = null;
+  activeChallenge = null;
+  pendingEvents = [];
   world = new World(
     initArgs.lake,
     tileLoader?.depthField ?? null,
@@ -70,6 +166,16 @@ function build(restoreState?: SavedWorldState): void {
     initArgs.waterLevelM,
     initArgs.loadId,
   );
+  world.setAtmosphere({
+    timeOfDayId: initArgs.timeOfDayId,
+    fogId: initArgs.fogId,
+    locked: false,
+  });
+  world.onSimEvent = (ev) => {
+    if (ev.actorId === PLAYER_ID) {
+      pendingEvents.push(ev);
+    }
+  };
   if (initArgs.tugBarge) {
     world.spawnTugBarge(
       PLAYER_ID,
@@ -98,6 +204,11 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
       const intent = decodeControlIntent(e.data);
       lastAckSeq = intent.seq;
       world?.setControls(PLAYER_ID, intent.input);
+      world?.setHornAndSearchlight(
+        PLAYER_ID,
+        (intent.flags & FLAG_HORN_ACTIVE) !== 0,
+        (intent.flags & FLAG_SEARCHLIGHT_ON) !== 0,
+      );
     }
     return;
   }
@@ -116,6 +227,8 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
           spawn: msg.spawn,
           bathymetryUrl: msg.bathymetryUrl,
           weather: msg.weather ?? 'moderate',
+          timeOfDayId: msg.timeOfDayId ?? 'day',
+          fogId: msg.fogId ?? 'clear',
           loadId: msg.loadId ?? 'loaded',
           waterLevelM: msg.waterLevelM ?? 0,
           seed: msg.seed ?? 20261204,
@@ -132,6 +245,31 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
           tileLoader = null;
         }
         build(msg.restoreState);
+        post({
+          type: 'ready',
+          waveComponents: world!.env.waveComponents,
+          hsM: world!.env.preset.hsM,
+          seed: world!.env.seed,
+        });
+        break;
+      }
+      case 'initChallenge': {
+        world = null;
+        initArgs = null;
+        activeChallenge = {
+          spec: msg.spec,
+          vessel: msg.vessel,
+          tugBarge: msg.tugBarge,
+          fleet: msg.fleet ?? [],
+        };
+        if (msg.bathymetryUrl) {
+          tileLoader = new TileLoader(new HttpBathymetrySource(msg.bathymetryUrl));
+          tileLoader.onLoadError = (err) => console.warn('[tile loader]', err);
+          await tileLoader.init(msg.spec.spawn.lat, msg.spec.spawn.lon, TILE_RADIUS_DEG);
+        } else {
+          tileLoader = null;
+        }
+        buildChallenge();
         post({
           type: 'ready',
           waveComponents: world!.env.waveComponents,
@@ -211,20 +349,34 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
         }
         break;
       }
-      case 'setLoad':
-        if (initArgs && world) {
-          initArgs.loadId = msg.loadId;
-          world.setLoadCondition(msg.loadId);
+      case 'setAtmosphere':
+        if (challengeEvaluator) break;
+        if (initArgs) {
+          if (msg.timeOfDayId !== undefined) initArgs.timeOfDayId = msg.timeOfDayId;
+          if (msg.fogId !== undefined) initArgs.fogId = msg.fogId;
+        }
+        world?.setAtmosphere({
+          ...(msg.timeOfDayId !== undefined ? { timeOfDayId: msg.timeOfDayId } : {}),
+          ...(msg.fogId !== undefined ? { fogId: msg.fogId } : {}),
+          ...(msg.customSolarHour !== undefined ? { customSolarHour: msg.customSolarHour } : {}),
+          ...(msg.customVisibilityKm !== undefined ? { customVisibilityKm: msg.customVisibilityKm } : {}),
+        });
+        break;
+      case 'controls': {
+        const vid = msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId;
+        world?.setControls(vid, msg.input);
+        if (msg.hornActive !== undefined || msg.searchlightOn !== undefined) {
+          const cur = world?.vessels.get(vid);
+          world?.setHornAndSearchlight(
+            vid,
+            msg.hornActive ?? cur?.hornActive ?? false,
+            msg.searchlightOn ?? cur?.searchlightOn ?? false,
+          );
         }
         break;
-      case 'setWaterLevel':
-        if (initArgs && world) {
-          initArgs.waterLevelM = msg.waterLevelM;
-          world.setWaterLevel(msg.waterLevelM);
-        }
-        break;
-      case 'controls':
-        world?.setControls(msg.vesselId === 'player' ? PLAYER_ID : msg.vesselId, msg.input);
+      }
+      case 'setSearchlightAim':
+        world?.setSearchlightAim(PLAYER_ID, msg.yawRad, msg.pitchRad);
         break;
       case 'toggleCoupling':
         world?.toggleCoupling(PLAYER_ID);
@@ -242,13 +394,23 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
         world?.handleContractAction(msg.action, msg.contractId);
         break;
       case 'setTimeScale':
+        if (challengeEvaluator) break;
         timeScale = msg.timeScale;
         break;
       case 'setPaused':
         paused = msg.paused;
         break;
       case 'reset':
-        if (initArgs) {
+        if (activeChallenge) {
+          await tileLoader?.loadAround(activeChallenge.spec.spawn.lat, activeChallenge.spec.spawn.lon, TILE_RADIUS_DEG);
+          buildChallenge();
+          post({
+            type: 'waveField',
+            waveComponents: world!.env.waveComponents,
+            hsM: world!.env.preset.hsM,
+            seed: world!.env.seed,
+          });
+        } else if (initArgs) {
           if (msg.seed !== undefined) initArgs.seed = msg.seed;
           await tileLoader?.loadAround(initArgs.spawn.lat, initArgs.spawn.lon, TILE_RADIUS_DEG);
           build();
@@ -271,13 +433,19 @@ function loop(): void {
   const realDt = Math.min((now - last) / 1000, 0.25);
   last = now;
   if (world) {
-    if (!paused) stepper.advance(realDt, timeScale, (dt) => world!.step(dt));
+    if (!paused) {
+      stepper.advance(realDt, timeScale, (dt) => {
+        world!.step(dt);
+        challengeEvaluator?.step(dt);
+      });
+    }
     const player = world.vessels.get(PLAYER_ID);
     if (player && tileLoader && ++tilePrefetchTick % 30 === 0) {
       const { lat, lon } = world.geo.toLatLon(player.state.east, player.state.north);
       tileLoader.ensureAround(lat, lon, TILE_RADIUS_DEG);
     }
     const snap = world.snapshot(timeScale, paused);
+    const challengeSnap = challengeEvaluator?.snapshot();
     const idToNetId = new Map<string, number>();
     const wireVessels = snap.vessels.map((v, idx) => {
       const netId = idx + 1;
@@ -330,6 +498,9 @@ function loop(): void {
       ...(snap.harbor ? { harbor: snap.harbor } : {}),
       ...(snap.cargo ? { cargo: snap.cargo } : {}),
       ...(snap.contracts ? { contracts: snap.contracts } : {}),
+      ...(pendingEvents.length > 0 ? { events: pendingEvents.splice(0) } : {}),
+      ...(challengeSnap ? { challenge: challengeSnap } : {}),
+      ...(snap.atmosphere ? { atmosphere: snap.atmosphere } : {}),
     };
     post({ type: 'binarySnapshot', frame, meta }, [frame]);
   }

@@ -2,6 +2,7 @@
 // coupling telemetry, hull status, interactive touch/mouse helm gauges, and responsive mobile layout.
 
 import type { UiAction } from '../input/Controls';
+import type { SaluteId } from '../audio/HornSynthesizer';
 import { getCommoditySpec } from '@shipsim/sim-core';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
@@ -13,8 +14,16 @@ export interface HudCallbacks {
   onThruster?: (val: number | null) => void;
   onAction?: (action: UiAction) => void;
   onContracts?: () => void;
+  onLogbook?: () => void;
   onInvite?: () => void;
   onLobby?: () => void;
+  onHornHold?: (held: boolean) => void;
+  onSalute?: (id: SaluteId) => void;
+  onToggleSearchlight?: () => void;
+  onCenterSearchlight?: () => void;
+  onAimNudge?: (dYaw: number, dPitch: number) => void;
+  onToggleMute?: () => void;
+  onVolumeChange?: (vol: number) => void;
 }
 
 const CSS = `
@@ -57,6 +66,14 @@ const CSS = `
 .hud .btn.warn-btn{border-color:rgba(255,210,87,.55);color:#ffd257}
 .hud .btn-mini{padding:2px 6px;font-size:10px}
 .hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
+.hud .pop-anchor{position:relative;display:inline-flex;gap:2px}
+.hud .popover{position:absolute;top:100%;right:0;margin-top:5px;min-width:154px;background:rgba(8,18,28,.95);border:1px solid rgba(160,200,230,.32);border-radius:7px;padding:6px;display:none;flex-direction:column;gap:4px;z-index:40;pointer-events:auto}
+.hud .popover.open{display:flex}
+.hud .popover .btn{text-align:left;width:100%}
+.hud .vol-row{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8d5e8}
+.hud .vol-row input{width:105px;accent-color:#3fa7e0}
+.hud .aim-bar{display:none;gap:4px;align-items:center;pointer-events:auto;background:rgba(8,18,28,.76);border:1px solid rgba(160,200,230,.2);border-radius:6px;padding:4px 6px}
+.hud .aim-bar.show{display:flex}
 .hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
 .hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);text-align:center;background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:30;pointer-events:none}
 .hud .notice.show{opacity:1}
@@ -113,9 +130,11 @@ Space    rudder midships
 Q/E      bow thruster port/stbd
 L        lock / tie lines
 U        uncouple / couple
+B / F    horn (hold) · searchlight
+Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
-K freight contracts · M moor / chart · Tab lake map
--/= zoom · R reset · H hide help · drag to orbit`;
+K contracts  J logbook  M moor / chart  Tab map
+-/= zoom · R reset · ?/H hide help · drag to orbit`;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -202,9 +221,17 @@ export class Hud {
   private readonly timeBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly contractsBtn: HTMLButtonElement;
+  private readonly logBtn: HTMLButtonElement;
   private readonly couplingBtn: HTMLButtonElement;
   private readonly inviteBtn: HTMLButtonElement;
+  private readonly hornBtn: HTMLButtonElement;
+  private readonly spotBtn: HTMLButtonElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly volSlider: HTMLInputElement;
+  private readonly aimBar: HTMLElement;
   private isOnline = false;
+  private contractsSupported = true;
+  private challengeMode = false;
   private readonly rudderFill: HTMLElement;
   private readonly rudderCmd: HTMLElement;
   private readonly rudderVal: HTMLElement;
@@ -257,16 +284,80 @@ export class Hud {
     makeButton('MAP', 'btn', actions, () => cb.onAction?.('chart'));
     this.contractsBtn = makeButton('CARGO', 'btn', actions, () => cb.onContracts?.());
     this.contractsBtn.title = 'Open freight contract board (K)';
+    this.logBtn = makeButton('LOG', 'btn', actions, () => cb.onLogbook?.());
+    this.logBtn.title = "Open Captain's Log & Challenges (J)";
     this.couplingBtn = makeButton('PIN', 'btn warn-btn', actions, () => cb.onAction?.('toggleCoupling'));
     this.couplingBtn.style.display = 'none';
     this.inviteBtn = makeButton('INVITE', 'btn warn-btn', actions, () => cb.onInvite?.());
     this.inviteBtn.title = 'Copy multiplayer invite link';
     this.inviteBtn.style.display = 'none';
+
+    const hornWrap = el('div', 'pop-anchor', actions);
+    this.hornBtn = el('button', 'btn', hornWrap);
+    this.hornBtn.type = 'button';
+    this.hornBtn.textContent = 'HORN';
+    this.hornBtn.title = 'Hold B or press to sound whistle';
+    bindHoldButton(
+      this.hornBtn,
+      () => cb.onHornHold?.(true),
+      () => cb.onHornHold?.(false),
+    );
+    const saluteMenu = el('div', 'popover', hornWrap);
+    const saluteToggle = makeButton('▾', 'btn btn-mini', hornWrap, () => {
+      volMenu.classList.remove('open');
+      saluteMenu.classList.toggle('open');
+    });
+    saluteToggle.title = 'COLREGs sound signals';
+    for (const [id, label] of [
+      ['master_1l_2s', '1L 2S · Master Salute'],
+      ['bridge_3l_2s', '3L 2S · Bridge Signal'],
+      ['danger_5s', '5S · Danger / Doubt'],
+    ] as const) {
+      makeButton(label, 'btn btn-mini', saluteMenu, () => {
+        saluteMenu.classList.remove('open');
+        cb.onSalute?.(id);
+      });
+    }
+
+    this.spotBtn = makeButton('SPOT', 'btn', actions, () => cb.onToggleSearchlight?.());
+    this.spotBtn.title = 'Toggle pilothouse searchlight (F)';
+
+    const volWrap = el('div', 'pop-anchor', actions);
+    this.muteBtn = makeButton('🔊', 'btn', volWrap, () => cb.onToggleMute?.());
+    this.muteBtn.title = 'Mute / unmute audio';
+    const volMenu = el('div', 'popover', volWrap);
+    const volToggle = makeButton('▾', 'btn btn-mini', volWrap, () => {
+      saluteMenu.classList.remove('open');
+      volMenu.classList.toggle('open');
+    });
+    volToggle.title = 'Master volume';
+    const volRow = el('div', 'vol-row', volMenu);
+    const volLbl = el('span', '', volRow);
+    volLbl.textContent = 'VOL';
+    this.volSlider = el('input', '', volRow);
+    this.volSlider.type = 'range';
+    this.volSlider.min = '0';
+    this.volSlider.max = '100';
+    this.volSlider.value = '75';
+    this.volSlider.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.volSlider.addEventListener('input', () => {
+      cb.onVolumeChange?.(Number(this.volSlider.value) / 100);
+    });
+
     const resetTopBtn = makeButton('↺', 'btn', actions, () => cb.onAction?.('reset'));
     resetTopBtn.title = 'Reset voyage & clear saved state (R)';
     const lobbyBtn = makeButton('LOBBY', 'btn', actions, () => cb.onLobby?.());
     lobbyBtn.title = 'Return to mode selection lobby';
     makeButton('?', 'btn', actions, () => cb.onAction?.('help'));
+
+    this.aimBar = el('div', 'aim-bar', tr);
+    const aimStepYaw = 0.22;
+    const aimStepPitch = 0.1;
+    makeButton('◀', 'btn btn-mini', this.aimBar, () => cb.onAimNudge?.(-aimStepYaw, 0)).title = 'Aim port';
+    makeButton('▲', 'btn btn-mini', this.aimBar, () => cb.onAimNudge?.(0, aimStepPitch)).title = 'Aim up';
+    makeButton('▼', 'btn btn-mini', this.aimBar, () => cb.onAimNudge?.(0, -aimStepPitch)).title = 'Aim down';
+    makeButton('▶', 'btn btn-mini', this.aimBar, () => cb.onAimNudge?.(aimStepYaw, 0)).title = 'Aim starboard';
+    makeButton('CTR', 'btn btn-mini', this.aimBar, () => cb.onCenterSearchlight?.()).title = 'Center searchlight (Shift+Space)';
 
     const isCompact = () => window.innerWidth <= 768 || window.innerHeight <= 540;
     this.helpVisible = !isCompact();
@@ -366,7 +457,15 @@ export class Hud {
   }
 
   setContractsSupported(supported: boolean): void {
-    this.contractsBtn.style.display = supported ? '' : 'none';
+    this.contractsSupported = supported;
+    this.contractsBtn.style.display = supported && !this.challengeMode ? '' : 'none';
+  }
+
+  setChallengeMode(active: boolean): void {
+    this.challengeMode = active;
+    this.contractsBtn.style.display = this.contractsSupported && !active ? '' : 'none';
+    this.timeBtn.disabled = this.isOnline || active;
+    this.logBtn.classList.toggle('warn-btn', active);
   }
 
   showNotice(text: string, durationMs = 4200): void {
@@ -386,11 +485,30 @@ export class Hud {
 
   setOnlineMode(online: boolean): void {
     this.isOnline = online;
-    this.timeBtn.disabled = online;
+    this.timeBtn.disabled = online || this.challengeMode;
     this.pauseBtn.disabled = online;
     this.timeBtn.style.display = online ? 'none' : '';
     this.pauseBtn.style.display = online ? 'none' : '';
     this.inviteBtn.style.display = online ? '' : 'none';
+  }
+
+  syncLightingAndAudioState(opts: {
+    hornActive: boolean;
+    searchlightOn: boolean;
+    searchlightSupported: boolean;
+    muted: boolean;
+    volume: number;
+  }): void {
+    this.hornBtn.classList.toggle('active', opts.hornActive);
+    this.spotBtn.style.display = opts.searchlightSupported ? '' : 'none';
+    this.spotBtn.classList.toggle('active', opts.searchlightOn);
+    this.aimBar.classList.toggle('show', opts.searchlightSupported && opts.searchlightOn);
+    this.muteBtn.textContent = opts.muted ? '🔇' : '🔊';
+    this.muteBtn.classList.toggle('warn-btn', opts.muted);
+    const pct = String(Math.round(opts.volume * 100));
+    if (document.activeElement !== this.volSlider) {
+      this.volSlider.value = pct;
+    }
   }
 
   update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, pingMs = 0): void {
@@ -536,6 +654,9 @@ export class Hud {
     const hh = String(Math.floor(t / 3600)).padStart(2, '0');
     const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
     const ss = String(t % 60).padStart(2, '0');
+    const atmoTag = world.atmosphere
+      ? ` · ${world.atmosphere.resolvedTimeOfDay.toUpperCase()}${world.atmosphere.resolvedFog !== 'clear' ? ` / ${world.atmosphere.resolvedFog === 'dense_fog' ? 'FOG' : 'HAZE'}` : ''}`
+      : '';
     if (this.isOnline) {
       const shipCount =
         world.aisContacts && world.aisContacts.length > 0
@@ -544,11 +665,11 @@ export class Hud {
       const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
       this.status.innerHTML = `
         <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}</div>
-        <div class="lbl">${hh}:${mm}:${ss}${pingTag} · ${cameraMode}</div>`;
+        <div class="lbl">${hh}:${mm}:${ss}${pingTag}${atmoTag} · ${cameraMode}</div>`;
     } else {
       this.status.innerHTML = `
         <div>SOLO · ${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
-        <div class="lbl">cam: ${cameraMode}</div>`;
+        <div class="lbl">cam: ${cameraMode}${atmoTag}</div>`;
     }
     this.camBtn.textContent = `CAM:${cameraMode.slice(0, 3).toUpperCase()}`;
     this.timeBtn.textContent = `${world.timeScale}×`;

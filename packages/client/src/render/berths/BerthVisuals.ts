@@ -33,6 +33,9 @@ const COLOR_READY = new THREE.Color('#4be38a');
 const COLOR_BLOCKED = new THREE.Color('#ff5b52');
 
 export class BerthVisuals {
+  setNightFactor(nightFactor: number): void {
+    this.lampMat.opacity = 0.12 + 0.88 * Math.min(1, Math.max(0, nightFactor));
+  }
   readonly group = new THREE.Group();
   private readonly entries: BerthMeshEntry[] = [];
   private readonly staticMeshes: { geo: THREE.BufferGeometry; mat: THREE.Material }[] = [];
@@ -43,6 +46,7 @@ export class BerthVisuals {
   private readonly mooringLinesMesh: THREE.LineSegments;
   private readonly tmpStreamDir = new THREE.Vector3();
   private readonly downAxis = new THREE.Vector3(0, -1, 0);
+  private readonly lampMat = new THREE.MeshBasicMaterial({ color: '#ffbe5c', transparent: true, opacity: 0.2 });
   private waterLevelM = 0;
 
   constructor(lake: LakeId, geo: Geo, berthsCatalog?: readonly PortBerthSpec[]) {
@@ -57,10 +61,14 @@ export class BerthVisuals {
     const hopperMat = new THREE.MeshStandardMaterial({ color: '#c28b2c', roughness: 0.55, metalness: 0.35 });
     const streamGeo = new THREE.CylinderGeometry(0.55, 1.45, 1, 10, 1, true);
     const bollardGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.9, 8);
+    const poleGeo = new THREE.CylinderGeometry(0.09, 0.12, 6.2, 6);
+    const lampGeo = new THREE.SphereGeometry(0.32, 8, 6);
     this.staticMeshes.push(
       { geo: bollardGeo, mat: concreteMat },
       { geo: bollardGeo, mat: fenderMat },
       { geo: bollardGeo, mat: bollardMat },
+      { geo: poleGeo, mat: steelMat },
+      { geo: lampGeo, mat: this.lampMat },
       { geo: streamGeo, mat: steelMat },
       { geo: streamGeo, mat: oreRustMat },
       { geo: streamGeo, mat: siloMat },
@@ -119,6 +127,22 @@ export class BerthVisuals {
             -(originN + s * axN + bolT * stN),
           );
           this.group.add(bMesh);
+        }
+
+        // Sodium apron light standards along cargo/passenger terminals
+        const poleCount = Math.max(2, Math.floor(spec.lengthM / 55));
+        const poleStep = spec.lengthM / poleCount;
+        const poleT = -spec.waterNormalSide * 4.8;
+        for (let i = 0; i <= poleCount; i++) {
+          const s = -spec.lengthM * 0.5 + i * poleStep;
+          const px = originE + s * axE + poleT * stE;
+          const pz = -(originN + s * axN + poleT * stN);
+          const pole = new THREE.Mesh(poleGeo, steelMat);
+          pole.position.set(px, baseSurfY + deckH + 3.1, pz);
+          this.group.add(pole);
+          const bulb = new THREE.Mesh(lampGeo, this.lampMat);
+          bulb.position.set(px + spec.waterNormalSide * stE * 0.85, baseSurfY + deckH + 6.25, pz - spec.waterNormalSide * stN * 0.85);
+          this.group.add(bulb);
         }
       }
 

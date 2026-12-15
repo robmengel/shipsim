@@ -81,14 +81,15 @@ const STYLE_RGB = STYLE_HEX_PALETTE.map(([wallHex, roofHex]) => {
   };
 });
 
-export function createBuildingMaterial(): THREE.MeshStandardMaterial {
+export function createBuildingMaterial(nightFactorUniform = { value: 0 }): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.84,
     metalness: 0.08,
   });
-  mat.customProgramCacheKey = () => 'shipsim-buildings-v1';
+  mat.customProgramCacheKey = () => 'shipsim-buildings-v2';
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNightFactor = nightFactorUniform;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -109,6 +110,7 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uNightFactor;
         varying vec2 vWallUV;
         varying vec2 vWallStyle;
         float sbHash12(vec2 p) {
@@ -121,6 +123,7 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
         '#include <color_fragment>',
         `#include <color_fragment>
         float sbGlassMask = 0.0;
+        vec3 sbNightGlow = vec3(0.0);
         if (vWallUV.x >= 0.0) {
           float cls = floor(vWallStyle.x + 0.5);
           float seed = vWallStyle.y;
@@ -152,6 +155,9 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
             vec3 farGlass = mix(diffuseColor.rgb * 0.65, vec3(0.17, 0.25, 0.33), 0.55);
             diffuseColor.rgb = mix(farGlass, detailed, detailFade);
             sbGlassMask = mix(0.45, 0.92 * pane, detailFade);
+            float on = step(0.42, rnd);
+            vec3 warmCool = mix(vec3(1.0, 0.84, 0.56), vec3(0.76, 0.90, 1.0), fract(rnd * 7.13));
+            sbNightGlow = warmCool * pane * on * detailFade * 1.1;
           } else if (cls > 2.5) {
             // 3: Masonry / limestone high-rise with punched windows
             vec2 cell = vec2(floor(vWallUV.x / 2.4), floor(v / 3.6));
@@ -163,6 +169,8 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
             float groundDark = mix(0.84, 1.0, smoothstep(0.0, 4.0, v));
             diffuseColor.rgb = mix(diffuseColor.rgb * groundDark, winCol, win * 0.82 * detailFade);
             sbGlassMask = 0.68 * win * detailFade;
+            float on = step(0.48, rnd);
+            sbNightGlow = vec3(1.0, 0.83, 0.54) * win * on * detailFade * 0.95;
           } else if (cls > 1.5) {
             // 2: Commercial / mid-rise with ground storefront and upper windows
             vec2 cell = vec2(floor(vWallUV.x / 2.6), floor(v / 3.7));
@@ -175,6 +183,8 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
             vec3 winCol = mix(vec3(0.12, 0.15, 0.19), vec3(0.23, 0.26, 0.29), rnd * 0.5);
             diffuseColor.rgb = mix(diffuseColor.rgb * (v < 4.0 ? 0.86 : 1.0), winCol, win * 0.78 * detailFade);
             sbGlassMask = 0.62 * win * detailFade;
+            float on = step(0.45, rnd);
+            sbNightGlow = vec3(1.0, 0.86, 0.58) * win * on * detailFade * (v < 4.0 ? 1.1 : 0.8);
           } else if (cls > 0.5) {
             // 1: Industrial / warehouse corrugated ribs + upper clerestory strip
             float rib = 0.94 + 0.06 * sin(vWallUV.x * 5.2);
@@ -195,8 +205,15 @@ export function createBuildingMaterial(): THREE.MeshStandardMaterial {
             diffuseColor.rgb *= mix(1.0, clap, detailFade);
             diffuseColor.rgb = mix(diffuseColor.rgb, winCol, win * 0.75 * detailFade);
             sbGlassMask = 0.50 * win * detailFade;
+            float on = step(0.58, rnd);
+            sbNightGlow = vec3(1.0, 0.82, 0.52) * win * on * detailFade * 0.75;
           }
         }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += sbNightGlow * uNightFactor;`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -836,8 +853,11 @@ export function buildBuildingChunkMesh(
 }
 
 export class ShorelineBuildingStreamer extends ShorelineChunkStreamer<ParsedBuildingChunk> {
+  private readonly nightFactorUniform = { value: 0 };
+
   constructor() {
-    const material = createBuildingMaterial();
+    const nightFactorUniform = { value: 0 };
+    const material = createBuildingMaterial(nightFactorUniform);
     super({
       groupName: 'shoreline-buildings',
       filePrefix: 'c',
@@ -849,5 +869,10 @@ export class ShorelineBuildingStreamer extends ShorelineChunkStreamer<ParsedBuil
       parseChunk: parseBuildingChunk,
       buildObject: (parsed, geo) => buildBuildingChunkMesh(parsed, geo, material),
     });
+    this.nightFactorUniform = nightFactorUniform;
+  }
+
+  setNightFactor(nightFactor: number): void {
+    this.nightFactorUniform.value = nightFactor;
   }
 }

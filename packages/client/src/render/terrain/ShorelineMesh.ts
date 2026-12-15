@@ -20,6 +20,8 @@ export interface EncNavMarker {
   lit?: boolean;
   lightColor?: EncMarkerColor;
   shape?: 'can' | 'nun' | 'spar' | 'tower' | 'pole';
+  rhythm?: string;
+  period?: number;
 }
 
 export interface ShorelineData {

@@ -1,0 +1,477 @@
+{
+  "version": 1,
+  "challenges": [
+    {
+      "id": "gales-of-november-1975",
+      "title": "Gales of November: Whitefish Point",
+      "subtitle": "Lake Superior · Heavy Storm",
+      "briefing": "Pilot SS Edmund Fitzgerald at full summer load through 20 ft northwest quartering seas and snow squalls toward the lee of Whitefish Bay without exceeding hull-girder limits.",
+      "difficulty": 5,
+      "lake": "superior",
+      "vesselChoiceId": "edmund-fitzgerald",
+      "loadId": "heavy",
+      "waterLevelM": 0,
+      "weather": {
+        "presetId": "storm",
+        "waveSeed": 19751110,
+        "override": {
+          "hsM": 6.0,
+          "tpS": 10.6,
+          "windKn": 52,
+          "windFromDeg": 315,
+          "gustFactor": 1.32
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "night",
+        "visibility": "haze",
+        "timeOfDayHours": 19.2,
+        "visibilityKm": 1.8,
+        "precipitation": "snow_squall"
+      },
+      "spawn": {
+        "lat": 46.81,
+        "lon": -85.0075,
+        "headingDeg": 132,
+        "speedKn": 11.5,
+        "initialThrottle": 0.8
+      },
+      "scoringProfile": "storm",
+      "parTimeS": 600,
+      "minPossibleTimeS": 180,
+      "objectives": [
+        {
+          "id": "wp-point",
+          "label": "Round Whitefish Point Light",
+          "kind": "waypoint_gate",
+          "lat": 46.778,
+          "lon": -84.94,
+          "headingDeg": 135,
+          "halfWidthM": 700
+        },
+        {
+          "id": "wp-haven",
+          "label": "Reach Whitefish Bay Lee Shelter",
+          "kind": "storm_haven",
+          "minSimTimeS": 240,
+          "havenGate": {
+            "lat": 46.7233,
+            "lon": -84.8742,
+            "headingDeg": 145,
+            "halfWidthM": 1100
+          }
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 1200,
+        "minHullIntegrity": 85,
+        "onGrounding": true,
+        "onBreakupOrSink": true
+      }
+    },
+    {
+      "id": "duluth-thousand-footer-berth",
+      "title": "Duluth Canal & Thousand-Footer Berth",
+      "subtitle": "Duluth-Superior Harbor · 1,013 ft Ballast Handling",
+      "briefing": "Con the 1,013.5 ft MV Paul R. Tregurtha in high-sail-area ballast trim through the Duluth Aerial Lift Bridge canal, sweep St. Louis Bay, and grease a silk-touch mooring at CN Ore Dock #6.",
+      "difficulty": 4,
+      "lake": "superior",
+      "vesselChoiceId": "paul-r-tregurtha",
+      "loadId": "ballast",
+      "waterLevelM": 0.3,
+      "weather": {
+        "presetId": "moderate",
+        "waveSeed": 20260415,
+        "override": {
+          "windKn": 20,
+          "windFromDeg": 45
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "day",
+        "visibility": "clear"
+      },
+      "spawn": {
+        "lat": 46.7835,
+        "lon": -92.0835,
+        "headingDeg": 230,
+        "speedKn": 6.5,
+        "initialThrottle": 0.4
+      },
+      "scoringProfile": "docking",
+      "parTimeS": 660,
+      "minPossibleTimeS": 120,
+      "objectives": [
+        {
+          "id": "duluth-canal",
+          "label": "Thread Duluth Aerial Lift Bridge Piers",
+          "kind": "waypoint_gate",
+          "lat": 46.77896,
+          "lon": -92.09287,
+          "headingDeg": 230,
+          "halfWidthM": 42
+        },
+        {
+          "id": "duluth-turn",
+          "label": "Round Rice's Point Harbor Turn",
+          "kind": "waypoint_gate",
+          "lat": 46.7515,
+          "lon": -92.0985,
+          "headingDeg": 215,
+          "halfWidthM": 130
+        },
+        {
+          "id": "duluth-moor",
+          "label": "Moor Alongside CN Ore Dock #6",
+          "kind": "berth_moor",
+          "berthId": "duluth-cn-ore-dock",
+          "maxTouchKn": 0.4,
+          "maxHeadingErrDeg": 8,
+          "holdSeconds": 4
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 1320,
+        "minHullIntegrity": 90,
+        "maxTouchSpeedKn": 0.45,
+        "onGrounding": true,
+        "onMooringLinePart": true,
+        "onBreakupOrSink": true
+      }
+    },
+    {
+      "id": "cuyahoga-river-s-curve",
+      "title": "Cleveland Cuyahoga River S-Curve",
+      "subtitle": "Lake Erie · Confined River Navigation",
+      "briefing": "Work the 500 ft self-unloader MV Huron Carrier loaded to 18 ft through the Cuyahoga River mouth and winding industrial bends to moor alongside Cuyahoga Bulk Quay.",
+      "difficulty": 3,
+      "lake": "erie",
+      "vesselChoiceId": "huron-carrier",
+      "loadId": "loaded",
+      "waterLevelM": 0.61,
+      "weather": {
+        "presetId": "moderate",
+        "waveSeed": 20260712,
+        "override": {
+          "windKn": 14,
+          "windFromDeg": 310
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "day",
+        "visibility": "clear"
+      },
+      "spawn": {
+        "lat": 41.5052,
+        "lon": -81.7128,
+        "headingDeg": 146,
+        "speedKn": 4.5,
+        "initialThrottle": 0.3
+      },
+      "scoringProfile": "docking",
+      "parTimeS": 450,
+      "minPossibleTimeS": 90,
+      "objectives": [
+        {
+          "id": "cuyahoga-mouth",
+          "label": "Enter Cuyahoga River Mouth Piers",
+          "kind": "waypoint_gate",
+          "lat": 41.5015,
+          "lon": -81.7102,
+          "headingDeg": 145,
+          "halfWidthM": 45
+        },
+        {
+          "id": "cuyahoga-bend",
+          "label": "Thread Flats Upper Bend",
+          "kind": "waypoint_gate",
+          "lat": 41.4988,
+          "lon": -81.7072,
+          "headingDeg": 120,
+          "halfWidthM": 48
+        },
+        {
+          "id": "cuyahoga-reach",
+          "label": "Align East Reach Approach",
+          "kind": "waypoint_gate",
+          "lat": 41.4962,
+          "lon": -81.7022,
+          "headingDeg": 185,
+          "halfWidthM": 45
+        },
+        {
+          "id": "cuyahoga-moor",
+          "label": "Moor at Cuyahoga Bulk Quay",
+          "kind": "berth_moor",
+          "berthId": "cleveland-cuyahoga-bulk",
+          "maxTouchKn": 0.4,
+          "maxHeadingErrDeg": 8,
+          "holdSeconds": 4
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 960,
+        "minHullIntegrity": 88,
+        "maxTouchSpeedKn": 0.45,
+        "onGrounding": true,
+        "onMooringLinePart": true,
+        "onBreakupOrSink": true
+      }
+    },
+    {
+      "id": "poe-lock-crosswind-approach",
+      "title": "Soo Locks: Poe Chamber Crosswind Thread",
+      "subtitle": "Sault Ste. Marie · 2.5 ft Wall Clearance",
+      "briefing": "Line up the 105 ft beam MV Paul R. Tregurtha along the West Center Pier in a 28 kt crosswind and ease safely inside the 110 ft wide Poe Lock without striking a mitre gate.",
+      "difficulty": 4,
+      "lake": "soo",
+      "vesselChoiceId": "paul-r-tregurtha",
+      "loadId": "loaded",
+      "waterLevelM": 0,
+      "weather": {
+        "presetId": "gale",
+        "waveSeed": 20261022,
+        "override": {
+          "windKn": 28,
+          "windFromDeg": 5,
+          "gustFactor": 1.25
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "day",
+        "visibility": "clear"
+      },
+      "spawn": {
+        "lat": 46.5032,
+        "lon": -84.3645,
+        "headingDeg": 95,
+        "speedKn": 4.2,
+        "initialThrottle": 0.2
+      },
+      "scoringProfile": "docking",
+      "parTimeS": 390,
+      "minPossibleTimeS": 75,
+      "objectives": [
+        {
+          "id": "soo-pier",
+          "label": "Align West Center Pier Knuckle",
+          "kind": "waypoint_gate",
+          "lat": 46.50285,
+          "lon": -84.3535,
+          "headingDeg": 95,
+          "halfWidthM": 32,
+          "maxSpeedKn": 4.5
+        },
+        {
+          "id": "soo-poe",
+          "label": "Stop & Tie Off Inside Poe Lock",
+          "kind": "lock_moor",
+          "lockId": "poe",
+          "holdSeconds": 4
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 840,
+        "minHullIntegrity": 92,
+        "onLockGateStrike": true,
+        "onGrounding": true,
+        "onBreakupOrSink": true
+      }
+    },
+    {
+      "id": "hawser-tow-rough-water-rescue",
+      "title": "90 m Hawser Tow: Chicago Breakwall Rescue",
+      "subtitle": "Lake Michigan · Beam Sea & Hawser Control",
+      "briefing": "Steer the Mackinac + Superior 90 m hawser tow through choppy Lake Michigan beam seas, thread the south breakwall entrance gap, and settle the loaded barge cleanly in the Inner Harbor.",
+      "difficulty": 4,
+      "lake": "michigan",
+      "vesselChoiceId": "hawser-mackinac",
+      "loadId": "loaded",
+      "waterLevelM": 0.3,
+      "weather": {
+        "presetId": "gale",
+        "waveSeed": 20261103,
+        "override": {
+          "hsM": 2.3,
+          "tpS": 7.0,
+          "windKn": 30,
+          "windFromDeg": 35,
+          "gustFactor": 1.25
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "dusk",
+        "visibility": "haze"
+      },
+      "spawn": {
+        "lat": 41.8905,
+        "lon": -87.5735,
+        "headingDeg": 262,
+        "speedKn": 5.0,
+        "initialThrottle": 0.4
+      },
+      "scoringProfile": "tow",
+      "parTimeS": 480,
+      "minPossibleTimeS": 90,
+      "objectives": [
+        {
+          "id": "chi-gap",
+          "label": "Thread Exterior Breakwall South Gap",
+          "kind": "waypoint_gate",
+          "lat": 41.88642,
+          "lon": -87.59008,
+          "headingDeg": 268,
+          "halfWidthM": 85
+        },
+        {
+          "id": "chi-deliver",
+          "label": "Settle Barge in Inner Harbor Basin (<= 1.0 kn)",
+          "kind": "hawser_deliver",
+          "requiredCoupling": "hawser",
+          "target": {
+            "lat": 41.8886,
+            "lon": -87.6002
+          },
+          "radiusM": 140,
+          "maxSpeedKn": 1.0,
+          "holdSeconds": 3
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 960,
+        "minHullIntegrity": 85,
+        "onCouplingPart": true,
+        "maxDisconnectedS": 8,
+        "onGrounding": true,
+        "onBreakupOrSink": true
+      }
+    },
+    {
+      "id": "mark-v-channel-sprint",
+      "title": "Mark V Detroit River Traffic Slalom",
+      "subtitle": "Detroit River · 50 kt Planing Sprint",
+      "briefing": "Run the 82 ft Mark V SOC planing craft upbound past scripted laker traffic beneath the Gordie Howe and Ambassador bridges, threading Fleming Channel to Windmill Point.",
+      "difficulty": 2,
+      "lake": "stclair",
+      "vesselChoiceId": "mark-v-soc",
+      "loadId": "loaded",
+      "waterLevelM": 0,
+      "weather": {
+        "presetId": "moderate",
+        "waveSeed": 20260808,
+        "override": {
+          "hsM": 0.75,
+          "tpS": 3.8,
+          "windKn": 18,
+          "windFromDeg": 230
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "day",
+        "visibility": "clear"
+      },
+      "spawn": {
+        "lat": 42.279,
+        "lon": -83.1045,
+        "headingDeg": 28,
+        "speedKn": 22.0,
+        "initialThrottle": 0.7
+      },
+      "scriptedTraffic": [
+        {
+          "id": "downbound-fitz",
+          "defId": "edmund-fitzgerald",
+          "spawn": {
+            "lat": 42.301,
+            "lon": -83.084,
+            "headingDeg": 218,
+            "speedKn": 9.5
+          },
+          "waypoints": [
+            { "lat": 42.2876, "lon": -83.0979 },
+            { "lat": 42.272, "lon": -83.109 }
+          ]
+        },
+        {
+          "id": "upbound-tregurtha",
+          "defId": "paul-r-tregurtha",
+          "spawn": {
+            "lat": 42.316,
+            "lon": -83.06,
+            "headingDeg": 64,
+            "speedKn": 8.5
+          },
+          "waypoints": [
+            { "lat": 42.3275, "lon": -83.0106 },
+            { "lat": 42.3543, "lon": -82.9319 }
+          ]
+        },
+        {
+          "id": "downbound-huron",
+          "defId": "huron-carrier",
+          "spawn": {
+            "lat": 42.336,
+            "lon": -82.968,
+            "headingDeg": 245,
+            "speedKn": 9.5
+          },
+          "waypoints": [
+            { "lat": 42.3275, "lon": -83.0106 },
+            { "lat": 42.3161, "lon": -83.0619 }
+          ]
+        }
+      ],
+      "scoringProfile": "transit",
+      "parTimeS": 510,
+      "minPossibleTimeS": 180,
+      "objectives": [
+        {
+          "id": "gordie-howe",
+          "label": "Clear Gordie Howe Bridge Span (>= 20 kn)",
+          "kind": "waypoint_gate",
+          "lat": 42.28761,
+          "lon": -83.09793,
+          "headingDeg": 30,
+          "halfWidthM": 140,
+          "minSpeedKn": 20
+        },
+        {
+          "id": "ambassador",
+          "label": "Clear Ambassador Bridge Span (>= 25 kn)",
+          "kind": "waypoint_gate",
+          "lat": 42.31187,
+          "lon": -83.07402,
+          "headingDeg": 40,
+          "halfWidthM": 140,
+          "minSpeedKn": 25
+        },
+        {
+          "id": "belle-isle",
+          "label": "Thread Belle Isle Fleming Channel (>= 25 kn)",
+          "kind": "waypoint_gate",
+          "lat": 42.3275,
+          "lon": -83.01062,
+          "headingDeg": 78,
+          "halfWidthM": 150,
+          "minSpeedKn": 25
+        },
+        {
+          "id": "windmill-pt",
+          "label": "Cross Windmill Point Finish Line (>= 25 kn)",
+          "kind": "waypoint_gate",
+          "lat": 42.35427,
+          "lon": -82.93186,
+          "headingDeg": 65,
+          "halfWidthM": 180,
+          "minSpeedKn": 25
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 900,
+        "minHullIntegrity": 95,
+        "onGrounding": true,
+        "onBreakupOrSink": true
+      }
+    }
+  ]
+}

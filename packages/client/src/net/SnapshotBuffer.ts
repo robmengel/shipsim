@@ -87,6 +87,16 @@ export class SnapshotBuffer {
         draft: lerp(p.draft, c.draft, t),
         thruster: lerp(p.thruster, c.thruster, t),
         rudder: c.rudder.map((r, i) => lerp(p.rudder[i] ?? r, r, t)),
+        ...(c.searchlightYawRad !== undefined || p.searchlightYawRad !== undefined
+          ? {
+              searchlightYawRad: lerpAngle(p.searchlightYawRad ?? 0, c.searchlightYawRad ?? 0, t),
+            }
+          : {}),
+        ...(c.searchlightPitchRad !== undefined || p.searchlightPitchRad !== undefined
+          ? {
+              searchlightPitchRad: lerp(p.searchlightPitchRad ?? 0, c.searchlightPitchRad ?? 0, t),
+            }
+          : {}),
       };
     });
   }

@@ -1052,6 +1052,30 @@ export class ChartOverlay {
       this.drawBerthsOverlay(ctx, this.geo, world?.harbor, toPx, pxPerM, rangeKm, world?.contracts?.active);
     }
 
+    if (world?.challenge?.activeGate) {
+      const g = world.challenge.activeGate;
+      const rad = (g.headingDeg * Math.PI) / 180;
+      const stbdE = Math.cos(rad);
+      const stbdN = -Math.sin(rad);
+      const [gx0, gy0] = toPx(g.east - stbdE * g.halfWidthM, g.north - stbdN * g.halfWidthM);
+      const [gx1, gy1] = toPx(g.east + stbdE * g.halfWidthM, g.north + stbdN * g.halfWidthM);
+      const [gcx, gcy] = toPx(g.east, g.north);
+      ctx.save();
+      ctx.strokeStyle = g.kind === 'haven' ? '#58efaa' : '#ffd257';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(gx0, gy0);
+      ctx.lineTo(gx1, gy1);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = g.kind === 'haven' ? '#58efaa' : '#ffd257';
+      ctx.beginPath();
+      ctx.arc(gcx, gcy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Breadcrumb trail
     if (this.trail.length >= 2) {
       ctx.save();
