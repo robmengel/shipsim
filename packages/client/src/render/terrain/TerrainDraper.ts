@@ -78,9 +78,10 @@ export class TerrainDraper {
 
   private poolLift(east: number, north: number): number {
     if (!this.poolSplit) return 0;
-    const s = east * this.poolSplit.axisE + north * this.poolSplit.axisN;
+    if (this.poolSplit.evalSurfaceY) return this.poolSplit.evalSurfaceY(east, north);
+    const s = east * (this.poolSplit.axisE ?? 1) + north * (this.poolSplit.axisN ?? 0);
     const u = Math.max(0, Math.min(1, (25 - s) / 50));
-    return this.poolSplit.upperElevM * u * u * (3 - 2 * u);
+    return (this.poolSplit.upperElevM ?? 0) * u * u * (3 - 2 * u);
   }
 
   private colIndex(e: number): number {

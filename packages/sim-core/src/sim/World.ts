@@ -27,6 +27,7 @@ import { computeVesselWakeSource, type VesselWakeSource } from './hydro/WakePhys
 import { CHICAGO_LOCK_CONFIG } from './locks/ChicagoLockSpec';
 import { LockSystem, type LockVesselPose } from './locks/LockSystem';
 import { SOO_LOCK_CONFIG } from './locks/SooLocksSpec';
+import { WELLAND_LOCK_CONFIG } from './locks/WellandLocksSpec';
 import { NpcManager, type NpcWorldHost } from './npc/NpcManager';
 import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { applyLoadCondition } from './vessel/Loading';
@@ -56,6 +57,8 @@ function copyVesselRuntime(dst: Vessel, src: Vessel): void {
   dst.searchlightOn = src.searchlightOn;
   dst.searchlightYawRad = src.searchlightYawRad;
   dst.searchlightPitchRad = src.searchlightPitchRad;
+  dst.submergeCommand = src.submergeCommand;
+  dst.submergeDepthM = src.submergeDepthM;
 }
 
 export class World implements NpcWorldHost {
@@ -104,7 +107,9 @@ export class World implements NpcWorldHost {
         ? new LockSystem(SOO_LOCK_CONFIG)
         : lake === 'michigan'
           ? new LockSystem(CHICAGO_LOCK_CONFIG)
-          : null;
+          : lake === 'welland'
+            ? new LockSystem(WELLAND_LOCK_CONFIG)
+            : null;
     this.berthSystem = new BerthSystem(lake, this.geo);
   }
 
@@ -757,6 +762,12 @@ export class World implements NpcWorldHost {
     v.searchlightOn = searchlightOn;
   }
 
+  setSubmerge(id: string, active: boolean): void {
+    const v = this.units.get(id)?.tug ?? this.vessels.get(id);
+    if (!v) return;
+    v.submergeCommand = Boolean(active && v.def.submersible);
+  }
+
   setSearchlightAim(id: string, yawRad: number, pitchRad: number): void {
     const v = this.units.get(id)?.tug ?? this.vessels.get(id);
     if (!v) return;
@@ -805,7 +816,7 @@ export class World implements NpcWorldHost {
       if (!target) continue;
       const cargoSnap = this.cargoSystem.snapshotForActor(aid, target.vessel, this.berthSystem);
       const mooredBerthId = this.berthSystem.getMooredBerthIdForActor(aid);
-      let inLockComplexId: 'soo' | 'chicago' | null = null;
+      let inLockComplexId: 'soo' | 'chicago' | 'welland' | null = null;
       if (this.lockSystem) {
         const lSnap = this.lockSystem.snapshotForActor(aid, this.actorLockPoses(aid));
         if (lSnap.clearance?.insideChamber) {

@@ -4,8 +4,8 @@ from pathlib import Path
 
 
 def _dedup_enc(cells: tuple[str, ...]) -> tuple[str, ...]:
-    us4 = tuple(dict.fromkeys(c for c in cells if c.startswith("US4")))
-    us5 = tuple(dict.fromkeys(c for c in cells if c.startswith("US5")))
+    us4 = tuple(dict.fromkeys(c for c in cells if c.startswith(("US4", "CA4"))))
+    us5 = tuple(dict.fromkeys(c for c in cells if c.startswith(("US5", "CA5"))))
     return us4 + us5
 
 
@@ -298,6 +298,7 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US5BUFIC",
         )
     ),
+    "welland": _dedup_enc(("CA573010",)) if (Path(__file__).resolve().parent / "raw" / "enc" / "ENC_ROOT" / "CA573010" / "CA573010.000").exists() else (),
 }
 
 ALL_ENC_CELLS: tuple[str, ...] = _dedup_enc(tuple(c for lake_cells in LAKE_ENC_CELLS.values() for c in lake_cells))
@@ -310,6 +311,17 @@ PORT_SHORELINE_BOXES: dict[str, tuple[dict[str, object], ...]] = {
         {"id": "erie-toledo-detroit", "source": "enc", "west": -83.57, "south": 41.61, "east": -82.98, "north": 42.10},
         {"id": "erie-cleveland", "source": "enc", "west": -81.88, "south": 41.45, "east": -81.55, "north": 41.64},
         {"id": "erie-buffalo", "source": "enc", "west": -79.05, "south": 42.75, "east": -78.80, "north": 42.98},
+        {
+            "id": "erie-port-colborne",
+            "source": "osm",
+            "west": -79.285,
+            "south": 42.845,
+            "east": -79.220,
+            "north": 42.905,
+            "osm_lake_name": "Lake Erie",
+            "osm_relation_id": 4039900,
+            "osm_harbor_boxes": [(-79.270, 42.855, -79.230, 42.905)],
+        },
     ),
     "huron": (
         {"id": "huron-port-huron", "source": "enc", "west": -82.52, "south": 42.90, "east": -82.28, "north": 43.18},
@@ -356,10 +368,10 @@ PORT_SHORELINE_BOXES: dict[str, tuple[dict[str, object], ...]] = {
         {
             "id": "ontario-welland",
             "source": "osm",
-            "west": -79.32,
-            "south": 43.18,
-            "east": -79.12,
-            "north": 43.30,
+            "west": -79.260,
+            "south": 43.210,
+            "east": -79.180,
+            "north": 43.265,
             "osm_lake_name": "Lake Ontario",
             "osm_relation_id": 1206310,
             "osm_harbor_boxes": [(-79.255, 43.210, -79.190, 43.255)],
@@ -374,6 +386,27 @@ PORT_SHORELINE_BOXES: dict[str, tuple[dict[str, object], ...]] = {
             "osm_lake_name": "Lake Ontario",
             "osm_relation_id": 1206310,
             "osm_harbor_boxes": [(-76.530, 44.205, -76.465, 44.238)],
+        },
+    ),
+    "welland": (
+        {
+            "id": "welland-corridor",
+            "source": "osm",
+            "west": -79.295,
+            "south": 42.835,
+            "east": -79.165,
+            "north": 43.265,
+            "osm_lake_name": "Welland Canal",
+            "osm_relation_id": 1206310,
+            "osm_extra_relation_ids": [4039900, 3794578, 1726697],
+            "osm_harbor_boxes": [
+                (-79.255, 43.210, -79.190, 43.255),
+                (-79.225, 43.150, -79.180, 43.212),
+                (-79.215, 43.110, -79.175, 43.152),
+                (-79.225, 43.020, -79.185, 43.112),
+                (-79.245, 42.930, -79.205, 43.022),
+                (-79.270, 42.855, -79.230, 42.932),
+            ],
         },
     ),
 }

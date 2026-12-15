@@ -5,6 +5,7 @@ import {
   ChallengeEvaluator,
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
+  FLAG_SUBMERGE,
   OP_CONTROL_INTENT,
   couplingSnapshotToWireRecord,
   decodeControlIntent,
@@ -209,6 +210,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
         (intent.flags & FLAG_HORN_ACTIVE) !== 0,
         (intent.flags & FLAG_SEARCHLIGHT_ON) !== 0,
       );
+      world?.setSubmerge(PLAYER_ID, (intent.flags & FLAG_SUBMERGE) !== 0);
     }
     return;
   }
@@ -372,6 +374,9 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
             msg.hornActive ?? cur?.hornActive ?? false,
             msg.searchlightOn ?? cur?.searchlightOn ?? false,
           );
+        }
+        if (msg.submergeActive !== undefined) {
+          world?.setSubmerge(vid, msg.submergeActive);
         }
         break;
       }

@@ -1,5 +1,6 @@
 // Deterministic seeded Great Lakes cargo contract generator & origin-berth ballast dispatch solver.
 
+import type { LockComplexId } from '../../shared/types';
 import type { SpawnSpec } from '../../shared/messages';
 import { DEG } from '../../shared/units';
 import { clamp } from '../core/math';
@@ -24,7 +25,7 @@ interface ContractTemplate {
   originBerthId: string;
   destBerthId: string;
   routeLakes: LakeId[];
-  requiresLockage: ('soo' | 'chicago')[];
+  requiresLockage: LockComplexId[];
   distanceNm: number;
   draftTier: ContractDraftTier;
   targetDraftFactor: number;
@@ -203,6 +204,63 @@ const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     targetDraftFactor: 0.95,
     advisoryMinWaterFt: 0,
   },
+  // Welland Canal & Lake Ontario Seawaymax Voyages (<= 225.55 m LOA)
+  {
+    id: 'port-colborne-toronto-grain',
+    title: 'Seaway Grain Shuttle: Port Colborne → Toronto',
+    category: 'short',
+    commodityId: 'grain',
+    originBerthId: 'port-colborne-grain',
+    destBerthId: 'toronto-redpath-bulk',
+    routeLakes: ['erie', 'welland', 'ontario'],
+    requiresLockage: ['welland'],
+    distanceNm: 54,
+    draftTier: 'standard',
+    targetDraftFactor: 0.98,
+    advisoryMinWaterFt: 0,
+  },
+  {
+    id: 'toledo-toronto-seaway-coal',
+    title: 'Welland Seaway Coal Run: Toledo → Toronto',
+    category: 'long',
+    commodityId: 'coal',
+    originBerthId: 'toledo-csx-coal',
+    destBerthId: 'toronto-redpath-bulk',
+    routeLakes: ['erie', 'welland', 'ontario'],
+    requiresLockage: ['welland'],
+    distanceNm: 265,
+    draftTier: 'standard',
+    targetDraftFactor: 0.98,
+    advisoryMinWaterFt: 0,
+  },
+  {
+    id: 'calcite-thorold-stone',
+    title: 'Escarpment Fluxstone: Calcite → Thorold Wharf 10',
+    category: 'long',
+    commodityId: 'limestone',
+    originBerthId: 'huron-calcite-stone',
+    destBerthId: 'welland-wharf-10-thorold',
+    routeLakes: ['huron', 'stclair', 'erie', 'welland'],
+    requiresLockage: ['welland'],
+    distanceNm: 385,
+    draftTier: 'heavy_draft',
+    targetDraftFactor: 1.04,
+    advisoryMinWaterFt: 0.5,
+  },
+  {
+    id: 'duluth-toronto-seaway-grain',
+    title: 'Full-Seaway Grain Run: Duluth → Toronto',
+    category: 'long',
+    commodityId: 'grain',
+    originBerthId: 'duluth-chs-grain',
+    destBerthId: 'toronto-redpath-bulk',
+    routeLakes: ['superior', 'soo', 'huron', 'stclair', 'erie', 'welland', 'ontario'],
+    requiresLockage: ['soo', 'welland'],
+    distanceNm: 910,
+    draftTier: 'standard',
+    targetDraftFactor: 0.95,
+    advisoryMinWaterFt: 0,
+  },
 ];
 
 function hashString(s: string): number {
@@ -235,7 +293,7 @@ function shuffleWithRng<T>(items: readonly T[], rng: () => number): T[] {
   return out;
 }
 
-/** Generates a deterministic contract board (3 short shuttles + 4 multi-lake runs, >= 2 heavy_draft). */
+/** Generates a deterministic contract board covering compatible short shuttles and multi-lake runs (>= 2 heavy_draft prioritized). */
 export function generateContractBoard(
   seed: number,
   vesselDefId: string,
@@ -253,6 +311,8 @@ export function generateContractBoard(
     if (!origin || !dest) continue;
     if (!origin.loads.includes(tpl.commodityId) || !dest.unloads.includes(tpl.commodityId)) continue;
     if (vesselLoaM > Math.min(origin.maxLoaM, dest.maxLoaM)) continue;
+    // Seawaymax LOA limit (740 ft / 225.55 m) excludes 1,000-footers from Welland Canal contracts.
+    if (tpl.requiresLockage.includes('welland') && vesselLoaM > 225.55) continue;
 
     compatible.push({
       tpl,
@@ -285,17 +345,16 @@ export function generateContractBoard(
     rng,
   );
 
-  // Prioritize including at least 2 heavy_draft runs when picking up to 4 long voyages.
+  // Prioritize including at least 2 heavy_draft runs at the top of the long-voyage section.
   const heavyLongs = longs.filter((c) => c.spec.draftTier === 'heavy_draft');
   const stdLongs = longs.filter((c) => c.spec.draftTier === 'standard');
-  const pickedLongs: CargoContractSpec[] = [];
-  for (const c of heavyLongs.slice(0, 2)) pickedLongs.push(c.spec);
-  for (const c of [...stdLongs, ...heavyLongs.slice(2)]) {
-    if (pickedLongs.length >= 4) break;
-    pickedLongs.push(c.spec);
-  }
+  const pickedLongs: CargoContractSpec[] = [
+    ...heavyLongs.slice(0, 2).map((c) => c.spec),
+    ...stdLongs.map((c) => c.spec),
+    ...heavyLongs.slice(2).map((c) => c.spec),
+  ];
 
-  const pickedShorts = shorts.slice(0, 3).map((c) => c.spec);
+  const pickedShorts = shorts.map((c) => c.spec);
   return [...pickedShorts, ...pickedLongs];
 }
 

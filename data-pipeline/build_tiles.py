@@ -14,13 +14,14 @@ import rasterio
 from shapely import contains_xy, from_wkb
 
 from enc_config import ENC_CELLS, ENC_ROOT, LAKE_ENC_CELLS
+from fetch_bathymetry import NONNA_RAW_DIR
 from fetch_dem import DEM_RAW_DIR, dem_tile_name, required_dem_tiles_for_bounds
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 OUT_ROOT = ROOT / "public" / "data" / "bathymetry"
 
-LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario", "welland")
 LAKE_SPECS: dict[str, dict] = {
     "stclair": {
         "dataset": "erie",
@@ -54,6 +55,15 @@ LAKE_SPECS: dict[str, dict] = {
     },
     "superior": {"dataset": "superior"},
     "ontario": {"dataset": "ontario"},
+    "welland": {
+        "dataset": "ontario",
+        "north": 43.28,
+        "south": 42.83,
+        "west": -79.31,
+        "east": -79.15,
+        "keep_all_tiles": True,
+        "welland_postprocess": True,
+    },
 }
 
 LAKE_INSETS: dict[str, tuple[dict[str, object], ...]] = {
@@ -91,6 +101,56 @@ LAKE_INSETS: dict[str, tuple[dict[str, object], ...]] = {
             "west": -83.550,
             "east": -83.445,
             "factor": 6,
+        },
+        {
+            "id": "port-colborne",
+            "south": 42.840,
+            "north": 42.900,
+            "west": -79.280,
+            "east": -79.225,
+            "factor": 6,
+            "nonna": ("welland_south",),
+        },
+    ),
+    "ontario": (
+        {
+            "id": "port-weller",
+            "south": 43.210,
+            "north": 43.265,
+            "west": -79.245,
+            "east": -79.195,
+            "factor": 6,
+            "nonna": ("welland_north",),
+        },
+    ),
+    "welland": (
+        {
+            "id": "welland-north",
+            "south": 43.145,
+            "north": 43.260,
+            "west": -79.245,
+            "east": -79.180,
+            "factor": 6,
+            "nonna": ("welland_north",),
+        },
+        {
+            "id": "welland-escarpment",
+            "south": 43.105,
+            "north": 43.150,
+            "west": -79.210,
+            "east": -79.175,
+            "factor": 6,
+            "nonna": ("welland_north", "welland_mid"),
+        },
+        {
+            "id": "welland-south",
+            "dataset": "erie",
+            "south": 42.845,
+            "north": 42.920,
+            "west": -79.275,
+            "east": -79.225,
+            "factor": 6,
+            "nonna": ("welland_south",),
         },
     ),
     "michigan": (
@@ -142,9 +202,100 @@ LAKE_INSETS: dict[str, tuple[dict[str, object], ...]] = {
 TILE_SIZE = 256
 STCLAIR_GRID_FACTOR = 3  # Resample 3-arc-second NOAA data to 1-arc-second ENC raster spacing.
 SOO_GRID_FACTOR = 3      # Resample 3-arc-second NOAA data to 1-arc-second US5 ENC spacing.
+WELLAND_GRID_FACTOR = 3  # Resample 3-arc-second base grid to 1-arc-second canal spacing.
 NODATA_INT16 = -32768
 COAST_MARGIN_CELLS = 48  # ~4 km coastal land buffer around water
 OMITTED_ELEVATION = 15.0
+
+# Welland Canal shipping fairway centerline (Port Colborne -> Welland By-Pass -> Thorold -> Port Weller, OSM rel/7762554)
+WELLAND_SOUTH_TO_LOCK7_WAYPOINTS: list[tuple[float, float]] = [
+    (42.84500, -79.25750),
+    (42.86200, -79.25250),
+    (42.87630, -79.24877),
+    (42.88074, -79.24869),
+    (42.88918, -79.24857),
+    (42.89468, -79.24720),
+    (42.90093, -79.24556),
+    (42.90319, -79.24526),
+    (42.91598, -79.24233),
+    (42.92895, -79.23943),
+    (42.94020, -79.23587),
+    (42.96578, -79.22575),
+    (42.98789, -79.21764),
+    (43.01190, -79.21297),
+    (43.02087, -79.21205),
+    (43.03519, -79.21255),
+    (43.04900, -79.21258),
+    (43.06646, -79.21180),
+    (43.08203, -79.20964),
+    (43.09367, -79.20774),
+    (43.10043, -79.20414),
+    (43.11008, -79.19826),
+    (43.11678, -79.19546),
+    (43.12182, -79.19418),
+    (43.12487, -79.19347),
+    (43.12915, -79.19291),
+]
+WELLAND_FLIGHT_WEST_WAYPOINTS: list[tuple[float, float]] = [
+    (43.12915, -79.19291),
+    (43.13024, -79.19304),
+    (43.13516, -79.19267),
+    (43.13751, -79.19249),
+    (43.13893, -79.19215),
+]
+WELLAND_FLIGHT_EAST_WAYPOINTS: list[tuple[float, float]] = [
+    (43.12915, -79.19291),
+    (43.13022, -79.19251),
+    (43.13514, -79.19214),
+    (43.13750, -79.19197),
+    (43.13893, -79.19215),
+]
+WELLAND_LOCK4_TO_ONTARIO_WAYPOINTS: list[tuple[float, float]] = [
+    (43.13893, -79.19215),
+    (43.14186, -79.19195),
+    (43.15157, -79.19277),
+    (43.15414, -79.19348),
+    (43.15695, -79.19387),
+    (43.16870, -79.19542),
+    (43.17916, -79.19644),
+    (43.18528, -79.19791),
+    (43.19193, -79.20177),
+    (43.19459, -79.20337),
+    (43.20218, -79.20742),
+    (43.21523, -79.21258),
+    (43.21924, -79.21415),
+    (43.22690, -79.21693),
+    (43.23751, -79.21668),
+    (43.24506, -79.21666),
+    (43.26200, -79.21700),
+]
+WELLAND_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
+    *WELLAND_SOUTH_TO_LOCK7_WAYPOINTS,
+    *WELLAND_FLIGHT_WEST_WAYPOINTS[1:],
+    *WELLAND_LOCK4_TO_ONTARIO_WAYPOINTS[1:],
+]
+
+# Exact Welland Lock step planes (lat, lon, downbound_hdg_deg, delta_m) matching WellandLocksSpec.ts
+WELLAND_STEPS: tuple[tuple[float, float, float, float], ...] = (
+    (43.217430, -79.213444, 344.36, 14.20),  # Lock 1
+    (43.193037, -79.202451, 337.03, 14.20),  # Lock 2
+    (43.155354, -79.193649, 354.49, 14.20),  # Lock 3
+    (43.136367, -79.192313, 3.16, 14.20),   # Flight Lock 4
+    (43.134015, -79.192490, 3.12, 14.20),   # Flight Lock 5
+    (43.131556, -79.192675, 3.16, 14.20),   # Flight Lock 6
+    (43.123029, -79.193870, 10.86, 13.80),  # Lock 7
+    (42.898900, -79.246013, 9.35, 0.30),    # Guard Lock 8
+)
+
+WELLAND_LOCK_SLOTS: tuple[tuple[float, float, float, float, float, float], ...] = (
+    # (lat, lon, hdg_deg, half_len_m, t_center_m, half_wid_m)
+    (43.217430, -79.213444, 344.36, 155.0, 0.0, 16.0),
+    (43.193037, -79.202451, 337.03, 155.0, 0.0, 16.0),
+    (43.155354, -79.193649, 354.49, 155.0, 0.0, 16.0),
+    (43.134015, -79.192490, 3.15, 430.0, 0.0, 42.0),   # Flight Locks 4-5-6 twin complex
+    (43.123029, -79.193870, 10.86, 155.0, 0.0, 16.0),
+    (42.898900, -79.246013, 9.35, 255.0, 0.0, 16.0),   # Guard Lock 8
+)
 
 # Upbound (East -> West) St. Marys River / Soo Locks shipping channel waypoints (traced from US5MI7* ENC DRGARE)
 SOO_EAST_CHANNEL_WAYPOINTS: list[tuple[float, float]] = [
@@ -611,6 +762,151 @@ def postprocess_erie_maumee_channel(
     return out
 
 
+def welland_pool_surface_y(lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+    """Compute local Welland Canal pool elevation above Lake Ontario LWD (0.0..+99.30 m)."""
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    lat0, lon0 = 43.05, -79.22
+    cos0 = math.cos(lat0 * d2r)
+    east = (lons - lon0) * d2r * r_earth * cos0
+    north = (lats - lat0) * d2r * r_earth
+    elev = np.zeros_like(east, dtype=np.float64)
+    for s_lat, s_lon, hdg_deg, delta_m in WELLAND_STEPS:
+        oe = (s_lon - lon0) * d2r * r_earth * cos0
+        on = (s_lat - lat0) * d2r * r_earth
+        rad = hdg_deg * d2r
+        s = (east - oe) * math.sin(rad) + (north - on) * math.cos(rad)
+        elev += np.where(s < 0.0, delta_m, 0.0)
+    return elev
+
+
+def apply_nonna10_bathymetry(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+    names: tuple[str, ...],
+) -> np.ndarray:
+    """Blend CHS NONNA-10 10m soundings (referenced to local Chart Datum) into grid."""
+    rows, cols = sub.shape
+    out = sub.copy()
+    for name in names:
+        tif_path = NONNA_RAW_DIR / f"{name}.tif"
+        if not tif_path.exists():
+            continue
+        with rasterio.open(tif_path) as src:
+            b = src.bounds
+            r0 = max(0, int(math.floor((ul_lat - b.top) / ydim)))
+            r1 = min(rows - 1, int(math.ceil((ul_lat - b.bottom) / ydim)))
+            c0 = max(0, int(math.floor((b.left - ul_lon) / xdim)))
+            c1 = min(cols - 1, int(math.ceil((b.right - ul_lon) / xdim)))
+            if r1 < r0 or c1 < c0:
+                continue
+            arr = src.read(1).astype(np.float32)
+            src_nd = src.nodata
+            bad = ~np.isfinite(arr) | (arr <= -1000.0) | (arr >= 1000.0)
+            if src_nd is not None and math.isfinite(float(src_nd)):
+                bad |= arr == float(src_nd)
+            arr[bad] = np.nan
+
+            t = src.transform
+            px_h, px_w = arr.shape
+            pt_lats = ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * ydim
+            pt_lons = ul_lon + np.arange(c0, c1 + 1, dtype=np.float64)[None, :] * xdim
+            in_b = (pt_lats >= b.bottom) & (pt_lats <= b.top) & (pt_lons >= b.left) & (pt_lons <= b.right)
+            fr = np.clip((pt_lats - t.f) / t.e, 0.0, px_h - 1.0001)
+            fc = np.clip((pt_lons - t.c) / t.a, 0.0, px_w - 1.0001)
+            ri = np.rint(fr).astype(np.int32)
+            ci = np.rint(fc).astype(np.int32)
+            sampled = arr[ri, ci]
+            ok = in_b & np.isfinite(sampled) & (sampled < 0.0)
+            if ok.any():
+                patch = out[r0 : r1 + 1, c0 : c1 + 1]
+                patch[ok] = np.where(patch[ok] == nodata, sampled[ok], np.minimum(patch[ok], sampled[ok]))
+    return out
+
+
+def stamp_welland_canal_and_locks(
+    sub: np.ndarray,
+    ul_lat: float,
+    ul_lon: float,
+    ydim: float,
+    xdim: float,
+    nodata: float,
+    include_locks: bool = True,
+) -> np.ndarray:
+    """Guarantee continuous 27-ft+ Seaway fairway & 30-ft lock chamber slots along the Welland Canal."""
+    rows, cols = sub.shape
+    out = sub.copy()
+    valid = out != nodata
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    lat0, lon0 = 43.05, -79.22
+    cos_lat0 = math.cos(lat0 * d2r)
+    lats = ul_lat - np.arange(rows, dtype=np.float64)[:, None] * ydim
+    lons = ul_lon + np.arange(cols, dtype=np.float64)[None, :] * xdim
+    east = (lons - lon0) * d2r * r_earth * cos_lat0
+    north = (lats - lat0) * d2r * r_earth
+
+    carve_channel_polyline(
+        out,
+        valid,
+        east,
+        north,
+        WELLAND_SOUTH_TO_LOCK7_WAYPOINTS,
+        half_width_m=42.0,
+        shoulder_m=22.0,
+        target_depth_m=8.5,
+        lat0=lat0,
+        lon0=lon0,
+        cos_lat0=cos_lat0,
+        fill_nodata_core=True,
+    )
+    carve_channel_polyline(
+        out,
+        valid,
+        east,
+        north,
+        WELLAND_LOCK4_TO_ONTARIO_WAYPOINTS,
+        half_width_m=42.0,
+        shoulder_m=22.0,
+        target_depth_m=8.5,
+        lat0=lat0,
+        lon0=lon0,
+        cos_lat0=cos_lat0,
+        fill_nodata_core=True,
+    )
+    for wp in (WELLAND_FLIGHT_WEST_WAYPOINTS, WELLAND_FLIGHT_EAST_WAYPOINTS):
+        carve_channel_polyline(
+            out,
+            valid,
+            east,
+            north,
+            wp,
+            half_width_m=15.0,
+            shoulder_m=6.0,
+            target_depth_m=9.14,
+            lat0=lat0,
+            lon0=lon0,
+            cos_lat0=cos_lat0,
+            fill_nodata_core=True,
+        )
+
+    if include_locks:
+        for s_lat, s_lon, hdg_deg, half_len, t_c, half_wid in WELLAND_LOCK_SLOTS:
+            oe = (s_lon - lon0) * d2r * r_earth * cos_lat0
+            on = (s_lat - lat0) * d2r * r_earth
+            rad = hdg_deg * d2r
+            s = (east - oe) * math.sin(rad) + (north - on) * math.cos(rad)
+            t = (east - oe) * math.cos(rad) - (north - on) * math.sin(rad)
+            slot = valid & (np.abs(s) <= half_len) & (np.abs(t - t_c) <= half_wid)
+            out[slot] = -9.14
+
+    return out
+
+
 def local_lwd_grid(lake: str, lats_1d: np.ndarray) -> np.ndarray:
     """Return IGLD85 Low Water Datum elevation (meters above sea level) by latitude for non-Soo lakes."""
     if lake == "superior":
@@ -659,6 +955,23 @@ def apply_copernicus_dem(
         # Keep engineered Soo Locks islands/seawalls flush with 3D lock models
         engineered = (soo_s >= -650.0) & (soo_s <= 650.0) & (soo_t >= -470.0) & (soo_t <= 310.0)
         land_mask[engineered] = False
+    elif lake == "welland":
+        d2r = math.pi / 180.0
+        r_earth = 6_371_000.0
+        lat0_w, lon0_w = 43.05, -79.22
+        cos_w = math.cos(lat0_w * d2r)
+        lats_all = ul_lat - np.arange(rows, dtype=np.float64)[:, None] * ydim
+        lons_all = ul_lon + np.arange(cols, dtype=np.float64)[None, :] * xdim
+        east_w = (lons_all - lon0_w) * d2r * r_earth * cos_w
+        north_w = (lats_all - lat0_w) * d2r * r_earth
+        for s_lat, s_lon, hdg_deg, half_len, t_c, _ in WELLAND_LOCK_SLOTS:
+            oe = (s_lon - lon0_w) * d2r * r_earth * cos_w
+            on = (s_lat - lat0_w) * d2r * r_earth
+            rad = hdg_deg * d2r
+            s = (east_w - oe) * math.sin(rad) + (north_w - on) * math.cos(rad)
+            t = (east_w - oe) * math.cos(rad) - (north_w - on) * math.sin(rad)
+            engineered = (np.abs(s) <= half_len + 25.0) & (np.abs(t - t_c) <= 55.0)
+            land_mask[engineered] = False
 
     south_bound = ul_lat - (rows - 1) * ydim
     east_bound = ul_lon + (cols - 1) * xdim
@@ -733,6 +1046,8 @@ def apply_copernicus_dem(
 
             if lake == "soo" and soo_s is not None:
                 local_lwd = np.where(soo_s[pt_rows, pt_cols] < 0.0, 183.20, 176.80)
+            elif lake == "welland":
+                local_lwd = 74.20 + welland_pool_surface_y(pt_lats, pt_lons)
             else:
                 local_lwd = local_lwd_grid(lake, pt_lats)
 
@@ -946,9 +1261,9 @@ def apply_enc_chart_data(
         lat_grid = g_ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * g_ydim
         return r0, r1, c0, c1, contains_xy(geometry, lon_grid, lat_grid)
 
-    # Process coarse US4 cells completely before detailed US5 harbor cells so US4 LNDARE
-    # cannot overwrite narrow US5 canals/coves while LNDARE stays authoritative within each scale.
-    for scale_prefix in ("US4", "US5"):
+    # Process coarse US4/CA4 cells completely before detailed US5/CA5 harbor cells so coarse LNDARE
+    # cannot overwrite narrow harbor canals/coves while LNDARE stays authoritative within each scale.
+    for scale_prefixes in (("US4", "CA4"), ("US5", "CA5")):
         layers: dict[str, list[tuple[str, object, dict[str, object]]]] = {
             "DEPARE": [],
             "LNDARE": [],
@@ -957,7 +1272,7 @@ def apply_enc_chart_data(
             "SOUNDG": [],
         }
         for cell in cells:
-            if not cell.startswith(scale_prefix):
+            if not cell.startswith(scale_prefixes):
                 continue
             path = ENC_ROOT / cell / f"{cell}.000"
             if not path.exists():
@@ -999,7 +1314,7 @@ def apply_enc_chart_data(
                     sr0, sr1, sc0, sc1, smask = sub_cells
                     sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
 
-        reach_max_depths = _compute_us5_reach_max_depths(layers["DRGARE"]) if scale_prefix == "US5" else {}
+        reach_max_depths = _compute_us5_reach_max_depths(layers["DRGARE"]) if "US5" in scale_prefixes else {}
         for cell, geometry, properties in layers["DRGARE"]:
             depth = properties.get("DRVAL1")
             if depth is None or not math.isfinite(float(depth)):
@@ -1207,13 +1522,50 @@ def build_lake(lake: str) -> None:
         sub = resample_grid_linear(sub, SOO_GRID_FACTOR, nodata)
         ydim /= SOO_GRID_FACTOR
         xdim /= SOO_GRID_FACTOR
+    elif lake == "welland":
+        # Extend south past ontario_lld (43.15°N) down to 42.83°N and fill Lake Erie end from erie_lld.
+        current_south = ul_lat - (sub.shape[0] - 1) * ydim
+        extra_rows = max(0, int(math.ceil((current_south - float(spec["south"])) / ydim)))
+        if extra_rows:
+            extended = np.full((sub.shape[0] + extra_rows, sub.shape[1]), 15.0, dtype=np.float32)
+            extended[: sub.shape[0], :] = sub
+            erie_hdr = parse_hdr(RAW_DIR / "erie_lld" / "erie_lld.hdr")
+            erie_nr, erie_nc = int(erie_hdr["NROWS"]), int(erie_hdr["NCOLS"])
+            erie_ulx, erie_uly = float(erie_hdr["ULXMAP"]), float(erie_hdr["ULYMAP"])
+            erie_xd, erie_yd = float(erie_hdr["XDIM"]), float(erie_hdr["YDIM"])
+            erie_nd = float(erie_hdr["NODATA"])
+            erie_grid = np.memmap(RAW_DIR / "erie_lld" / "erie_lld.flt", dtype="<f4", mode="r", shape=(erie_nr, erie_nc))
+            ext_lats = ul_lat - np.arange(extended.shape[0], dtype=np.float64) * ydim
+            ext_lons = ul_lon + np.arange(extended.shape[1], dtype=np.float64) * xdim
+            er = np.rint((erie_uly - ext_lats) / erie_yd).astype(np.int64)
+            ec = np.rint((ext_lons - erie_ulx) / erie_xd).astype(np.int64)
+            r_ok = (ext_lats <= 43.00) & (er >= 0) & (er < erie_nr)
+            c_ok = (ec >= 0) & (ec < erie_nc)
+            if r_ok.any() and c_ok.any():
+                sampled_erie = np.asarray(erie_grid[er[r_ok][:, None], ec[c_ok][None, :]], dtype=np.float32)
+                sampled_erie = np.where(sampled_erie == erie_nd, 15.0, sampled_erie)
+                blk = extended[r_ok, :]
+                blk[:, c_ok] = sampled_erie
+                extended[r_ok, :] = blk
+            sub = extended
+        sub[sub == nodata] = 15.0
+        sub = resample_grid_linear(sub, WELLAND_GRID_FACTOR, nodata)
+        ydim /= WELLAND_GRID_FACTOR
+        xdim /= WELLAND_GRID_FACTOR
 
     rows, cols = sub.shape
 
     if spec.get("soo_postprocess"):
         sub = postprocess_soo_datum(sub, ul_lat, ul_lon, ydim, xdim, nodata)
-    if lake in LAKE_ENC_CELLS:
+    if lake in LAKE_ENC_CELLS and LAKE_ENC_CELLS[lake]:
         sub = apply_enc_chart_data(sub, ul_lat, ul_lon, ydim, xdim, nodata, cells=LAKE_ENC_CELLS[lake])
+    if lake == "welland":
+        sub = apply_nonna10_bathymetry(sub, ul_lat, ul_lon, ydim, xdim, nodata, ("welland_north", "welland_mid", "welland_south"))
+        sub = stamp_welland_canal_and_locks(sub, ul_lat, ul_lon, ydim, xdim, nodata, include_locks=True)
+    elif lake == "ontario":
+        sub = apply_nonna10_bathymetry(sub, ul_lat, ul_lon, ydim, xdim, nodata, ("welland_north",))
+    elif lake == "erie":
+        sub = apply_nonna10_bathymetry(sub, ul_lat, ul_lon, ydim, xdim, nodata, ("welland_south",))
     if spec.get("soo_postprocess"):
         sub = stamp_soo_lock_complex(sub, ul_lat, ul_lon, ydim, xdim, nodata)
     if lake == "erie":
@@ -1264,26 +1616,54 @@ def build_lake(lake: str) -> None:
     for inset_spec in LAKE_INSETS.get(lake, ()):
         inset_id = str(inset_spec["id"])
         factor = int(inset_spec["factor"])
-        ir0 = max(0, int(math.floor((uly - float(inset_spec["north"])) / base_ydim)) - 2)
-        ir1 = min(nrows - 1, int(math.ceil((uly - float(inset_spec["south"])) / base_ydim)) + 2)
-        ic0 = max(0, int(math.floor((float(inset_spec["west"]) - ulx) / base_xdim)) - 2)
-        ic1 = min(ncols - 1, int(math.ceil((float(inset_spec["east"]) - ulx) / base_xdim)) + 2)
-        in_sub = np.array(grid[ir0 : ir1 + 1, ic0 : ic1 + 1], dtype=np.float32)
-        in_ul_lat = uly - ir0 * base_ydim
-        in_ul_lon = ulx + ic0 * base_xdim
-        in_sub = resample_grid_linear(in_sub, factor, nodata)
-        in_ydim = base_ydim / factor
-        in_xdim = base_xdim / factor
-        if lake in LAKE_ENC_CELLS:
-            in_sub = apply_enc_chart_data(
-                in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata, cells=LAKE_ENC_CELLS[lake]
+        in_ds = str(inset_spec.get("dataset", dataset))
+        if in_ds == dataset:
+            in_grid, in_nr, in_nc, in_ulx, in_uly, in_xd, in_yd, in_nd = (
+                grid, nrows, ncols, ulx, uly, base_xdim, base_ydim, nodata
             )
+        else:
+            in_hdr = parse_hdr(RAW_DIR / f"{in_ds}_lld" / f"{in_ds}_lld.hdr")
+            in_nr, in_nc = int(in_hdr["NROWS"]), int(in_hdr["NCOLS"])
+            in_ulx, in_uly = float(in_hdr["ULXMAP"]), float(in_hdr["ULYMAP"])
+            in_xd, in_yd = float(in_hdr["XDIM"]), float(in_hdr["YDIM"])
+            in_nd = float(in_hdr["NODATA"])
+            in_grid = np.memmap(RAW_DIR / f"{in_ds}_lld" / f"{in_ds}_lld.flt", dtype="<f4", mode="r", shape=(in_nr, in_nc))
+
+        ir0 = max(0, int(math.floor((in_uly - float(inset_spec["north"])) / in_yd)) - 2)
+        ir1_want = int(math.ceil((in_uly - float(inset_spec["south"])) / in_yd)) + 2
+        ir1 = min(in_nr - 1, ir1_want)
+        ic0 = max(0, int(math.floor((float(inset_spec["west"]) - in_ulx) / in_xd)) - 2)
+        ic1 = min(in_nc - 1, int(math.ceil((float(inset_spec["east"]) - in_ulx) / in_xd)) + 2)
+        in_sub = np.array(in_grid[ir0 : ir1 + 1, ic0 : ic1 + 1], dtype=np.float32)
+        if ir1_want > ir1:
+            pad_rows = ir1_want - ir1
+            ext_in = np.full((in_sub.shape[0] + pad_rows, in_sub.shape[1]), 15.0, dtype=np.float32)
+            ext_in[: in_sub.shape[0], :] = in_sub
+            in_sub = ext_in
+        if lake == "welland":
+            in_sub[in_sub == in_nd] = 15.0
+        in_ul_lat = in_uly - ir0 * in_yd
+        in_ul_lon = in_ulx + ic0 * in_xd
+        in_sub = resample_grid_linear(in_sub, factor, in_nd)
+        in_ydim = in_yd / factor
+        in_xdim = in_xd / factor
+        if lake in LAKE_ENC_CELLS and LAKE_ENC_CELLS[lake]:
+            in_sub = apply_enc_chart_data(
+                in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd, cells=LAKE_ENC_CELLS[lake]
+            )
+        nonna_names = tuple(inset_spec.get("nonna", ()))
+        if nonna_names:
+            in_sub = apply_nonna10_bathymetry(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd, nonna_names)
+        if lake == "welland":
+            in_sub = stamp_welland_canal_and_locks(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd, include_locks=True)
+        elif inset_id in ("port-weller", "port-colborne"):
+            in_sub = stamp_welland_canal_and_locks(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd, include_locks=False)
         if lake == "erie":
-            in_sub = postprocess_erie_maumee_channel(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata)
+            in_sub = postprocess_erie_maumee_channel(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd)
         if lake == "michigan" and inset_id == "chicago-river":
-            in_sub = stamp_chicago_lock_slot(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata)
-        in_sub = apply_copernicus_dem(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, nodata, lake)
-        in_q, in_scale, in_min, in_max = _quantize_grid(in_sub, nodata)
+            in_sub = stamp_chicago_lock_slot(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd)
+        in_sub = apply_copernicus_dem(in_sub, in_ul_lat, in_ul_lon, in_ydim, in_xdim, in_nd, lake)
+        in_q, in_scale, in_min, in_max = _quantize_grid(in_sub, in_nd)
         inset_file = f"inset_{inset_id}.bin"
         inset_path = out_dir / inset_file
         inset_path.write_bytes(np.ascontiguousarray(in_q, dtype="<i2").tobytes())

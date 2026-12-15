@@ -63,6 +63,7 @@ const SERVER_VESSEL_IDS = [
   'great-lakes-tug',
   'great-lakes-barge',
   'mark-v-soc',
+  'uss-silversides',
 ] as const;
 
 interface TugBargeChoiceSpec {

@@ -14,8 +14,19 @@ import {
   createWilfredSykes,
   type WilfredSykesParts,
 } from './WilfredSykesMesh';
+import {
+  buildUssSilversidesMesh,
+  createUssSilversides,
+  type UssSilversidesParts,
+} from './UssSilversidesMesh';
 
-export { createWilfredSykes, type VesselMeshInfo, type WilfredSykesParts };
+export {
+  createWilfredSykes,
+  createUssSilversides,
+  type VesselMeshInfo,
+  type WilfredSykesParts,
+  type UssSilversidesParts,
+};
 
 interface VesselMeshInfo {
   defId: string;
@@ -393,6 +404,7 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
   const isBarge = style === 'barge';
   const isPlaning = style === 'mark-v' || def.id === 'clair-runner';
   const isTug = style === 'tug';
+  const isSub = style === 'silversides';
 
   if (isBarge) {
     const defs = createStandardNavLightDefs({
@@ -412,33 +424,35 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
     return info;
   }
 
-  const sideZ = isPlaning ? -L * 0.14 : isTug ? -L * 0.08 : eye.z;
-  const sideY = isPlaning ? eye.y + 1.1 : eye.y + 0.35;
-  const mastForeY = isPlaning ? eye.y + 2.25 : isTug ? eye.y + 3.8 : eye.y + 6.5;
-  const mastForeZ = isPlaning ? sideZ + 0.5 : isTug ? eye.z + 1.2 : eye.z + 1.4;
+  const sideZ = isSub ? eye.z + 1.2 : isPlaning ? -L * 0.14 : isTug ? -L * 0.08 : eye.z;
+  const sideY = isSub ? eye.y - 1.25 : isPlaning ? eye.y + 1.1 : eye.y + 0.35;
+  const mastForeY = isSub ? eye.y + 3.45 : isPlaning ? eye.y + 2.25 : isTug ? eye.y + 3.8 : eye.y + 6.5;
+  const mastForeZ = isSub ? eye.z + 1.1 : isPlaning ? sideZ + 0.5 : isTug ? eye.z + 1.2 : eye.z + 1.4;
   const mastAftY = eye.y + 7.5;
   const mastAftZ = L * 0.41;
-  const sternY = isPlaning ? deckY + 1.1 : isTug ? deckY + 2.8 : deckY + 5.2;
-  const sternZ = L * 0.48;
+  const sternY = isSub ? deckY + 1.0 : isPlaning ? deckY + 1.1 : isTug ? deckY + 2.8 : deckY + 5.2;
+  const sternZ = isSub ? L * 0.39 : L * 0.48;
 
   const defs = createStandardNavLightDefs({
-    beamM: B,
+    beamM: isSub ? 3.0 : B,
     lengthM: L,
     sideZ,
     sideY,
     mastForeY,
     mastForeZ,
-    ...(L >= 50 && style !== 'tregurtha' && style !== 'wilfred-sykes' ? { mastAftY, mastAftZ } : {}),
+    ...(L >= 50 && style !== 'tregurtha' && style !== 'wilfred-sykes' && !isSub ? { mastAftY, mastAftZ } : {}),
     sternY,
     sternZ,
   });
   info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
 
-  const slOrigin = new THREE.Vector3(0, eye.y + (isPlaning ? 1.15 : 1.75), eye.z + (isPlaning ? 0.6 : 0.8));
-  const slGroup = slOrigin.z < 0 ? info.foreGroup : info.aftGroup;
-  info.searchlight = new SearchlightRig(slOrigin, slGroup, isPlaning ? 0.55 : isTug ? 0.78 : 1.0);
+  const slOrigin = isSub
+    ? new THREE.Vector3(0.32, eye.y + 0.12, eye.z - 0.4)
+    : new THREE.Vector3(0, eye.y + (isPlaning ? 1.15 : 1.75), eye.z + (isPlaning ? 0.6 : 0.8));
+  const slGroup = slOrigin.z < 0 || isSub ? info.foreGroup : info.aftGroup;
+  info.searchlight = new SearchlightRig(slOrigin, slGroup, isSub ? 0.72 : isPlaning ? 0.55 : isTug ? 0.78 : 1.0);
 
-  if (!isPlaning) {
+  if (!isPlaning && !isSub) {
     const stackOrigin = new THREE.Vector3(
       0,
       isTug ? deckY + 6.4 : deckY + 11.2,
@@ -457,6 +471,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   if (def.visual.style === 'tregurtha') return attachVesselEquipment(buildTregurthaMesh(def), def);
   if (def.visual.style === 'mark-v') return attachVesselEquipment(buildMarkVMesh(def), def);
   if (def.visual.style === 'wilfred-sykes') return attachVesselEquipment(buildWilfredSykesMesh(def), def);
+  if (def.visual.style === 'silversides') return attachVesselEquipment(buildUssSilversidesMesh(def), def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const isFitz = vis.style === 'fitzgerald';

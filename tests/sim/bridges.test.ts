@@ -10,7 +10,7 @@ import { buildLakeBuildings } from '../../packages/client/src/render/landmarks/B
 import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
 describe('Great Lakes 3D bridges & chart landmarks', () => {
-  it('registers all 11 Great Lakes bridges with accurate navigational clearances', () => {
+  it('registers all 14 Great Lakes & Welland bridges with accurate navigational clearances', () => {
     const byId = new Map(GREAT_LAKES_BRIDGES.map((b) => [b.id, b]));
     expect([...byId.keys()]).toEqual([
       'duluth-aerial-lift',
@@ -24,6 +24,9 @@ describe('Great Lakes 3D bridges & chart landmarks', () => {
       'toledo-craig-memorial',
       'toledo-mlk-bridge',
       'toledo-anthony-wayne',
+      'welland-garden-city-skyway',
+      'welland-bridge-11-allanburg',
+      'welland-bridge-19-port-colborne',
     ]);
 
     for (const id of [
@@ -58,7 +61,7 @@ describe('Great Lakes 3D bridges & chart landmarks', () => {
       expect(box.max.y).toBeLessThanOrEqual(expectedMaxY);
     };
 
-    for (const lake of ['superior', 'stclair', 'huron', 'michigan', 'erie'] as const) {
+    for (const lake of ['superior', 'stclair', 'huron', 'michigan', 'erie', 'welland'] as const) {
       const group = buildLakeBridges(lake, new Geo(LAKE_ORIGINS[lake]));
       expect(group).not.toBeNull();
       let meshCount = 0;

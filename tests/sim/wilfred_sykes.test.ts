@@ -26,6 +26,15 @@ function runVessel(v: Vessel, seconds: number, env?: Environment, geo?: Geo): vo
   }
 }
 
+function isUnderBoomPivot(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (cur.name === 'DischargeBoomPivot') return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
 function assertValidGeometriesAndZSplit(group: THREE.Object3D, expectedSign: -1 | 1): void {
   group.updateMatrixWorld(true);
   const v = new THREE.Vector3();
@@ -60,6 +69,7 @@ function assertValidGeometriesAndZSplit(group: THREE.Object3D, expectedSign: -1 
       } else {
         finalMat.copy(relMat);
       }
+      const onBoom = isUnderBoomPivot(mesh);
       for (let i = 0; i < pos.count; i++) {
         v.fromBufferAttribute(pos, i).applyMatrix4(finalMat);
         expect(Number.isFinite(v.x)).toBe(true);
@@ -67,7 +77,7 @@ function assertValidGeometriesAndZSplit(group: THREE.Object3D, expectedSign: -1 
         expect(Number.isFinite(v.z)).toBe(true);
         if (expectedSign < 0) {
           expect(v.z).toBeLessThanOrEqual(0.05);
-        } else {
+        } else if (!onBoom) {
           expect(v.z).toBeGreaterThanOrEqual(-0.05);
         }
       }
@@ -75,7 +85,7 @@ function assertValidGeometriesAndZSplit(group: THREE.Object3D, expectedSign: -1 
   });
 }
 
-describe('SS Wilfred Sykes (1949/1950 · Inland Steel Co.)', () => {
+describe('SS Wilfred Sykes (1949/1950 · 1975 Self-Unloader)', () => {
   it('createWilfredSykes builds valid 3-tier LOD procedural 3D model with clean z = 0 midship split', () => {
     const ship = createWilfredSykes();
     expect(ship).toBeInstanceOf(THREE.Group);
@@ -92,8 +102,14 @@ describe('SS Wilfred Sykes (1949/1950 · Inland Steel Co.)', () => {
     expect(parts.propeller.children.length).toBeGreaterThan(0);
     expect(parts.hatchCrane.children.length).toBeGreaterThan(0);
     expect(parts.radarScanner.children.length).toBeGreaterThan(0);
+    expect(parts.dischargeBoom.children.length).toBeGreaterThan(0);
     expect(parts.bridgeEye.z).toBeLessThan(-70);
     expect(parts.bridgeEye.y).toBeGreaterThan(10);
+
+    parts.setBoomPose(-65);
+    expect(parts.dischargeBoom.rotation.y).toBeGreaterThan(1.0);
+    parts.setBoomPose(0);
+    parts.setWeathering(0.5);
 
     assertValidGeometriesAndZSplit(parts.foreGroup, -1);
     assertValidGeometriesAndZSplit(parts.aftGroup, 1);
@@ -102,7 +118,7 @@ describe('SS Wilfred Sykes (1949/1950 · Inland Steel Co.)', () => {
     const size = new THREE.Vector3();
     box.getSize(size);
     expect(size.z).toBeGreaterThan(206.5);
-    expect(size.z).toBeLessThan(213.5);
+    expect(size.z).toBeLessThan(217);
     expect(size.x).toBeGreaterThan(21.2);
     expect(size.x).toBeLessThan(21.8);
     expect(box.min.y).toBeCloseTo(-7.47, 1);

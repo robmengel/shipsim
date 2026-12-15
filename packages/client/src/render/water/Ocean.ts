@@ -33,6 +33,9 @@ uniform vec2 uPoolOrigin;
 uniform vec4 uPoolAxis;   // (axisE, axisN, upperElevM, 0)
 uniform vec4 uPoeCutout;  // (sMin, sMax, tMin, tMax)
 uniform vec4 uMacCutout;  // (sMin, sMax, tMin, tMax)
+uniform int uWellandStepCount;
+uniform vec4 uWellandStepPos[8];  // (originE, originN, axisE, axisN)
+uniform float uWellandStepDelta[8];
 varying vec3 vWorld;
 varying float vEta;
 
@@ -170,25 +173,36 @@ void main() {
 
   vec2 enu = vec2(baseWp.x, -baseWp.z);
   if (uPoolSplitActive > 0.5) {
-    vec2 rel = enu - uPoolOrigin;
-    float s = dot(rel, uPoolAxis.xy);
-    float t = dot(rel, vec2(uPoolAxis.y, -uPoolAxis.x));
-    if (uPoolSplitActive < 1.5) {
-      baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
-      if (abs(s) < 680.0 && t > -85.0 && t < 115.0) {
-        shoreAtten *= 0.12;
-        bedAtten *= 0.2;
+    if (uPoolSplitActive > 2.5) {
+      for (int i = 0; i < 8; i++) {
+        if (i >= uWellandStepCount) break;
+        vec4 st = uWellandStepPos[i];
+        float s = dot(enu - st.xy, st.zw);
+        baseWp.y += uWellandStepDelta[i] * smoothstep(4.0, -4.0, s);
       }
+      shoreAtten *= 0.12;
+      bedAtten *= 0.25;
     } else {
-      bool inMouth = s < 0.0 && s >= -320.0 && t > -95.0 && t < 38.0;
-      bool inStem = s < -320.0 && s >= -2200.0 && t > -150.0 && t < 120.0;
-      bool inBranches = s < (-1800.0 + min(0.0, t) * 0.55) && s > -12000.0 && t > -5000.0 && t < 5000.0;
-      if (inMouth || inStem || inBranches) {
+      vec2 rel = enu - uPoolOrigin;
+      float s = dot(rel, uPoolAxis.xy);
+      float t = dot(rel, vec2(uPoolAxis.y, -uPoolAxis.x));
+      if (uPoolSplitActive < 1.5) {
         baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
-      }
-      if (abs(s) < 350.0 && abs(t) < 95.0) {
-        shoreAtten *= 0.12;
-        bedAtten *= 0.2;
+        if (abs(s) < 680.0 && t > -85.0 && t < 115.0) {
+          shoreAtten *= 0.12;
+          bedAtten *= 0.2;
+        }
+      } else {
+        bool inMouth = s < 0.0 && s >= -320.0 && t > -95.0 && t < 38.0;
+        bool inStem = s < -320.0 && s >= -2200.0 && t > -150.0 && t < 120.0;
+        bool inBranches = s < (-1800.0 + min(0.0, t) * 0.55) && s > -12000.0 && t > -5000.0 && t < 5000.0;
+        if (inMouth || inStem || inBranches) {
+          baseWp.y += uPoolAxis.z * smoothstep(3.0, -3.0, s);
+        }
+        if (abs(s) < 350.0 && abs(t) < 95.0) {
+          shoreAtten *= 0.12;
+          bedAtten *= 0.2;
+        }
       }
     }
   }
@@ -266,6 +280,9 @@ uniform vec2 uPoolOrigin;
 uniform vec4 uPoolAxis;
 uniform vec4 uPoeCutout;
 uniform vec4 uMacCutout;
+uniform int uWellandCutoutCount;
+uniform vec4 uWellandCutoutPos[11];   // (originE, originN, axisE, axisN)
+uniform vec4 uWellandCutoutSize[11];  // (hs, tCenterM, hw, 0)
 varying vec3 vWorld;
 varying float vEta;
 
@@ -452,12 +469,25 @@ float gridLine(vec2 p, float spacing) {
 
 void main() {
   if (uPoolSplitActive > 0.5) {
-    vec2 wEnu = vec2(vWorld.x, -vWorld.z) - uPoolOrigin;
-    float fs = dot(wEnu, uPoolAxis.xy);
-    float ft = dot(wEnu, vec2(uPoolAxis.y, -uPoolAxis.x));
-    bool inPoe = fs > uPoeCutout.x && fs < uPoeCutout.y && ft > uPoeCutout.z && ft < uPoeCutout.w;
-    bool inMac = fs > uMacCutout.x && fs < uMacCutout.y && ft > uMacCutout.z && ft < uMacCutout.w;
-    if (inPoe || inMac) discard;
+    if (uPoolSplitActive > 2.5) {
+      vec2 enuC = vec2(vWorld.x, -vWorld.z);
+      for (int i = 0; i < 11; i++) {
+        if (i >= uWellandCutoutCount) break;
+        vec4 cp = uWellandCutoutPos[i];
+        vec4 cs = uWellandCutoutSize[i];
+        vec2 rel = enuC - cp.xy;
+        float fs = dot(rel, cp.zw);
+        float ft = dot(rel, vec2(cp.w, -cp.z));
+        if (abs(fs) < cs.x && abs(ft - cs.y) < cs.z) discard;
+      }
+    } else {
+      vec2 wEnu = vec2(vWorld.x, -vWorld.z) - uPoolOrigin;
+      float fs = dot(wEnu, uPoolAxis.xy);
+      float ft = dot(wEnu, vec2(uPoolAxis.y, -uPoolAxis.x));
+      bool inPoe = fs > uPoeCutout.x && fs < uPoeCutout.y && ft > uPoeCutout.z && ft < uPoeCutout.w;
+      bool inMac = fs > uMacCutout.x && fs < uMacCutout.y && ft > uMacCutout.z && ft < uMacCutout.w;
+      if (inPoe || inMac) discard;
+    }
   }
 
   vec3 toCam = cameraPosition - vWorld;
@@ -703,6 +733,12 @@ export class Ocean {
       uPoolAxis: { value: new THREE.Vector4(1, 0, 0, 0) },
       uPoeCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
       uMacCutout: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uWellandStepCount: { value: 0 },
+      uWellandStepPos: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+      uWellandStepDelta: { value: new Array(8).fill(0) },
+      uWellandCutoutCount: { value: 0 },
+      uWellandCutoutPos: { value: Array.from({ length: 11 }, () => new THREE.Vector4()) },
+      uWellandCutoutSize: { value: Array.from({ length: 11 }, () => new THREE.Vector4()) },
     };
 
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
@@ -866,13 +902,29 @@ export class Ocean {
 
   setPoolSplit(
     config: {
-      mode?: 1 | 2;
+      mode?: 1 | 2 | 3;
       origin?: [number, number];
-      axisE: number;
-      axisN: number;
-      upperElevM: number;
-      poeCutout: [number, number, number, number];
-      macCutout: [number, number, number, number];
+      axisE?: number;
+      axisN?: number;
+      upperElevM?: number;
+      poeCutout?: [number, number, number, number];
+      macCutout?: [number, number, number, number];
+      wellandSteps?: readonly {
+        originEast: number;
+        originNorth: number;
+        axisE: number;
+        axisN: number;
+        deltaM: number;
+      }[];
+      wellandCutouts?: readonly {
+        originEast: number;
+        originNorth: number;
+        axisE: number;
+        axisN: number;
+        hs: number;
+        tCenterM: number;
+        hw: number;
+      }[];
     } | null,
   ): void {
     if (!config) {
@@ -880,9 +932,35 @@ export class Ocean {
       return;
     }
     this.uniforms['uPoolSplitActive']!.value = config.mode ?? 1;
+    if (config.mode === 3) {
+      const steps = config.wellandSteps ?? [];
+      const cuts = config.wellandCutouts ?? [];
+      this.uniforms['uWellandStepCount']!.value = Math.min(steps.length, 8);
+      const stepPos = this.uniforms['uWellandStepPos']!.value as THREE.Vector4[];
+      const stepDelta = this.uniforms['uWellandStepDelta']!.value as number[];
+      for (let i = 0; i < Math.min(steps.length, 8); i++) {
+        const s = steps[i]!;
+        stepPos[i]!.set(s.originEast, s.originNorth, s.axisE, s.axisN);
+        stepDelta[i] = s.deltaM;
+      }
+      this.uniforms['uWellandCutoutCount']!.value = Math.min(cuts.length, 11);
+      const cutPos = this.uniforms['uWellandCutoutPos']!.value as THREE.Vector4[];
+      const cutSize = this.uniforms['uWellandCutoutSize']!.value as THREE.Vector4[];
+      for (let i = 0; i < Math.min(cuts.length, 11); i++) {
+        const c = cuts[i]!;
+        cutPos[i]!.set(c.originEast, c.originNorth, c.axisE, c.axisN);
+        cutSize[i]!.set(c.hs, c.tCenterM, c.hw, 0);
+      }
+      return;
+    }
     (this.uniforms['uPoolOrigin']!.value as THREE.Vector2).set(config.origin?.[0] ?? 0, config.origin?.[1] ?? 0);
-    (this.uniforms['uPoolAxis']!.value as THREE.Vector4).set(config.axisE, config.axisN, config.upperElevM, 0);
-    (this.uniforms['uPoeCutout']!.value as THREE.Vector4).set(...config.poeCutout);
-    (this.uniforms['uMacCutout']!.value as THREE.Vector4).set(...config.macCutout);
+    (this.uniforms['uPoolAxis']!.value as THREE.Vector4).set(
+      config.axisE ?? 1,
+      config.axisN ?? 0,
+      config.upperElevM ?? 0,
+      0,
+    );
+    (this.uniforms['uPoeCutout']!.value as THREE.Vector4).set(...(config.poeCutout ?? [0, 0, 0, 0]));
+    (this.uniforms['uMacCutout']!.value as THREE.Vector4).set(...(config.macCutout ?? [0, 0, 0, 0]));
   }
 }

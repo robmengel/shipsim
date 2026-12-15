@@ -35,10 +35,25 @@ export const OP_ENV_LOCK_STATE = 0x13;
 export const OP_CLOCK_PONG = 0x14;
 export const OP_HARBOR_STATE = 0x15;
 
-export const LAKE_IDS: readonly LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario'];
+export const LAKE_IDS: readonly LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario', 'welland'];
 export const WIRE_LOAD_IDS: readonly LoadConditionId[] = ['ballast', 'half', 'loaded', 'heavy'];
 export const WIRE_WEATHER_IDS: readonly WeatherId[] = ['auto', 'calm', 'moderate', 'rough', 'gale', 'storm'];
-export const WIRE_LOCK_IDS: readonly LockId[] = ['poe', 'macarthur', 'chicago'];
+export const WIRE_LOCK_IDS: readonly LockId[] = [
+  'poe',
+  'macarthur',
+  'chicago',
+  'welland-1',
+  'welland-2',
+  'welland-3',
+  'welland-4w',
+  'welland-4e',
+  'welland-5w',
+  'welland-5e',
+  'welland-6w',
+  'welland-6e',
+  'welland-7',
+  'welland-8',
+];
 export const WIRE_LOCK_ACTIONS = ['request', 'toggleMoor', 'select'] as const;
 export type WireLockAction = (typeof WIRE_LOCK_ACTIONS)[number];
 export const WIRE_BERTH_ACTIONS = ['toggleMoor', 'select'] as const;
@@ -59,6 +74,7 @@ export const WIRE_LOCK_PHASES: readonly LockPhase[] = [
 export const WIRE_LOCK_SIGNALS: readonly LockSignal[] = ['red', 'amber', 'green'];
 export const FLAG_HORN_ACTIVE = 0x04;
 export const FLAG_SEARCHLIGHT_ON = 0x08;
+export const FLAG_SUBMERGE = 0x10;
 export const STATE_HORN_ACTIVE = 0x40;
 export const STATE_SEARCHLIGHT_ON = 0x80;
 
@@ -462,6 +478,7 @@ export function encodeLocalSnapshot(frame: LocalSnapshotFrame): ArrayBuffer {
   dv.setUint8(15, cCount);
   dv.setUint16(16, 0, true);
 
+  const elevScale = frame.lake === 'welland' ? 250 : 1000;
   let off = 18;
   for (let i = 0; i < vCount; i++) {
     const v = frame.vessels[i]!;
@@ -473,7 +490,7 @@ export function encodeLocalSnapshot(frame: LocalSnapshotFrame): ArrayBuffer {
     dv.setInt16(off + 14, clamp(Math.round(v.v * 100), -32767, 32767), true);
     dv.setInt16(off + 16, clamp(Math.round(v.r * 10_000), -32767, 32767), true);
     dv.setInt16(off + 18, clamp(Math.round(v.heave * 1000), -32767, 32767), true);
-    dv.setInt16(off + 20, clamp(Math.round(v.surfaceY * 1000), -32767, 32767), true);
+    dv.setInt16(off + 20, clamp(Math.round(v.surfaceY * elevScale), -32767, 32767), true);
     dv.setInt16(off + 22, clamp(Math.round(v.pitch * 10_000), -32767, 32767), true);
     dv.setInt16(off + 24, clamp(Math.round(v.roll * 10_000), -32767, 32767), true);
     dv.setInt16(off + 26, clamp(Math.round(v.rpm0), -32767, 32767), true);
@@ -526,6 +543,7 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
     throw new Error(`Truncated S2C_LOCAL_SNAPSHOT frame (len=${dv.byteLength})`);
   }
 
+  const elevScale = lake === 'welland' ? 250 : 1000;
   const vessels: VesselLocalRecord[] = new Array(vCount);
   let off = 18;
   for (let i = 0; i < vCount; i++) {
@@ -539,7 +557,7 @@ export function decodeLocalSnapshot(buf: ArrayBuffer): LocalSnapshotFrame {
       v: dv.getInt16(off + 14, true) / 100,
       r: dv.getInt16(off + 16, true) / 10_000,
       heave: dv.getInt16(off + 18, true) / 1000,
-      surfaceY: dv.getInt16(off + 20, true) / 1000,
+      surfaceY: dv.getInt16(off + 20, true) / elevScale,
       pitch: dv.getInt16(off + 22, true) / 10_000,
       roll: dv.getInt16(off + 24, true) / 10_000,
       rpm0: dv.getInt16(off + 26, true),
@@ -787,6 +805,7 @@ export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
   dv.setUint8(13, cCount);
   dv.setUint16(14, frame.serverTick & 0xffff, true);
 
+  const elevScale = frame.lake === 'welland' ? 250 : 1000;
   let off = 16;
   for (let i = 0; i < cCount; i++) {
     const ch = frame.chambers[i]!;
@@ -801,7 +820,7 @@ export function encodeEnvLockState(frame: EnvLockStateFrame): ArrayBuffer {
     dv.setUint8(off + 1, phaseIdx | dirBit | moorBit);
     dv.setUint8(off + 2, westSig | (eastSig << 2));
     dv.setUint8(off + 3, 0);
-    dv.setInt16(off + 4, clamp(Math.round(ch.waterElevationM * 1000), -32767, 32767), true);
+    dv.setInt16(off + 4, clamp(Math.round(ch.waterElevationM * elevScale), -32767, 32767), true);
     dv.setUint16(off + 6, clamp(Math.round(ch.westGateOpen * 65535), 0, 65535), true);
     dv.setUint16(off + 8, clamp(Math.round(ch.eastGateOpen * 65535), 0, 65535), true);
     dv.setUint16(off + 10, clamp(Math.round(ch.progress * 65535), 0, 65535), true);
@@ -847,6 +866,7 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
     throw new Error(`Truncated S2C_ENV_LOCK_STATE frame (len=${dv.byteLength})`);
   }
 
+  const elevScale = lake === 'welland' ? 250 : 1000;
   const chambers: EnvLockChamberWireRecord[] = new Array(cCount);
   let off = 16;
   for (let i = 0; i < cCount; i++) {
@@ -862,7 +882,7 @@ export function decodeEnvLockState(buf: ArrayBuffer): EnvLockStateFrame {
       moored: (phaseFlags & 0x20) !== 0,
       westSignal: WIRE_LOCK_SIGNALS[sigFlags & 0x03] ?? 'red',
       eastSignal: WIRE_LOCK_SIGNALS[(sigFlags >> 2) & 0x03] ?? 'red',
-      waterElevationM: dv.getInt16(off + 4, true) / 1000,
+      waterElevationM: dv.getInt16(off + 4, true) / elevScale,
       westGateOpen: dv.getUint16(off + 6, true) / 65535,
       eastGateOpen: dv.getUint16(off + 8, true) / 65535,
       progress: dv.getUint16(off + 10, true) / 65535,

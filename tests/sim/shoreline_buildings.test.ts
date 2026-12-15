@@ -178,7 +178,7 @@ describe('Overture shoreline buildings pipeline & renderer', () => {
   });
 
   it('builds valid chunk manifests and meshes across all 7 Great Lakes harbors', () => {
-    const lakeMinimums: Record<LakeId, { buildings: number; chunks: number }> = {
+    const lakeMinimums: Partial<Record<LakeId, { buildings: number; chunks: number }>> = {
       stclair: { buildings: 5_000, chunks: 20 },
       soo: { buildings: 5_000, chunks: 8 },
       erie: { buildings: 20_000, chunks: 40 },

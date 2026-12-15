@@ -30,11 +30,13 @@ export type UiAction =
   | 'chartZoomOut'
   | 'contracts'
   | 'logbook'
-  | 'toggleSearchlight';
+  | 'toggleSearchlight'
+  | 'toggleSubmerge';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
   KeyF: 'toggleSearchlight',
+  KeyV: 'toggleSubmerge',
   KeyU: 'toggleCoupling',
   KeyL: 'lockAction',
   BracketRight: 'timeUp',
@@ -62,6 +64,7 @@ export class Controls {
   searchlightOn = false;
   searchlightYawRad = 0;
   searchlightPitchRad = 0;
+  submerge = false;
   onAction: (a: UiAction) => void = () => {};
   onAudioGesture: () => void = () => {};
 
@@ -97,6 +100,14 @@ export class Controls {
     }
   }
 
+  toggleSubmerge(force?: boolean): void {
+    const next = force ?? !this.submerge;
+    if (next !== this.submerge) {
+      this.submerge = next;
+      this.dirty = true;
+    }
+  }
+
   setSearchlightAim(yawRad: number, pitchRad: number): void {
     const nextYaw = clamp(yawRad, -2.35, 2.35);
     const nextPitch = clamp(pitchRad, -0.55, 0.25);
@@ -126,6 +137,7 @@ export class Controls {
     this.searchlightOn = false;
     this.searchlightYawRad = 0;
     this.searchlightPitchRad = 0;
+    this.submerge = false;
     this.dirty = true;
     this.aimDirty = true;
   }

@@ -101,7 +101,7 @@ export interface ThrusterDef {
 }
 
 export interface VisualDef {
-  style: 'laker' | 'fitzgerald' | 'wilfred-sykes' | 'tug' | 'barge' | 'tregurtha' | 'mark-v';
+  style: 'laker' | 'fitzgerald' | 'wilfred-sykes' | 'tug' | 'barge' | 'tregurtha' | 'mark-v' | 'silversides';
   hullColor: string;
   bottomColor: string;
   deckColor: string;
@@ -137,12 +137,20 @@ export interface PlaningDef {
   liftFactor?: number;
 }
 
+export interface SubmersibleDef {
+  /** Maximum trim-submergence sinkage below design surface waterline (m). */
+  maxSubmergeDepthM: number;
+  /** Vertical ballast dive/surface rate (m/s). */
+  diveRateMs: number;
+}
+
 export interface VesselDefinition {
   id: string;
   name: string;
   description?: string;
   hullType?: HullRegime;
   planing?: PlaningDef;
+  submersible?: SubmersibleDef;
   dimensions: HullDimensions;
   /** Yaw radius of gyration as a fraction of length. */
   gyrationRadiusFrac: number;

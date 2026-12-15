@@ -33,8 +33,9 @@ Detailed implementation designs live in [`docs/designs/`](designs/):
 - **Milestones 1–3**: [`docs/designs/01-03-docking-cargo-contracts.md`](designs/01-03-docking-cargo-contracts.md)
 - **Milestones 4–5**: [`docs/designs/04-05-logbook-and-challenges.md`](designs/04-05-logbook-and-challenges.md)
 - **Milestones 6–7**: [`docs/designs/06-07-audio-and-atmosphere.md`](designs/06-07-audio-and-atmosphere.md)
+- **Milestone 8**: [`docs/designs/08-welland-canal.md`](designs/08-welland-canal.md)
 
-### Why This `1 → 7` Implementation Order Works Best
+### Why This `1 → 8` Implementation Order Works Best
 
 ```mermaid
 flowchart LR
@@ -47,16 +48,20 @@ flowchart LR
   M5 --> M4
   M1 --> M6["6. Procedural Audio & MP Horns"]
   M5 --> M7["7. Fog, Night, Searchlights & Nav Lights"]
+  M3 --> M8["8. Welland Canal & Erie-Ontario ENCs"]
+  M4 --> M8
+  M5 --> M8
 ```
 
 1. **Physics & spatial primitives first (`1 → 2`)**: Extracting generalized fender-wall contact and 4-line spring/breast mooring (`MooringPhysics.ts` + `BerthSystem.ts`) gives harbors physical stopping targets and touch-velocity telemetry. Continuous cargo loading (`Vessel.setContinuousLoad`) immediately builds on moored berth state so ships visibly sink into the water and lose UKC in real time without mesh rebuilds.
 2. **Core economic voyage loop (`2 → 3`)**: Cargo contracts connect origin and destination berths (Milestone 1) via physical loading/unloading (Milestone 2) across multi-lake locks and channels—including authoritative multiplayer `PortalHandoffLease` transfers so cargo, damage, and contract progress carry seamlessly across lake shards.
 3. **Persistent progression & viral replayability (`3 → 4 → 5`)**: Once berthing (`berth_moored`), tonnage (`cargo_transfer_completed`), and contract receipts (`contract_completed`) emit stable `SimEvent` hooks alongside existing locks and storms, Milestone 4's **Captain's Log** captures a complete solo + online career without schema churn. Milestone 5's **Captain's Challenges** then reuse Milestone 1's `berth_moor` targets and record `S/A/B/C` Seamanship Report Cards directly into Milestone 4 while adding zero-backend shareable "Beat My Run" deep links.
-4. **Zero-asset sensory immersion & atmosphere last (`5 → 6 → 7`)**: Layering Web Audio synthesis (Milestone 6) and unified `FogExp2` / diurnal night / COLREGs nav lights / steerable searchlights (Milestone 7) on top of the completed gameplay loop lets audio react to every physical event (propulsion, girder groan, lock valves, berth fender thuds, cargo streams, multiplayer horns) and lets Milestone 5 challenges lock in dramatic `night` and `dense_fog` presets via `ChallengeAtmosphereSpec`—all while preserving a **100% headless `@shipsim/sim-core`**, **2× multiplayer shard compatibility**, and **zero binary wire collisions** across `0x01`, `0x02`, `0x10`, `0x13`, and `0x15`.
+4. **Zero-asset sensory immersion & atmosphere (`5 → 6 → 7`)**: Layering Web Audio synthesis (Milestone 6) and unified `FogExp2` / diurnal night / COLREGs nav lights / steerable searchlights (Milestone 7) on top of the completed gameplay loop lets audio react to every physical event (propulsion, girder groan, lock valves, berth fender thuds, cargo streams, multiplayer horns) and lets Milestone 5 challenges lock in dramatic `night` and `dense_fog` presets via `ChallengeAtmosphereSpec`—all while preserving a **100% headless `@shipsim/sim-core`**, **2× multiplayer shard compatibility**, and **zero binary wire collisions** across `0x01`, `0x02`, `0x10`, `0x13`, and `0x15`.
+5. **Full Great Lakes–St. Lawrence corridor completion without reinvention (`3..7 → 8`)**: Adding the **Welland Canal (`welland`)** and high-res **Port Colborne (`erie`) / Port Weller (`ontario`)** entrances reuses `LockSystem`, `MooringPhysics`, `LockMesh`, `LockHud`, `PortalHandoffLease`, and the `int16` bathymetry/shoreline pipeline directly—connecting Lake Erie (`173.5 m` IGLD 85) to Lake Ontario (`74.2 m` IGLD 85) across all 8 locks (`+99.3 m` climb) and unlocking end-to-end Duluth-to-Kingston Seawaymax voyages.
 
 ---
 
-### Milestone Summaries (`1 → 7`)
+### Milestone Summaries (`1 → 8`)
 
 #### 1. ✅ Precision Docking Zones & Boat Mooring Mechanism
 > Design spec: [`docs/designs/01-03-docking-cargo-contracts.md` (§1)](designs/01-03-docking-cargo-contracts.md#milestone-1-precision-docking-zones--boat-mooring-mechanism)
@@ -107,11 +112,18 @@ flowchart LR
 - **COLREGs navigation lights & steerable pilothouse searchlight** (`NavLights.ts`, `SearchlightRig.ts`): single-draw-call GPU sector-cutout sprites (`112.5°` red/green sidelights, `225°` masthead/range white, `135°` stern white, plus Tug-Barge Rule 24 vertical masthead & yellow towing stacks, auto-lit at night and in Rule 19 restricted visibility); toggleable/steerable **pilothouse searchlight** (`KeyF`, `Shift+WASD/Arrows`, pooled max-3 shadowless `SpotLight`s + `Ocean.ts` beam-scatter uniforms + volumetric Tyndall cone, synced via `0x01` bit `0x08`, `0x02` `kindCode = 3`, and `0x10` bit `0x80` + bytes `38..39`).
 - **Flashing NOAA ENC aids & night skyline**: single-draw-call GPU USCG rhythms (`Fl 4s`, `Q 1s`, `Iso 6s`, `Oc 4s`) on existing instanced ENC buoys/beacons at real-rate `simTime / timeScale` (zero data re-bake), plus `uNightFactor` emissive windows, aviation beacons, bridge deck necklaces, and lock/berth sodium aprons across WebGL2 and WebGPU/TSL.
 
+#### 8. ✅ Welland Canal Lock System & Lake Erie ↔ Ontario ENC Corridor
+> Design spec: [`docs/designs/08-welland-canal.md`](designs/08-welland-canal.md)
+
+- **Full-canal & dual-entrance Canadian ENC / hydrographic pipeline**: 2-tier ingest in `data-pipeline/` combining automated **CHS `NONNA-10`** (`10 m` OGC WCS bathymetry, Open Government Licence – Canada) + **OSM/OpenSeaMap `seamark:*`** buoys/beacons/canal walls + optional drop-in **CHS S-57 (`CA573010`)** into the existing `int16` tile & `shorelines/<lake>.json` format across a new 8th `'welland'` corridor region (`1.0"` base + 3 × `0.5"` insets) plus `0.5"` **Port Weller (`ontario`)** and **Port Colborne (`erie`)** harbor entrance insets and `ports.json` spawns.
+- **Zero-reinvention 8-lock / 11-chamber staircase (`WellandLocksSpec.ts`, `LockSystem.ts`)**: generalizes `LockSystem` with optional per-chamber frames/pool elevations and contiguous intermediate gate coupling for **Locks 1–3**, **Thorold Twin Flight Locks 4W/4E, 5W/5E, 6W/6E**, **Lock 7**, and `1,380 ft` **Port Colborne Guard Lock 8** (`+99.30 m` / `325.8 ft` climb, `766 × 80 ft` Seawaymax fit checks admitting `edmund-fitzgerald` with `2.5 ft` side clearance while rejecting 1,000-footer `paul-r-tregurtha`), proximity active-lock tracking in `LockHud`, and backward-compatible `wire.ts` `Int16 / 250` elevation scaling.
+- **9-pool 3D water/terrain, bridges & end-to-end Seaway gameplay**: shared `buildStandardChamberUnit()` + `WellandLocksVisual` in `LockMesh.ts`, generalized `TerrainPoolSplit` + `Ocean.ts` `mode: 3` 9-pool shader & chamber cutouts, Welland vertical-lift bridges & QEW Garden City Skyway (`bridges.json`), `ontario ↔ welland ↔ erie` portals in `LakeTransitions.ts`, Port Colborne/Thorold berths, full-Seaway multi-lake contracts, `cleanLockages.welland` career tracking, and a *Seawaymax on the Escarpment* Flight Locks Captain's Challenge.
+
 ---
 
 ### v2 PR Sizing & Implementation Sequence
 
-Each milestone splits into **2 focused, independently testable PRs** (`14` clean PR slices total), keeping `@shipsim/sim-core` headless (`tests/sim/sim_core_boundary.test.ts`) and multiplayer wire frames backward-compatible at every step:
+Each milestone splits into **focused, independently testable PRs** (`17` clean PR slices total), keeping `@shipsim/sim-core` headless (`tests/sim/sim_core_boundary.test.ts`) and multiplayer wire frames backward-compatible at every step:
 
 | PR | Status | Milestone | Packages | Deliverable Summary |
 | :-: | :-: | :--- | :--- | :--- |
@@ -129,6 +141,9 @@ Each milestone splits into **2 focused, independently testable PRs** (`14` clean
 | **6B** | ⬜ | M6 Audio | `sim-core`, `server`, `client` | `HornSynthesizer.ts` (5 vessel-class timbres + `1L-2S` / `3L-2S` / `5S` salutes), `KeyB` & HUD `HORN` lanyard, `0x01`/`0x10` horn bit sync *(wire bits reserved)*, `ShardWorker` 12 s cap + NPC whistles, and 3D over-water attenuation/LPF/speed-of-sound delay + wire tests. |
 | **7A** | 🚧 | M7 Atmosphere | `sim-core`, `server`, `client` | Headless `AtmosphereState` in `Environment.ts`, 4 B `0x13` trailer, solo `Menu.ts` selectors, and M5 `ChallengeAtmosphereSpec` hook *(done)*; `FogExp2`, `Sky.ts` solar/moon/starfield/3-slot PMREM, and `Ocean.ts` night/fog uniforms *(remaining)*. |
 | **7B** | ⬜ | M7 Atmosphere | `sim-core`, `server`, `client` | `NavLights.ts` (COLREGs + Rule 24 tug-barge sector sprites), `SearchlightRig.ts` (`SpotLight` pool + `Ocean` beam scatter + Tyndall cone + `KeyF`/`Shift+WASD`; *`0x10` bytes `38..39` wire hooks reserved*), GPU USCG rhythms on instanced ENC markers, and night emissive buildings/bridges/locks. |
+| **8A** | ✅ | M8 Welland Canal | `data-pipeline`, `public`, `docs` | CHS `NONNA-10` 10 m WCS fetcher + optional `CA4*`/`CA5*` S-57 ingest, OSM `seamark:*` markers, `welland` (`1.0"` + 3 × `0.5"` insets) tiles & shorelines, `ontario` (`inset_port-weller`) & `erie` (`inset_port-colborne`) entrance insets/shorelines, `ports.json` spawns, and `DATA_SOURCES.md` attribution. |
+| **8B** | ✅ | M8 Welland Canal | `sim-core`, `server` | `'welland'` `LakeId`, `WellandLocksSpec.ts` (Locks 1–8 / 11 chambers), per-chamber `LockSystem` frames + contiguous Flight Lock 4–5–6 gate coupling + proximity active-lock selection, `wire.ts` `welland` `Int16 / 250` elevation scaling, `ontario ↔ welland ↔ erie` portals, berths/contracts, `cleanLockages.welland` & unit tests. |
+| **8C** | ✅ | M8 Welland Canal | `client`, `public` | Shared `buildStandardChamberUnit()` + `WellandLocksVisual` in `LockMesh.ts`, generalized `TerrainPoolSplit` + `Ocean.ts` `mode: 3` 9-pool stepped water & chamber cutouts, `LockHud` twin-flight tabs, Welland lift bridges & QEW Skyway in `bridges.json`, and *Seawaymax on the Escarpment* Captain's Challenge. |
 
 ---
 

@@ -341,6 +341,50 @@ export function buildNpcRouteForSlot(
     }
   }
 
+  if (lake === 'welland') {
+    const summitBypassPts: [number, number][] = [
+      [42.935, -79.2377],
+      [42.9658, -79.2257],
+      [42.9879, -79.2176],
+      [43.0209, -79.2121],
+      [43.049, -79.2126],
+      [43.082, -79.2096],
+      [43.1004, -79.2041],
+    ].map(([lat, lon]) => geo.toLocal({ lat, lon }));
+    const wellerOuterPts: [number, number][] = [
+      [43.2451, -79.2167],
+      [43.255, -79.2168],
+      [43.268, -79.215],
+    ].map(([lat, lon]) => geo.toLocal({ lat, lon }));
+    const colborneOuterPts: [number, number][] = [
+      [42.845, -79.2575],
+      [42.862, -79.2525],
+      [42.8763, -79.2488],
+    ].map(([lat, lon]) => geo.toLocal({ lat, lon }));
+    const branches =
+      slotIndex % 3 === 0
+        ? [summitBypassPts, wellerOuterPts, colborneOuterPts]
+        : slotIndex % 3 === 1
+          ? [wellerOuterPts, summitBypassPts, colborneOuterPts]
+          : [colborneOuterPts, summitBypassPts, wellerOuterPts];
+    for (const branch of branches) {
+      const plan = buildPolylineRouteForSlot(
+        branch,
+        geo,
+        depthField,
+        playerEast,
+        playerNorth,
+        Math.max(vesselDraftM + 0.65, 7.6),
+        existingPositions,
+        [-4200, -1800, 1200, 3600, -6500],
+        Math.floor(slotIndex / 3),
+        rng,
+        7.0,
+      );
+      if (plan) return plan;
+    }
+  }
+
   // Open lakes & large harbor approaches: search verified deep water on expanding polar rings.
   const openDepthM = Math.max(vesselDraftM + 2.5, 8.5);
   const radii = [2400, 3800, 5600, 7800, 10200, 13000, 16500];

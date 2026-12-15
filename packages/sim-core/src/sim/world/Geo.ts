@@ -17,6 +17,7 @@ export const LAKE_ORIGINS = {
   huron: { lat: 44.8, lon: -82.4 },
   erie: { lat: 42.2, lon: -81.2 },
   ontario: { lat: 43.7, lon: -77.9 },
+  welland: { lat: 43.05, lon: -79.22 },
 } satisfies Record<string, LatLon>;
 
 export type LakeId = keyof typeof LAKE_ORIGINS;

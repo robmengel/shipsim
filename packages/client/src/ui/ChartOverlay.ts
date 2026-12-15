@@ -1469,6 +1469,61 @@ export class ChartOverlay {
     };
 
     ctx.save();
+    if (locks.complexId === 'welland') {
+      for (const ch of locks.locks) {
+        const oE = ch.originEast ?? locks.originEast;
+        const oN = ch.originNorth ?? locks.originNorth;
+        const hdg = (ch.headingDeg ?? locks.originHeadingDeg) * DEG;
+        const cAxE = Math.sin(hdg);
+        const cAxN = Math.cos(hdg);
+        const cStE = Math.cos(hdg);
+        const cStN = -Math.sin(hdg);
+        const chToWorld = (s: number, t: number): [number, number] => [
+          oE + s * cAxE + t * cStE,
+          oN + s * cAxN + t * cStN,
+        ];
+        const hs = ch.lengthM / 2;
+        const t0 = ch.tCenterM - ch.widthM / 2;
+        const t1 = ch.tCenterM + ch.widthM / 2;
+        const isActive = ch.id === locks.activeLockId;
+        ctx.beginPath();
+        [
+          [-hs, t0],
+          [hs, t0],
+          [hs, t1],
+          [-hs, t1],
+        ].forEach(([s, t], i) => {
+          const [e, n] = chToWorld(s!, t!);
+          const [px, py] = toPx(e, n);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = isActive ? 'rgba(63, 167, 224, 0.32)' : 'rgba(63, 167, 224, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = isActive ? '#3fa7e0' : '#4a6575';
+        ctx.lineWidth = isActive ? 1.5 : 1;
+        ctx.stroke();
+
+        for (const [gs, open] of [
+          [-hs, ch.westGateOpen],
+          [hs, ch.eastGateOpen],
+        ] as const) {
+          const [e0, n0] = chToWorld(gs, t0);
+          const [e1, n1] = chToWorld(gs, t1);
+          const [p0x, p0y] = toPx(e0, n0);
+          const [p1x, p1y] = toPx(e1, n1);
+          ctx.strokeStyle = open > 0.85 ? '#3ae87b' : '#ff453a';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(p0x, p0y);
+          ctx.lineTo(p1x, p1y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return;
+    }
     if (locks.complexId === 'chicago') {
       // North Pier & Controlling Works wall + South Guide Pier & SW Wing Wall
       poly(

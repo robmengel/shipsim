@@ -106,6 +106,7 @@ export type MainToWorker =
       input: ControlInput;
       hornActive?: boolean;
       searchlightOn?: boolean;
+      submergeActive?: boolean;
     }
   | { type: 'setSearchlightAim'; yawRad: number; pitchRad: number }
   | { type: 'toggleCoupling' }

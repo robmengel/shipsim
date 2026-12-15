@@ -20,6 +20,7 @@ export interface HudCallbacks {
   onHornHold?: (held: boolean) => void;
   onSalute?: (id: SaluteId) => void;
   onToggleSearchlight?: () => void;
+  onToggleSubmerge?: () => void;
   onCenterSearchlight?: () => void;
   onAimNudge?: (dYaw: number, dPitch: number) => void;
   onToggleMute?: () => void;
@@ -131,6 +132,7 @@ Q/E      bow thruster port/stbd
 L        lock / tie lines
 U        uncouple / couple
 B / F    horn (hold) · searchlight
+V        submerge / surface (submarine)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
 K contracts  J logbook  M moor / chart  Tab map
@@ -226,6 +228,7 @@ export class Hud {
   private readonly inviteBtn: HTMLButtonElement;
   private readonly hornBtn: HTMLButtonElement;
   private readonly spotBtn: HTMLButtonElement;
+  private readonly submergeBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly volSlider: HTMLInputElement;
   private readonly aimBar: HTMLElement;
@@ -321,6 +324,10 @@ export class Hud {
 
     this.spotBtn = makeButton('SPOT', 'btn', actions, () => cb.onToggleSearchlight?.());
     this.spotBtn.title = 'Toggle pilothouse searchlight (F)';
+
+    this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
+    this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
+    this.submergeBtn.style.display = 'none';
 
     const volWrap = el('div', 'pop-anchor', actions);
     this.muteBtn = makeButton('🔊', 'btn', volWrap, () => cb.onToggleMute?.());
@@ -496,12 +503,19 @@ export class Hud {
     hornActive: boolean;
     searchlightOn: boolean;
     searchlightSupported: boolean;
+    submergeSupported?: boolean;
+    submergeActive?: boolean;
     muted: boolean;
     volume: number;
   }): void {
     this.hornBtn.classList.toggle('active', opts.hornActive);
     this.spotBtn.style.display = opts.searchlightSupported ? '' : 'none';
     this.spotBtn.classList.toggle('active', opts.searchlightOn);
+    const subSupported = Boolean(opts.submergeSupported);
+    const subActive = subSupported && Boolean(opts.submergeActive);
+    this.submergeBtn.style.display = subSupported ? '' : 'none';
+    this.submergeBtn.classList.toggle('active', subActive);
+    this.submergeBtn.textContent = subActive ? 'SURFACE (V)' : 'DIVE (V)';
     this.aimBar.classList.toggle('show', opts.searchlightSupported && opts.searchlightOn);
     this.muteBtn.textContent = opts.muted ? '🔇' : '🔊';
     this.muteBtn.classList.toggle('warn-btn', opts.muted);

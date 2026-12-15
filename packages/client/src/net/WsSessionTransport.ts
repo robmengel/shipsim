@@ -53,6 +53,7 @@ import type {
 import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
 import { CHICAGO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
 import { SOO_LOCK_CONFIG, type LockComplexConfig } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { WELLAND_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
 import { BALLAST_DRAFT_FACTOR } from '@shipsim/sim-core/sim/vessel/Loading';
 import { ClockSync } from './ClockSync';
 
@@ -575,7 +576,13 @@ export class WsSessionTransport implements SimSessionTransport {
 
   private buildLockComplexSnapshot(lake: LakeId, envLock: EnvLockStateFrame): LockComplexSnapshot | undefined {
     const config: LockComplexConfig | null =
-      lake === 'soo' ? SOO_LOCK_CONFIG : lake === 'michigan' ? CHICAGO_LOCK_CONFIG : null;
+      lake === 'soo'
+        ? SOO_LOCK_CONFIG
+        : lake === 'michigan'
+          ? CHICAGO_LOCK_CONFIG
+          : lake === 'welland'
+            ? WELLAND_LOCK_CONFIG
+            : null;
     if (!config || envLock.chambers.length === 0) return undefined;
 
     const locks: LockChamberSnapshot[] = envLock.chambers.map((ch) => {
@@ -598,25 +605,41 @@ export class WsSessionTransport implements SimSessionTransport {
         progress: ch.progress,
         remainingS: ch.remainingS,
         moored: ch.moored,
+        ...(spec?.frame
+          ? {
+              originEast: spec.frame.originEast,
+              originNorth: spec.frame.originNorth,
+              headingDeg: spec.frame.headingDeg,
+            }
+          : {}),
+        ...(spec?.negPoolM !== undefined ? { negPoolM: spec.negPoolM } : {}),
+        ...(spec?.posPoolM !== undefined ? { posPoolM: spec.posPoolM } : {}),
+        ...(spec?.parallelGroupIds ? { parallelGroupIds: spec.parallelGroupIds } : {}),
       };
     });
 
+    const activeLockId = envLock.activeLockId ?? config.defaultLockId;
+    const activeSpec = config.specs[activeLockId];
+    const activeFrame = activeSpec?.frame ?? config;
+    const westPoolM = activeSpec?.negPoolM ?? config.westPoolM;
+    const eastPoolM = activeSpec?.posPoolM ?? config.eastPoolM;
+
     return {
       complexId: config.complexId,
-      title: config.title,
+      title: config.complexId === 'welland' && activeSpec ? activeSpec.name : config.title,
       irlNote: config.irlNote,
-      originEast: config.originEast,
-      originNorth: config.originNorth,
-      originHeadingDeg: config.headingDeg,
-      westPoolM: config.westPoolM,
-      eastPoolM: config.eastPoolM,
-      upperPoolM: Math.max(config.westPoolM, config.eastPoolM),
-      lowerPoolM: Math.min(config.westPoolM, config.eastPoolM),
+      originEast: activeFrame.originEast,
+      originNorth: activeFrame.originNorth,
+      originHeadingDeg: activeFrame.headingDeg,
+      westPoolM,
+      eastPoolM,
+      upperPoolM: Math.max(westPoolM, eastPoolM),
+      lowerPoolM: Math.min(westPoolM, eastPoolM),
       posDirLabel: config.posDirLabel,
       negDirLabel: config.negDirLabel,
       hudRevealDistM: config.hudRevealDistM,
-      transferDurationS: config.transferDurationS,
-      activeLockId: envLock.activeLockId ?? config.defaultLockId,
+      transferDurationS: activeSpec?.transferDurationS ?? config.transferDurationS,
+      activeLockId,
       locks,
       clearance: null,
       mooringLines: [],

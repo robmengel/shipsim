@@ -29,6 +29,7 @@ interface BridgeBaseSpec {
   deckWidthM: number;
   clearanceM: number;
   towerHeightM: number;
+  baseElevM?: number;
 }
 
 interface VerticalLiftBridgeSpec extends BridgeBaseSpec {
@@ -1136,7 +1137,7 @@ function buildBridgeObject(spec: BridgeSpec, geo: Geo): THREE.Group {
   }
 
   model.name = spec.id;
-  model.position.set(0.5 * (eA + eB), 0, -0.5 * (nA + nB));
+  model.position.set(0.5 * (eA + eB), spec.baseElevM ?? 0, -0.5 * (nA + nB));
   // Local +X runs endA->endB; rotation.y = theta maps (1,0,0) -> (cos(theta), 0, -sin(theta)) = (e, n).
   model.rotation.y = Math.atan2(nB - nA, eB - eA);
   return model;

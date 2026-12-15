@@ -142,6 +142,9 @@ export class Vessel {
   searchlightOn = false;
   searchlightYawRad = 0;
   searchlightPitchRad = 0;
+  submergeCommand = false;
+  submergeDepthM = 0;
+  private submergeRateMs = 0;
 
   constructor(
     readonly id: string,
@@ -246,8 +249,31 @@ export class Vessel {
     const effInput = lockSystem?.isVesselMoored(this.id) ? NEUTRAL_INPUT : inputOverride;
     this.updateActuators(dt, effInput);
 
+    const subSpec = this.def.submersible;
+    if (subSpec && subSpec.maxSubmergeDepthM > 0) {
+      const rawTarget =
+        this.submergeCommand && !this.damage.isSunk && !this.damage.isBroken
+          ? subSpec.maxSubmergeDepthM
+          : 0;
+      const safeDepthMax = this.depth !== null ? Math.max(0, this.depth - designDraft - 0.5) : rawTarget;
+      const targetDepth = Math.min(rawTarget, safeDepthMax);
+      const prevSub = this.submergeDepthM;
+      this.submergeDepthM = approach(this.submergeDepthM, targetDepth, subSpec.diveRateMs * dt);
+      this.submergeRateMs = dt > 1e-4 ? (this.submergeDepthM - prevSub) / dt : 0;
+    } else {
+      this.submergeDepthM = 0;
+      this.submergeRateMs = 0;
+    }
+    const subFrac =
+      subSpec && subSpec.maxSubmergeDepthM > 0 ? clamp(this.submergeDepthM / subSpec.maxSubmergeDepthM, 0, 1) : 0;
+    const subWaveScale = 1 - 0.45 * subFrac;
+    const diveTrimRad =
+      subSpec && subSpec.diveRateMs > 0
+        ? -clamp(this.submergeRateMs / subSpec.diveRateMs, -1, 1) * 0.028
+        : 0;
+
     const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
-    const effectiveDraft = designDraft + floodSinkage;
+    const effectiveDraft = designDraft + floodSinkage + this.submergeDepthM;
     const planing = computePlaningState(this.def, st.u, effectiveDraft, this.depth);
 
     let waveHeave = 0;
@@ -292,9 +318,9 @@ export class Vessel {
         dt,
         this.wakeGroupId,
       );
-      waveHeave = sea.heave * waveAtten;
-      wavePitch = sea.pitch * waveAtten;
-      waveRoll = sea.roll * waveAtten;
+      waveHeave = sea.heave * waveAtten * subWaveScale;
+      wavePitch = sea.pitch * waveAtten * subWaveScale;
+      waveRoll = sea.roll * waveAtten * subWaveScale;
       envCtx = {
         wind: env.sampleWind(simTime),
         addedResistanceX: sea.addedResistanceX * waveAtten,
@@ -327,7 +353,7 @@ export class Vessel {
     let shallow = DEEP_WATER_MULTIPLIERS;
     let groundingCtx: GroundingStepContext | null = null;
     let heaveMotion = waveHeave + planing.dynamicLiftM;
-    this.pitch = wavePitch + planing.planingTrimRad;
+    this.pitch = wavePitch + planing.planingTrimRad + diveTrimRad;
     this.roll = waveRoll + planingBankRoll;
 
     if (depthField && geo) {
@@ -385,7 +411,7 @@ export class Vessel {
       this.ukc = geom.minUkc;
 
       heaveMotion = waveHeave + planing.dynamicLiftM - sq.meanSquat + geom.groundLift;
-      this.pitch = wavePitch + planing.planingTrimRad + sq.trimRad + geom.groundPitch;
+      this.pitch = wavePitch + planing.planingTrimRad + diveTrimRad + sq.trimRad + geom.groundPitch;
       this.roll = waveRoll + planingBankRoll + geom.groundRoll;
 
       groundingCtx = {
@@ -417,7 +443,7 @@ export class Vessel {
 
     const berthCtx: BerthStepContext | null = berthSystem ? { system: berthSystem } : null;
 
-    this.heave = -floodSinkage + heaveMotion;
+    this.heave = -floodSinkage - this.submergeDepthM + heaveMotion;
     return {
       shallow,
       groundingCtx,
@@ -464,7 +490,7 @@ export class Vessel {
           this.state.v,
           this.state.r,
           ctx.groundingCtx.effectiveDraft,
-          this.heave + ctx.floodSinkage,
+          this.heave + ctx.floodSinkage + this.submergeDepthM,
           this.pitch,
           this.roll,
           this.mass,
@@ -757,6 +783,7 @@ export class Vessel {
       ...(this.cargoPaused !== undefined ? { cargoPaused: this.cargoPaused } : {}),
       ...(this.hornActive ? { hornActive: true } : {}),
       ...(this.searchlightOn ? { searchlightOn: true } : {}),
+      ...(this.submergeCommand || this.submergeDepthM > 0.05 ? { submergeActive: true } : {}),
       ...(this.searchlightOn || Math.abs(this.searchlightYawRad) > 1e-3 || Math.abs(this.searchlightPitchRad) > 1e-3
         ? {
             searchlightYawRad: this.searchlightYawRad,

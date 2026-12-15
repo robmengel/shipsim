@@ -127,6 +127,7 @@ export interface CaptainsLogStats {
   cleanLockages: {
     soo: number;
     chicago: number;
+    welland: number;
   };
   totalBerthings: number;
   visitedBerthIds: string[];
@@ -247,7 +248,7 @@ export function createEmptyCaptainsLog(profileId: string, callsign = '', nowMs =
       contractsCompleted: 0,
       contractCredits: 0,
       totalLockages: 0,
-      cleanLockages: { soo: 0, chicago: 0 },
+      cleanLockages: { soo: 0, chicago: 0, welland: 0 },
       totalBerthings: 0,
       visitedBerthIds: [],
       visitedLakes: [],
@@ -389,6 +390,7 @@ export function sanitizeCaptainsLog(raw: unknown): CaptainsLog | null {
     base.stats.cleanLockages = {
       soo: nonNegInt(cl.soo),
       chicago: nonNegInt(cl.chicago),
+      welland: nonNegInt(cl.welland),
     };
   }
   base.stats.totalBerthings = nonNegInt(st.totalBerthings);
@@ -635,6 +637,7 @@ export function mergeCaptainsLogs(
       cleanLockages: {
         soo: combine(local.stats.cleanLockages.soo, remote.stats.cleanLockages.soo),
         chicago: combine(local.stats.cleanLockages.chicago, remote.stats.cleanLockages.chicago),
+        welland: combine(local.stats.cleanLockages.welland, remote.stats.cleanLockages.welland),
       },
       totalBerthings: combine(local.stats.totalBerthings, remote.stats.totalBerthings),
       visitedBerthIds: Array.from(new Set([...local.stats.visitedBerthIds, ...remote.stats.visitedBerthIds])).sort(),

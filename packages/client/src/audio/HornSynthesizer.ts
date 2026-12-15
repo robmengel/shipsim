@@ -107,7 +107,7 @@ function resolveHornClass(defId: string): HornClass {
   const id = defId.toLowerCase();
   if (id.includes('tregurtha') || id.includes('stclair')) return 'laker_1000ft';
   if (id.includes('fitzgerald') || id.includes('sykes')) return 'laker_steam';
-  if (id.includes('tug')) return 'tug_workboat';
+  if (id.includes('tug') || id.includes('silversides')) return 'tug_workboat';
   if (id.includes('mark-v') || id.includes('clair-runner') || id.includes('patrol')) return 'patrol_craft';
   return 'laker_mid';
 }

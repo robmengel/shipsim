@@ -21,7 +21,16 @@ import {
   SOO_LOCK_SPECS,
   SOO_LOWER_POOL_M,
   SOO_UPPER_POOL_M,
+  type LockChamberSpec,
 } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import {
+  WELLAND_FLIGHT_CHAMBER_T_M,
+  WELLAND_FRAME_4,
+  WELLAND_FRAME_5,
+  WELLAND_FRAME_6,
+  WELLAND_LOCK_IDS,
+  WELLAND_LOCK_SPECS,
+} from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
 
 export interface LockVisual {
   readonly group: THREE.Group;
@@ -743,6 +752,311 @@ export class ChicagoLockVisual implements LockVisual {
 
       this.updateSignal(this.unit.westSig, ch.westSignal);
       this.updateSignal(this.unit.eastSig, ch.eastSignal);
+    }
+
+    if (snap.mooringLines.length > 0) {
+      this.mooringLines.visible = true;
+      const n = Math.min(snap.mooringLines.length, 4);
+      for (let i = 0; i < n; i++) {
+        const [se, sn, sy, be, bn, by] = snap.mooringLines[i]!;
+        const idx = i * 6;
+        this.mooringPos[idx] = se;
+        this.mooringPos[idx + 1] = sy;
+        this.mooringPos[idx + 2] = -sn;
+        this.mooringPos[idx + 3] = be;
+        this.mooringPos[idx + 4] = by;
+        this.mooringPos[idx + 5] = -bn;
+      }
+      this.mooringLines.geometry.setDrawRange(0, n * 2);
+      (this.mooringLines.geometry.attributes['position'] as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      this.mooringLines.visible = false;
+    }
+  }
+
+  dispose(): void {
+    this.group.traverse((o) => {
+      const m = o as THREE.Mesh | THREE.LineSegments;
+      if (m.geometry) m.geometry.dispose();
+    });
+    this.lineMat.dispose();
+  }
+}
+
+interface ChamberSharedMats {
+  concrete: THREE.Material;
+  concreteDark: THREE.Material;
+  coping: THREE.Material;
+  fender: THREE.Material;
+  stripe: THREE.Material;
+  bollard: THREE.Material;
+  steelGate: THREE.Material;
+  gateTrim: THREE.Material;
+}
+
+function buildStandardChamberUnit(
+  sp: LockChamberSpec,
+  parent: THREE.Object3D,
+  mats: ChamberSharedMats,
+  wallTopY: number,
+  wallBotY: number,
+  initWaterY: number,
+  northSignalTopY = wallTopY,
+): LockVisualUnit {
+  const hs = sp.lengthM / 2;
+  const hw = sp.widthM / 2;
+  const tc = sp.tCenterM;
+  const leafLen = hw / Math.cos(MITER_ANGLE_RAD);
+  const gateH = wallTopY - wallBotY;
+  const gateMidY = 0.5 * (wallTopY + wallBotY);
+
+  // Chamber floor slab & timber fenders
+  boxMesh(sp.lengthM + 10, 1.4, sp.widthM + 4, 0, wallBotY + 0.5, tc, mats.concreteDark, parent);
+  boxMesh(sp.lengthM - 12, 0.9, 0.34, 0, initWaterY + 0.5, tc - hw + 0.16, mats.fender, parent);
+  boxMesh(sp.lengthM - 12, 0.9, 0.34, 0, initWaterY + 0.5, tc + hw - 0.16, mats.fender, parent);
+
+  // Yellow stop limit stripes & bollards
+  const stopS = hs - sp.stopMarginM;
+  for (const sx of [-stopS, stopS]) {
+    boxMesh(1.3, 0.38, 3.2, sx, wallTopY + 0.2, tc - hw - 1.6, mats.stripe, parent);
+    boxMesh(1.3, 0.38, 3.2, sx, wallTopY + 0.2, tc + hw + 1.6, mats.stripe, parent);
+    boxMesh(0.8, 5.5, 0.32, sx, wallTopY - 2.75, tc - hw + 0.08, mats.stripe, parent);
+    boxMesh(0.8, 5.5, 0.32, sx, wallTopY - 2.75, tc + hw - 0.08, mats.stripe, parent);
+  }
+  const bollardStep = sp.lengthM > 300 ? 34 : 26;
+  for (let bs = -hs + 12; bs <= hs - 12; bs += bollardStep) {
+    for (const side of [-1, 1] as const) {
+      const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.38, 0.8, 8), mats.bollard);
+      bol.position.set(bs, wallTopY + 0.5, tc + side * (hw + 1.4));
+      parent.add(bol);
+    }
+  }
+
+  const makeLeaf = (hingeS: number, wallT: number, dirSign: 1 | -1): THREE.Object3D => {
+    const pivot = new THREE.Object3D();
+    pivot.position.set(hingeS, 0, wallT);
+    const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.05, gateH, leafLen), mats.steelGate);
+    leaf.position.set(0, gateMidY, dirSign * (leafLen / 2));
+    leaf.castShadow = true;
+    leaf.receiveShadow = true;
+    pivot.add(leaf);
+    const walk = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.24, leafLen), mats.gateTrim);
+    walk.position.set(0, wallTopY + 0.12, dirSign * (leafLen / 2));
+    pivot.add(walk);
+    parent.add(pivot);
+    return pivot;
+  };
+
+  const westN = makeLeaf(-hs, tc - hw, 1);
+  const westS = makeLeaf(-hs, tc + hw, -1);
+  const eastN = makeLeaf(hs, tc - hw, 1);
+  const eastS = makeLeaf(hs, tc + hw, -1);
+
+  const waterGeo = new THREE.PlaneGeometry(sp.lengthM - 0.1, sp.widthM - 0.1, 14, 4);
+  waterGeo.rotateX(-Math.PI / 2);
+  const waterMat = new THREE.MeshStandardMaterial({
+    color: '#184457',
+    roughness: 0.22,
+    metalness: 0.18,
+  });
+  const water = new THREE.Mesh(waterGeo, waterMat);
+  water.position.set(0, initWaterY, tc);
+  water.receiveShadow = true;
+  parent.add(water);
+
+  const makeSignalPost = (s: number, t: number, baseTopY: number): SignalHead => {
+    boxMesh(0.42, 5.0, 0.42, s, baseTopY + 2.5, t, mats.bollard, parent);
+    boxMesh(1.0, 2.5, 0.85, s, baseTopY + 4.0, t, mats.bollard, parent);
+    const mkBulb = (dy: number, col: string) => {
+      const mat = new THREE.MeshBasicMaterial({ color: col });
+      for (const side of [-0.45, 0.45]) {
+        const b = new THREE.Mesh(new THREE.CircleGeometry(0.25, 12), mat);
+        b.position.set(s + side, baseTopY + dy, t);
+        b.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+        parent.add(b);
+      }
+      return mat;
+    };
+    return {
+      red: mkBulb(4.7, '#441111'),
+      amber: mkBulb(4.0, '#443311'),
+      green: mkBulb(3.3, '#114422'),
+    };
+  };
+
+  return {
+    gateRig: { westN, westS, eastN, eastS },
+    water,
+    waterMat,
+    westSig: makeSignalPost(-hs - 14, tc + hw + 1.8, wallTopY),
+    eastSig: makeSignalPost(hs + 14, tc + hw + 1.8, northSignalTopY),
+  };
+}
+
+export class WellandLocksVisual implements LockVisual {
+  readonly group = new THREE.Group();
+  private readonly units: Partial<Record<LockId, LockVisualUnit>> = {};
+  private readonly mooringPos = new Float32Array(4 * 2 * 3);
+  private readonly mooringLines: THREE.LineSegments;
+  private readonly lineMat: THREE.LineBasicMaterial;
+
+  constructor() {
+    const mats: ChamberSharedMats = {
+      concrete: new THREE.MeshStandardMaterial({ color: '#9ea3a6', roughness: 0.9, metalness: 0.02 }),
+      concreteDark: new THREE.MeshStandardMaterial({ color: '#6b7075', roughness: 0.92 }),
+      coping: new THREE.MeshStandardMaterial({ color: '#bfc4c6', roughness: 0.85 }),
+      fender: new THREE.MeshStandardMaterial({ color: '#26292d', roughness: 0.9 }),
+      stripe: new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.65 }),
+      bollard: new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.4 }),
+      steelGate: new THREE.MeshStandardMaterial({ color: '#39434d', roughness: 0.55, metalness: 0.45 }),
+      gateTrim: new THREE.MeshStandardMaterial({ color: '#78828a', roughness: 0.5, metalness: 0.5 }),
+    };
+    const glassMat = new THREE.MeshStandardMaterial({ color: '#1d3242', roughness: 0.25, metalness: 0.5 });
+
+    const singleLockIds: LockId[] = ['welland-1', 'welland-2', 'welland-3', 'welland-7', 'welland-8'];
+    for (const id of singleLockIds) {
+      const sp = WELLAND_LOCK_SPECS[id as keyof typeof WELLAND_LOCK_SPECS];
+      const frame = sp.frame!;
+      const localGrp = new THREE.Group();
+      localGrp.position.set(frame.originEast, 0, -frame.originNorth);
+      localGrp.rotation.y = (90 - frame.headingDeg) * DEG;
+      this.group.add(localGrp);
+
+      const negPool = sp.negPoolM ?? 0;
+      const posPool = sp.posPoolM ?? 0;
+      const wallTopY = negPool + 2.2;
+      const wallBotY = posPool - 10.5;
+      const wallH = wallTopY - wallBotY;
+      const wallMidY = 0.5 * (wallTopY + wallBotY);
+      const hs = sp.lengthM / 2;
+      const hw = sp.widthM / 2;
+
+      // Side concrete walls + coping
+      boxMesh(sp.lengthM + 26, wallH, 10, 0, wallMidY, -hw - 5, mats.concrete, localGrp);
+      boxMesh(sp.lengthM + 26, 0.35, 10.6, 0, wallTopY + 0.17, -hw - 5, mats.coping, localGrp);
+      boxMesh(sp.lengthM + 26, wallH, 10, 0, wallMidY, hw + 5, mats.concrete, localGrp);
+      boxMesh(sp.lengthM + 26, 0.35, 10.6, 0, wallTopY + 0.17, hw + 5, mats.coping, localGrp);
+
+      // South (-s, upper pool) & North (+s, lower pool) guide approach walls
+      const appLen = id === 'welland-8' ? 240 : 210;
+      boxMesh(appLen, wallH, 8, -hs - 13 - appLen / 2, wallMidY, -hw - 4, mats.concreteDark, localGrp);
+      boxMesh(appLen, 0.32, 8.4, -hs - 13 - appLen / 2, wallTopY + 0.16, -hw - 4, mats.coping, localGrp);
+
+      const nTopY = posPool + 2.4;
+      const nH = nTopY - wallBotY;
+      const nMidY = 0.5 * (nTopY + wallBotY);
+      boxMesh(appLen, nH, 8, hs + 13 + appLen / 2, nMidY, hw + 4, mats.concreteDark, localGrp);
+      boxMesh(appLen, 0.32, 8.4, hs + 13 + appLen / 2, nTopY + 0.16, hw + 4, mats.coping, localGrp);
+
+      // Lockmaster control house on east wall
+      boxMesh(16, 4.4, 7.5, 18, wallTopY + 2.2, hw + 6.5, mats.concrete, localGrp);
+      boxMesh(10, 3.0, 6.2, 18, wallTopY + 5.9, hw + 6.5, glassMat, localGrp);
+
+      if (id === 'welland-3') {
+        // Lock 3 St. Catharines Welland Canals Centre observation deck & museum
+        boxMesh(62, 7.5, 18, -10, wallTopY + 3.75, hw + 22, mats.concrete, localGrp);
+        boxMesh(58, 3.4, 14, -10, wallTopY + 9.2, hw + 22, glassMat, localGrp);
+      }
+
+      this.units[id] = buildStandardChamberUnit(sp, localGrp, mats, wallTopY, wallBotY, posPool, nTopY);
+    }
+
+    // Twin Flight Locks 4-5-6 (3-step contiguous twin concrete staircase at Thorold)
+    const flightSteps: Array<{ frame: typeof WELLAND_FRAME_4; wId: LockId; eId: LockId; northApp: boolean; southApp: boolean }> = [
+      { frame: WELLAND_FRAME_4, wId: 'welland-4w', eId: 'welland-4e', northApp: true, southApp: false },
+      { frame: WELLAND_FRAME_5, wId: 'welland-5w', eId: 'welland-5e', northApp: false, southApp: false },
+      { frame: WELLAND_FRAME_6, wId: 'welland-6w', eId: 'welland-6e', northApp: false, southApp: true },
+    ];
+    for (const step of flightSteps) {
+      const spW = WELLAND_LOCK_SPECS[step.wId as keyof typeof WELLAND_LOCK_SPECS];
+      const spE = WELLAND_LOCK_SPECS[step.eId as keyof typeof WELLAND_LOCK_SPECS];
+      const grp = new THREE.Group();
+      grp.position.set(step.frame.originEast, 0, -step.frame.originNorth);
+      grp.rotation.y = (90 - step.frame.headingDeg) * DEG;
+      this.group.add(grp);
+
+      const negPool = spW.negPoolM ?? 56.8;
+      const posPool = spW.posPoolM ?? 42.6;
+      const wallTopY = negPool + 2.2;
+      const wallBotY = posPool - 10.5;
+      const wallH = wallTopY - wallBotY;
+      const wallMidY = 0.5 * (wallTopY + wallBotY);
+      const hs = spW.lengthM / 2;
+      const hw = spW.widthM / 2;
+      const tC = WELLAND_FLIGHT_CHAMBER_T_M;
+      const centerPierW = 2 * tC - spW.widthM; // 18.62 m
+      const spanLen = spW.lengthM + 36;
+
+      // West outer wall, center promenade pier, and East outer wall
+      boxMesh(spanLen, wallH, 10, 0, wallMidY, -tC - hw - 5, mats.concrete, grp);
+      boxMesh(spanLen, 0.35, 10.6, 0, wallTopY + 0.17, -tC - hw - 5, mats.coping, grp);
+      boxMesh(spanLen, wallH, centerPierW, 0, wallMidY, 0, mats.concrete, grp);
+      boxMesh(spanLen, 0.35, centerPierW + 0.5, 0, wallTopY + 0.17, 0, mats.coping, grp);
+      boxMesh(spanLen, wallH, 10, 0, wallMidY, tC + hw + 5, mats.concrete, grp);
+      boxMesh(spanLen, 0.35, 10.6, 0, wallTopY + 0.17, tC + hw + 5, mats.coping, grp);
+
+      let nTopY = wallTopY;
+      if (step.northApp) {
+        nTopY = posPool + 2.4;
+        const nH = nTopY - wallBotY;
+        const nMidY = 0.5 * (nTopY + wallBotY);
+        boxMesh(200, nH, centerPierW, hs + 118, nMidY, 0, mats.concreteDark, grp);
+        boxMesh(200, 0.32, centerPierW + 0.4, hs + 118, nTopY + 0.16, 0, mats.coping, grp);
+        const nNose = new THREE.Mesh(new THREE.CylinderGeometry(centerPierW / 2, centerPierW / 2, nH, 18), mats.concreteDark);
+        nNose.position.set(hs + 218, nMidY, 0);
+        grp.add(nNose);
+      }
+      if (step.southApp) {
+        boxMesh(200, wallH, centerPierW, -hs - 118, wallMidY, 0, mats.concreteDark, grp);
+        boxMesh(200, 0.32, centerPierW + 0.4, -hs - 118, wallTopY + 0.16, 0, mats.coping, grp);
+        const sNose = new THREE.Mesh(new THREE.CylinderGeometry(centerPierW / 2, centerPierW / 2, wallH, 18), mats.concreteDark);
+        sNose.position.set(-hs - 218, wallMidY, 0);
+        grp.add(sNose);
+      }
+
+      this.units[step.wId] = buildStandardChamberUnit(spW, grp, mats, wallTopY, wallBotY, posPool, nTopY);
+      this.units[step.eId] = buildStandardChamberUnit(spE, grp, mats, wallTopY, wallBotY, posPool, nTopY);
+    }
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.mooringPos, 3));
+    this.lineMat = new THREE.LineBasicMaterial({ color: '#e6c24a' });
+    this.mooringLines = new THREE.LineSegments(lineGeo, this.lineMat);
+    this.mooringLines.frustumCulled = false;
+    this.mooringLines.visible = false;
+    this.group.add(this.mooringLines);
+  }
+
+  private updateSignal(head: SignalHead, state: LockSignal): void {
+    head.red.color.set(state === 'red' ? '#ff3b30' : '#3a1414');
+    head.amber.color.set(state === 'amber' ? '#ffd242' : '#3a2e10');
+    head.green.color.set(state === 'green' ? '#3ae87b' : '#103820');
+  }
+
+  update(snap: LockComplexSnapshot | undefined, simTime: number): void {
+    if (!snap) {
+      this.mooringLines.visible = false;
+      return;
+    }
+
+    for (const id of WELLAND_LOCK_IDS) {
+      const ch = snap.locks.find((l) => l.id === id);
+      const unit = this.units[id];
+      if (!ch || !unit) continue;
+
+      unit.gateRig.westN.rotation.y = THREE.MathUtils.lerp(-MITER_ANGLE_RAD, OPEN_ANGLE_RAD, ch.westGateOpen);
+      unit.gateRig.westS.rotation.y = THREE.MathUtils.lerp(MITER_ANGLE_RAD, -OPEN_ANGLE_RAD, ch.westGateOpen);
+      unit.gateRig.eastN.rotation.y = THREE.MathUtils.lerp(-MITER_ANGLE_RAD, -OPEN_ANGLE_RAD, ch.eastGateOpen);
+      unit.gateRig.eastS.rotation.y = THREE.MathUtils.lerp(MITER_ANGLE_RAD, OPEN_ANGLE_RAD, ch.eastGateOpen);
+
+      const turbulent = ch.phase === 'transferring' || ch.phase === 'equalizing_entry';
+      const ripple = turbulent ? Math.sin(simTime * 5.2) * 0.04 : 0;
+      unit.water.position.y = ch.waterElevationM + ripple;
+      unit.waterMat.color.set(turbulent ? '#2a5f70' : '#184457');
+      unit.waterMat.roughness = turbulent ? 0.5 : 0.22;
+
+      this.updateSignal(unit.westSig, ch.westSignal);
+      this.updateSignal(unit.eastSig, ch.eastSignal);
     }
 
     if (snap.mooringLines.length > 0) {

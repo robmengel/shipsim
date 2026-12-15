@@ -25,6 +25,22 @@ SOURCES = {
     "michigan": ("michigan", "https://www.ngdc.noaa.gov/mgg/greatlakes/michigan/data/binary_float/michigan_lld.flt.tar.gz"),
     "ontario": ("ontario", "https://www.ngdc.noaa.gov/mgg/greatlakes/ontario/data/binary_float/ontario_lld.flt.tar.gz"),
     "superior": ("superior", "https://www.ngdc.noaa.gov/mgg/greatlakes/superior/data/binary_float/superior_lld.flt.tar.gz"),
+    "welland": ("ontario", "https://www.ngdc.noaa.gov/mgg/greatlakes/ontario/data/binary_float/ontario_lld.flt.tar.gz"),
+}
+
+NONNA_RAW_DIR = RAW_DIR / "nonna"
+NONNA_WCS_BASE = (
+    "https://nonna-geoserver.data.chs-shc.ca/geoserver/wcs"
+    "?service=WCS&version=2.0.1&request=GetCoverage"
+    "&CoverageId=nonna__NONNA%2010%20Coverage"
+    "&format=image/tiff"
+    "&subsettingcrs=http://www.opengis.net/def/crs/EPSG/0/4326"
+    "&outputcrs=http://www.opengis.net/def/crs/EPSG/0/4326"
+)
+NONNA_WELLAND_BOXES: dict[str, tuple[float, float, float, float]] = {
+    "welland_north": (43.140, 43.265, -79.260, -79.170),
+    "welland_mid": (43.020, 43.150, -79.260, -79.170),
+    "welland_south": (42.835, 43.030, -79.290, -79.200),
 }
 
 
@@ -111,6 +127,30 @@ def fetch_encs(cells: tuple[str, ...]) -> None:
             fut.result()
 
 
+def fetch_nonna10_coverage(names: tuple[str, ...]) -> None:
+    NONNA_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        out_path = NONNA_RAW_DIR / f"{name}.tif"
+        if out_path.exists() and out_path.stat().st_size > 1024:
+            print(f"[fetch] Using existing CHS NONNA-10 {out_path}")
+            continue
+        s, n, w, e = NONNA_WELLAND_BOXES[name]
+        url = f"{NONNA_WCS_BASE}&subset=Lat({s},{n})&subset=Long({w},{e})"
+        part_path = NONNA_RAW_DIR / f"{name}.tif.part"
+        print(f"[fetch] Downloading CHS NONNA-10 {name} ({s}..{n}, {w}..{e}) ...")
+        res = subprocess.run(
+            ["curl", "-fSL", "--retry", "3", "--retry-delay", "2", "--max-time", "30", url, "-o", str(part_path)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 or not part_path.exists() or part_path.stat().st_size < 1024:
+            part_path.unlink(missing_ok=True)
+            print(f"[fetch] Warning: CHS NONNA-10 fetch failed for {name}; falling back to NOAA+channel carve ({res.stderr.strip()})")
+            continue
+        part_path.replace(out_path)
+        print(f"[fetch] Ready: {out_path} ({out_path.stat().st_size:,} bytes)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch NOAA NCEI Great Lakes binary float bathymetry.")
     parser.add_argument("--lake", default="stclair", choices=["all", *sorted(SOURCES.keys())])
@@ -119,8 +159,16 @@ def main() -> None:
         for ds in ALL_DATASETS:
             fetch_lake(ds)
         fetch_encs(ALL_ENC_CELLS)
+        fetch_nonna10_coverage(tuple(NONNA_WELLAND_BOXES.keys()))
     else:
         fetch_lake(args.lake)
+        if args.lake == "welland":
+            fetch_lake("erie")
+            fetch_nonna10_coverage(("welland_north", "welland_mid", "welland_south"))
+        elif args.lake == "ontario":
+            fetch_nonna10_coverage(("welland_north",))
+        elif args.lake == "erie":
+            fetch_nonna10_coverage(("welland_south",))
         cells = LAKE_ENC_CELLS.get(args.lake, ())
         if cells:
             fetch_encs(cells)

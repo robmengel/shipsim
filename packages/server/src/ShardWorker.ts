@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
+  FLAG_SUBMERGE,
   WIRE_WEATHER_IDS,
   couplingSnapshotToWireRecord,
   encodeAisDigest,
@@ -514,6 +515,7 @@ export class ShardWorker {
     this.hornStateByActor.delete(actorId);
     this.world.setControls(actorId, { ...NEUTRAL_INPUT });
     this.world.setHornAndSearchlight(actorId, false, false);
+    this.world.setSubmerge(actorId, false);
   }
 
   private drainPendingControlIntents(): void {
@@ -524,6 +526,8 @@ export class ShardWorker {
       this.world.setControls(actorId, latest.input);
       const requestedHorn = (latest.flags & FLAG_HORN_ACTIVE) !== 0;
       const searchlightOn = (latest.flags & FLAG_SEARCHLIGHT_ON) !== 0;
+      const submerge = (latest.flags & FLAG_SUBMERGE) !== 0;
+      this.world.setSubmerge(actorId, submerge);
       const existingHorn = this.hornStateByActor.get(actorId);
       if (existingHorn) {
         existingHorn.requestedHorn = requestedHorn;

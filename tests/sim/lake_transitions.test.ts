@@ -62,6 +62,10 @@ describe('Inter-lake seamless transitions', () => {
       ['superior', 'soo', 46.50, -84.54],
       ['soo', 'huron', 46.415, -84.245],
       ['huron', 'soo', 46.44, -84.255],
+      ['ontario', 'welland', 43.24, -79.2167],
+      ['welland', 'ontario', 43.258, -79.2167],
+      ['erie', 'welland', 42.87, -79.252],
+      ['welland', 'erie', 42.852, -79.256],
     ];
     for (const [fromLake, toLake, lat, lon] of cases) {
       expect(checkLakeTransition(fromLake, lat, lon)).toBe(toLake);

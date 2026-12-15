@@ -16,7 +16,15 @@ from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import polygonize
 
-from build_tiles import LAKE_SPECS, RAW_DIR, parse_hdr
+from build_tiles import (
+    LAKE_SPECS,
+    RAW_DIR,
+    WELLAND_LOCK_SLOTS,
+    WELLAND_CHANNEL_WAYPOINTS,
+    WELLAND_FLIGHT_EAST_WAYPOINTS,
+    WELLAND_FLIGHT_WEST_WAYPOINTS,
+    parse_hdr,
+)
 from enc_config import ENC_ROOT, LAKE_ENC_CELLS, PORT_SHORELINE_BOXES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +32,7 @@ OUT_DIR = ROOT / "public" / "data" / "shorelines"
 OSM_CACHE_PATH = Path(__file__).resolve().parent / "osm_canadian_ports.json"
 OSM_RAW_DIR = Path(__file__).resolve().parent / "raw" / "osm"
 
-LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario", "welland")
 OSM_REL_URL = "https://api.openstreetmap.org/api/0.6/relation/{rel_id}/full.json"
 OSM_MAP_URL = "https://api.openstreetmap.org/api/0.6/map.json?bbox={w:.5f},{s:.5f},{e:.5f},{n:.5f}"
 
@@ -405,20 +413,124 @@ def _load_dem(dataset: str) -> tuple[np.memmap, float, float, float, float, floa
     return grid, float(hdr["ULXMAP"]), float(hdr["ULYMAP"]), float(hdr["XDIM"]), float(hdr["YDIM"]), float(hdr["NODATA"])
 
 
+def _extract_osm_seamarks_from_cache(boxes: tuple[dict[str, object], ...]) -> list[dict[str, object]]:
+    """Extract OpenSeaMap / OSM seamark:* buoys, beacons, and pierhead lights from cached map boxes."""
+    markers: list[dict[str, object]] = []
+    seen: set[tuple[str, int, int]] = set()
+    valid_types = {
+        "buoy_lateral": ("buoy", None),
+        "beacon_lateral": ("beacon", "pole"),
+        "light_minor": ("beacon", "pole"),
+        "light_major": ("beacon", "tower"),
+        "buoy_safe_water": ("buoy", "spar"),
+        "buoy_cardinal": ("buoy", "spar"),
+        "buoy_special_purpose": ("buoy", "can"),
+    }
+    for spec in boxes:
+        for hw, hs, he, hn in spec.get("osm_harbor_boxes", ()):
+            cache_path = OSM_RAW_DIR / f"map_{float(hw):.5f}_{float(hs):.5f}_{float(he):.5f}_{float(hn):.5f}.json"
+            if not cache_path.exists():
+                continue
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            for el in payload.get("elements", []):
+                if el.get("type") != "node":
+                    continue
+                tags = el.get("tags", {})
+                stype = str(tags.get("seamark:type", ""))
+                if stype not in valid_types:
+                    continue
+                kind, def_shape = valid_types[stype]
+                lat, lon = float(el["lat"]), float(el["lon"])
+                br, bc = int(round(lat / 0.00018)), int(round(lon / 0.00024))
+                if (kind, br, bc) in seen:
+                    continue
+                seen.add((kind, br, bc))
+                raw_col = (
+                    tags.get("seamark:buoy_lateral:colour")
+                    or tags.get("seamark:beacon_lateral:colour")
+                    or tags.get("seamark:light:colour")
+                    or "white"
+                )
+                color = raw_col if raw_col in ("red", "green", "yellow", "white") else "white"
+                lcol = tags.get("seamark:light:colour")
+                lit = bool(lcol or stype in ("light_minor", "light_major"))
+                entry: dict[str, object] = {
+                    "lat": round(lat, 5),
+                    "lon": round(lon, 5),
+                    "kind": kind,
+                    "color": color,
+                }
+                if lit:
+                    entry["lit"] = True
+                    if lcol in ("red", "green", "yellow", "white") and lcol != color:
+                        entry["lightColor"] = lcol
+                shape = def_shape or ("nun" if color == "red" else "can")
+                entry["shape"] = shape
+                char = tags.get("seamark:light:character")
+                if char:
+                    entry["rhythm"] = str(char)
+                per = tags.get("seamark:light:period")
+                if per:
+                    try:
+                        entry["period"] = float(per)
+                    except ValueError:
+                        pass
+                markers.append(entry)
+    return markers
+
+
+def _welland_water_corridor_poly() -> object:
+    """Guaranteed continuous Welland Canal water corridor matching dredged centerline."""
+    lines = [
+        LineString([(lon, lat) for lat, lon in WELLAND_CHANNEL_WAYPOINTS]),
+        LineString([(lon, lat) for lat, lon in WELLAND_FLIGHT_WEST_WAYPOINTS]),
+        LineString([(lon, lat) for lat, lon in WELLAND_FLIGHT_EAST_WAYPOINTS]),
+    ]
+    return unary_union(lines).buffer(0.00048, quad_segs=2)
+
+
+def _welland_lock_masks() -> object:
+    """Mask out engineered 3D lock complexes in Welland so ShorelineMesh never fights LockMesh."""
+    d2r = math.pi / 180.0
+    r_earth = 6_371_000.0
+    lat0, lon0 = 43.05, -79.22
+    cos0 = math.cos(lat0 * d2r)
+    polys: list[Polygon] = []
+    for s_lat, s_lon, hdg_deg, half_len, t_c, _ in WELLAND_LOCK_SLOTS:
+        oe = (s_lon - lon0) * d2r * r_earth * cos0
+        on = (s_lat - lat0) * d2r * r_earth
+        rad = hdg_deg * d2r
+        ax_e, ax_n = math.sin(rad), math.cos(rad)
+        st_e, st_n = math.cos(rad), -math.sin(rad)
+        pts = []
+        for s_val, t_val in (
+            (-half_len - 18.0, t_c - 42.0),
+            (half_len + 18.0, t_c - 42.0),
+            (half_len + 18.0, t_c + 42.0),
+            (-half_len - 18.0, t_c + 42.0),
+        ):
+            e = oe + s_val * ax_e + t_val * st_e
+            n = on + s_val * ax_n + t_val * st_n
+            pts.append((lon0 + e / (d2r * r_earth * cos0), lat0 + n / (d2r * r_earth)))
+        polys.append(Polygon(pts))
+    return unary_union(polys)
+
+
 def _fetch_osm_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
     s, w, n, e = float(spec["south"]), float(spec["west"]), float(spec["north"]), float(spec["east"])
-    rel_id = int(spec["osm_relation_id"])
+    rel_ids = [int(spec["osm_relation_id"])] + [int(r) for r in spec.get("osm_extra_relation_ids", ())]
     clip_box = box(w, s, e, n)
-    print(f"[osm] Building {spec['id']} from OSM rel {rel_id} + harbor map boxes ...")
+    print(f"[osm] Building {spec['id']} from OSM rels {rel_ids} + harbor map boxes ...")
 
     lake_lines: list[object] = []
-    for way in _load_osm_relation_ways(rel_id):
-        minx, miny, maxx, maxy = way.bounds
-        if maxx < w or minx > e or maxy < s or miny > n:
-            continue
-        clipped = way.intersection(clip_box)
-        if not clipped.is_empty:
-            lake_lines.append(clipped)
+    for rel_id in rel_ids:
+        for way in _load_osm_relation_ways(rel_id):
+            minx, miny, maxx, maxy = way.bounds
+            if maxx < w or minx > e or maxy < s or miny > n:
+                continue
+            clipped = way.intersection(clip_box)
+            if not clipped.is_empty:
+                lake_lines.append(clipped)
 
     small_water: list[Polygon] = []
     struct_polys: list[Polygon] = []
@@ -429,7 +541,8 @@ def _fetch_osm_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
         struct_polys.extend(sp)
         struct_lines.extend(sl)
 
-    grid, ulx, uly, xdim, ydim, nodata = _load_dem(lake)
+    dem_ds = "erie" if str(spec.get("id", "")).startswith("erie") else ("ontario" if lake == "welland" else lake)
+    grid, ulx, uly, xdim, ydim, nodata = _load_dem(dem_ds)
 
     def face_is_water(poly: Polygon) -> bool:
         b = poly.bounds
@@ -452,6 +565,8 @@ def _fetch_osm_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
     linework = unary_union([clip_box.boundary, *lake_lines])
     faces = list(polygonize(linework))
     water_faces = [f for f in faces if face_is_water(f)]
+    if lake == "welland" or str(spec.get("id", "")) in ("ontario-welland", "erie-port-colborne"):
+        water_faces.append(_welland_water_corridor_poly())
     if not water_faces:
         raise RuntimeError(f"OSM polygonize produced no water faces for {spec['id']}")
 
@@ -461,7 +576,12 @@ def _fetch_osm_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
     structures = unary_union([*struct_polys, line_struct]).intersection(clip_box)
     water = unary_union([*water_faces, *small_water]).intersection(clip_box).difference(structures)
     land = clip_box.difference(water).difference(structures)
-    return _extract_shoreline_layers(land, water, structures, clip_box)
+    water_mask_exclude = None
+    if lake == "welland":
+        water_mask_exclude = _welland_lock_masks()
+        land = land.difference(water_mask_exclude)
+        structures = structures.difference(water_mask_exclude)
+    return _extract_shoreline_layers(land, water, structures, clip_box, water_mask_exclude=water_mask_exclude)
 
 
 def _s57_tokens(val: object) -> list[str]:
@@ -534,7 +654,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
     # US5 coverage masks out overlapping coarse US4 features to prevent duplicates.
     us5_cov_polys: list[object] = []
     for cell in cells:
-        if not cell.startswith("US5"):
+        if not cell.startswith(("US5", "CA5")):
             continue
         path = ENC_ROOT / cell / f"{cell}.000"
         if not path.exists():
@@ -584,8 +704,8 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
         consumed.add(best_idx)
         return light_pts[best_idx][2]
 
-    # Collect LIGHTS across US5 (authoritative) + US4 outside US5 first.
-    for scale in ("US5", "US4"):
+    # Process US5/CA5 (authoritative) + US4/CA4 outside US5/CA5 first.
+    for scale in (("US5", "CA5"), ("US4", "CA4")):
         for cell in cells:
             if not cell.startswith(scale):
                 continue
@@ -604,7 +724,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
                 pt = from_wkb(g)
                 if pt.geom_type != "Point" or not clip_box.contains(pt):
                     continue
-                if scale == "US4" and us5_cov is not None and us5_cov.contains(pt):
+                if "US4" in scale and us5_cov is not None and us5_cov.contains(pt):
                     continue
                 lcol = _s57_color_from_tokens(_s57_tokens(cols[col_i][i] if col_i is not None else None)) or "white"
                 register_light(float(pt.y), float(pt.x), lcol)
@@ -644,7 +764,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
         markers.append(entry)
 
     nav_layers = ("BOYLAT", "BCNLAT", "BOYSAW", "BOYCAR", "BOYISD", "BCNSPP", "BOYSPP")
-    for scale in ("US5", "US4"):
+    for scale in (("US5", "CA5"), ("US4", "CA4")):
         for cell in cells:
             if not cell.startswith(scale):
                 continue
@@ -667,7 +787,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
                     pt = from_wkb(g)
                     if pt.geom_type != "Point" or not clip_box.contains(pt):
                         continue
-                    if scale == "US4" and us5_cov is not None and us5_cov.contains(pt):
+                    if "US4" in scale and us5_cov is not None and us5_cov.contains(pt):
                         continue
                     lat, lon = float(pt.y), float(pt.x)
                     kind = "buoy" if lyr.startswith("BOY") else "beacon"
@@ -758,6 +878,54 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
     )
 
     markers = _extract_enc_markers(lake)
+    if any(str(b.get("source")) == "osm" for b in boxes):
+        osm_markers = _extract_osm_seamarks_from_cache(boxes)
+        if osm_markers:
+            existing = {(m["kind"], round(float(m["lat"]), 4), round(float(m["lon"]), 4)) for m in markers}
+            for om in osm_markers:
+                key = (om["kind"], round(float(om["lat"]), 4), round(float(om["lon"]), 4))
+                if key not in existing:
+                    markers.append(om)
+                    existing.add(key)
+
+    if lake in ("welland", "ontario", "erie") and not any(c.startswith("CA5") for c in LAKE_ENC_CELLS.get(lake, ())):
+        curated: list[dict[str, object]] = []
+        if lake in ("welland", "ontario"):
+            # Port Weller East/West outer pierhead lights, range lights & Lake Ontario entrance buoys
+            curated.extend([
+                {"lat": 43.2454, "lon": -79.2185, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "tower", "rhythm": "Fl", "period": 4.0},
+                {"lat": 43.2454, "lon": -79.2150, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "tower", "rhythm": "Fl", "period": 4.0},
+                {"lat": 43.2535, "lon": -79.2188, "kind": "buoy", "color": "red", "lit": True, "lightColor": "red", "shape": "nun", "rhythm": "Q", "period": 1.0},
+                {"lat": 43.2535, "lon": -79.2148, "kind": "buoy", "color": "green", "lit": True, "lightColor": "green", "shape": "can", "rhythm": "Q", "period": 1.0},
+                {"lat": 43.2375, "lon": -79.2182, "kind": "beacon", "color": "white", "lit": True, "lightColor": "white", "shape": "tower", "rhythm": "Iso", "period": 6.0},
+                {"lat": 43.2265, "lon": -79.2154, "kind": "buoy", "color": "green", "lit": True, "lightColor": "green", "shape": "can"},
+            ])
+        if lake in ("welland", "erie"):
+            # Port Colborne Gravelly Bay outer breakwater lights & entrance buoys
+            curated.extend([
+                {"lat": 42.8662, "lon": -79.2542, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "tower", "rhythm": "Fl", "period": 4.0},
+                {"lat": 42.8668, "lon": -79.2504, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "tower", "rhythm": "Fl", "period": 4.0},
+                {"lat": 42.8555, "lon": -79.2576, "kind": "buoy", "color": "red", "lit": True, "lightColor": "red", "shape": "nun", "rhythm": "Q", "period": 1.0},
+                {"lat": 42.8555, "lon": -79.2534, "kind": "buoy", "color": "green", "lit": True, "lightColor": "green", "shape": "can", "rhythm": "Q", "period": 1.0},
+                {"lat": 42.8788, "lon": -79.2501, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "pole"},
+                {"lat": 42.8790, "lon": -79.2473, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "pole"},
+            ])
+        if lake == "welland":
+            # Welland By-Pass & summit reach channel beacons
+            curated.extend([
+                {"lat": 43.0950, "lon": -79.2082, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "pole"},
+                {"lat": 43.0950, "lon": -79.2060, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "pole"},
+                {"lat": 43.0400, "lon": -79.2136, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "pole"},
+                {"lat": 43.0400, "lon": -79.2116, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "pole"},
+                {"lat": 42.9658, "lon": -79.2268, "kind": "beacon", "color": "red", "lit": True, "lightColor": "red", "shape": "pole"},
+                {"lat": 42.9658, "lon": -79.2246, "kind": "beacon", "color": "green", "lit": True, "lightColor": "green", "shape": "pole"},
+            ])
+        existing = {(m["kind"], round(float(m["lat"]), 4), round(float(m["lon"]), 4)) for m in markers}
+        for cm in curated:
+            key = (cm["kind"], round(float(cm["lat"]), 4), round(float(cm["lon"]), 4))
+            if key not in existing:
+                markers.append(cm)
+                existing.add(key)
 
     payload = {
         "lake": lake,

@@ -26,7 +26,13 @@ import { buildLakeBuildings } from './landmarks/Buildings';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
 import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
-import { ChicagoLockVisual, type LockVisual, SooLocksVisual } from './locks/LockMesh';
+import {
+  WELLAND_LOCK_IDS,
+  WELLAND_LOCK_SPECS,
+  WELLAND_STEP_PLANES,
+  queryWellandWorldPoolSurfaceY,
+} from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
+import { ChicagoLockVisual, type LockVisual, SooLocksVisual, WellandLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
 import { buildShorelineClip, buildShorelineDeckMask, type PolygonMask, type ShorelineClip } from './terrain/ShorelineClip';
 import {
@@ -202,7 +208,9 @@ export class SceneManager {
       const poolSplit =
         this.lake === 'soo'
           ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
-          : undefined;
+          : this.lake === 'welland'
+            ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
+            : undefined;
       this.shorelineGroup = buildShorelineGroup(data, geo, poolSplit);
       this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
@@ -238,7 +246,8 @@ export class SceneManager {
   }
 
   setLake(lake: LakeId): void {
-    const wantLockLake: LakeId | null = lake === 'soo' || lake === 'michigan' ? lake : null;
+    const wantLockLake: LakeId | null =
+      lake === 'soo' || lake === 'michigan' || lake === 'welland' ? lake : null;
     if (this.lake === lake && this.lockVisualLake === wantLockLake && this.bridgesBuiltForLake === lake) return;
     if (this.lake !== lake) {
       this.ocean.clearBathymetryCache();
@@ -255,6 +264,9 @@ export class SceneManager {
         this.scene.add(this.lockVisual.group);
       } else if (wantLockLake === 'michigan') {
         this.lockVisual = new ChicagoLockVisual();
+        this.scene.add(this.lockVisual.group);
+      } else if (wantLockLake === 'welland') {
+        this.lockVisual = new WellandLocksVisual();
         this.scene.add(this.lockVisual.group);
       }
       this.lockVisualLake = wantLockLake;
@@ -288,6 +300,24 @@ export class SceneManager {
         upperElevM: CHICAGO_RIVER_POOL_M,
         poeCutout: [-103.8, 103.8, -12.2, 12.2],
         macCutout: [0, 0, 0, 0],
+      });
+    } else if (lake === 'welland') {
+      this.ocean.setPoolSplit({
+        mode: 3,
+        wellandSteps: WELLAND_STEP_PLANES,
+        wellandCutouts: WELLAND_LOCK_IDS.map((id) => {
+          const sp = WELLAND_LOCK_SPECS[id];
+          const fr = sp.frame!;
+          return {
+            originEast: fr.originEast,
+            originNorth: fr.originNorth,
+            axisE: fr.axisE,
+            axisN: fr.axisN,
+            hs: sp.lengthM / 2 + 0.4,
+            tCenterM: sp.tCenterM,
+            hw: sp.widthM / 2 + 0.1,
+          };
+        }),
       });
     } else {
       this.ocean.setPoolSplit(null);
@@ -327,10 +357,12 @@ export class SceneManager {
     const poolSplit =
       this.lake === 'soo'
         ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
-        : undefined;
+        : this.lake === 'welland'
+          ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
+          : undefined;
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const stride =
-      this.lake === 'soo'
+      this.lake === 'soo' || this.lake === 'welland'
         ? this.depthField.manifest.dLat < 0.0005
           ? isCoarse
             ? 2
@@ -740,6 +772,30 @@ export class SceneManager {
       g.position.set(v.east, v.surfaceY + v.heave + draftShift, -v.north);
       g.rotation.set(v.pitch, -v.heading, -v.roll, 'YXZ');
       info.rudders.forEach((r, i) => (r.rotation.y = v.rudder[i] ?? 0));
+
+      const subParts = g.userData.silversides as
+        | {
+            propellers?: THREE.Object3D[];
+            sjRadar?: THREE.Object3D;
+            setBowPlanesStowed?: (stowed: boolean) => void;
+          }
+        | undefined;
+      if (subParts) {
+        if (!v.damage.isSunk) {
+          const rpm0 = v.rpm[0] ?? 0;
+          const rpm1 = v.rpm[1] ?? rpm0;
+          const props = subParts.propellers;
+          if (props?.[0]) props[0].rotation.z -= ((rpm0 * Math.PI * 2) / 60) * realDt * 0.35;
+          if (props?.[1]) props[1].rotation.z += ((rpm1 * Math.PI * 2) / 60) * realDt * 0.35;
+          if (subParts.sjRadar) subParts.sjRadar.rotation.y += realDt * 1.25;
+        }
+        if (subParts.setBowPlanesStowed) {
+          const diving = Boolean(v.submergeActive) || v.heave < -0.25;
+          const surfaced = !v.submergeActive && v.heave > -0.15;
+          if (diving) subParts.setBowPlanesStowed(false);
+          else if (surfaced) subParts.setBowPlanesStowed(true);
+        }
+      }
 
       if (v.damage.isBroken) {
         const f = v.damage.floodFraction;

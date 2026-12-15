@@ -472,6 +472,66 @@
         "onGrounding": true,
         "onBreakupOrSink": true
       }
+    },
+    {
+      "id": "welland-fitzgerald-flight-descent",
+      "title": "Welland Canal: Seawaymax on the Escarpment",
+      "subtitle": "Thorold Flight Locks 6E → 5E → 4E · 2.5 ft Side Clearance",
+      "briefing": "Con the 729 ft Seawaymax flagship SS Edmund Fitzgerald downbound into Flight Lock 6E at Thorold and step cleanly down the Niagara Escarpment through 5E and 4E with just 2.5 ft wall clearance per side.",
+      "difficulty": 4,
+      "lake": "welland",
+      "vesselChoiceId": "edmund-fitzgerald",
+      "loadId": "loaded",
+      "waterLevelM": 0,
+      "weather": {
+        "presetId": "moderate",
+        "waveSeed": 20261215,
+        "override": {
+          "windKn": 18,
+          "windFromDeg": 275,
+          "gustFactor": 0.25
+        }
+      },
+      "atmosphere": {
+        "timeOfDay": "day",
+        "visibility": "clear"
+      },
+      "spawn": {
+        "lat": 43.1275,
+        "lon": -79.1927,
+        "headingDeg": 3.2,
+        "speedKn": 2.4,
+        "initialThrottle": 0.1
+      },
+      "scoringProfile": "docking",
+      "parTimeS": 420,
+      "minPossibleTimeS": 90,
+      "objectives": [
+        {
+          "id": "thorold-approach",
+          "label": "Line Up East Lane Flight Lock 6E",
+          "kind": "waypoint_gate",
+          "lat": 43.1296,
+          "lon": -79.1925,
+          "headingDeg": 3.2,
+          "halfWidthM": 26,
+          "maxSpeedKn": 3.5
+        },
+        {
+          "id": "lock-6e-moor",
+          "label": "Tie Lines & Lock Down in 6E",
+          "kind": "lock_moor",
+          "lockId": "welland-6e",
+          "holdSeconds": 2
+        }
+      ],
+      "failConditions": {
+        "maxTimeS": 840,
+        "minHullIntegrity": 92,
+        "onLockGateStrike": true,
+        "onGrounding": true,
+        "onBreakupOrSink": true
+      }
     }
   ]
 }

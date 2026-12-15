@@ -165,17 +165,52 @@ export class LockHud {
 
     this.titleEl.textContent = snap.title;
     this.irlEl.textContent = snap.irlNote;
-    this.tabsEl.style.display = snap.locks.length > 1 ? 'grid' : 'none';
 
     const ch = snap.locks.find((l) => l.id === snap.activeLockId) ?? snap.locks[0]!;
     const clr = snap.clearance;
-    const macCh = snap.locks.find((l) => l.id === 'macarthur');
-    const fitsMac = !(clr && clr.lockId === 'macarthur' && !clr.fits);
 
-    this.tabPoe.classList.toggle('active', snap.activeLockId === 'poe');
-    this.tabMac.classList.toggle('active', snap.activeLockId === 'macarthur');
-    this.tabMac.classList.toggle('no-fit', !fitsMac);
-    this.tabMac.textContent = !fitsMac ? 'MAC · TOO LARGE' : macCh ? 'MAC · 800×80' : 'MACARTHUR';
+    if (snap.complexId === 'welland') {
+      const groupIds = ch.parallelGroupIds;
+      const showTwinTabs = Boolean(groupIds && groupIds.length === 2);
+      this.tabsEl.style.display = showTwinTabs ? 'grid' : 'none';
+      if (showTwinTabs && groupIds) {
+        const wId = groupIds[0]!;
+        const eId = groupIds[1]!;
+        const num = wId.replace('welland-', '').replace('w', '');
+        this.tabPoe.textContent = `${num}W · UPBOUND`;
+        this.tabMac.textContent = `${num}E · DOWNBOUND`;
+        this.tabPoe.classList.toggle('active', snap.activeLockId === wId);
+        this.tabMac.classList.toggle('active', snap.activeLockId === eId);
+        this.tabPoe.classList.toggle('no-fit', clr?.lockId === wId && !clr.fits);
+        this.tabMac.classList.toggle('no-fit', clr?.lockId === eId && !clr.fits);
+        this.tabPoe.onclick = () => {
+          this.tabPoe.blur();
+          this.onAction('select', wId);
+        };
+        this.tabMac.onclick = () => {
+          this.tabMac.blur();
+          this.onAction('select', eId);
+        };
+      }
+    } else {
+      this.tabsEl.style.display = snap.locks.length > 1 ? 'grid' : 'none';
+      const macCh = snap.locks.find((l) => l.id === 'macarthur');
+      const fitsMac = !(clr && clr.lockId === 'macarthur' && !clr.fits);
+      this.tabPoe.classList.toggle('active', snap.activeLockId === 'poe');
+      this.tabMac.classList.toggle('active', snap.activeLockId === 'macarthur');
+      this.tabMac.classList.toggle('no-fit', !fitsMac);
+      this.tabPoe.classList.toggle('no-fit', false);
+      this.tabPoe.textContent = 'POE · 1200×110';
+      this.tabMac.textContent = !fitsMac ? 'MAC · TOO LARGE' : macCh ? 'MAC · 800×80' : 'MACARTHUR';
+      this.tabPoe.onclick = () => {
+        this.tabPoe.blur();
+        this.onAction('select', 'poe');
+      };
+      this.tabMac.onclick = () => {
+        this.tabMac.blur();
+        this.onAction('select', 'macarthur');
+      };
+    }
 
     this.phaseTxt.innerHTML = this.formatPhase(snap, ch, clr);
     const elevFt = mToFt(ch.waterElevationM);

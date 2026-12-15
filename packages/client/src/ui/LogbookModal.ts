@@ -215,7 +215,7 @@ export class LogbookModal {
       [
         'Helm Hours',
         `${s.helmHours.toFixed(1)} hrs`,
-        `${s.visitedLakes.length} / 7 Great Lakes visited · ${s.lakePassages} passages`,
+        `${s.visitedLakes.length} / 8 Regions visited · ${s.lakePassages} passages`,
       ],
       [
         'Freight & Contracts',
@@ -224,8 +224,8 @@ export class LogbookModal {
       ],
       [
         'Lockages',
-        `${s.cleanLockages.soo + s.cleanLockages.chicago} clean`,
-        `Soo ${s.cleanLockages.soo} · Chicago ${s.cleanLockages.chicago} (${s.totalLockages} total)`,
+        `${s.cleanLockages.soo + s.cleanLockages.chicago + s.cleanLockages.welland} clean`,
+        `Soo ${s.cleanLockages.soo} · Chicago ${s.cleanLockages.chicago} · Welland ${s.cleanLockages.welland} (${s.totalLockages} total)`,
       ],
       [
         'Berth Seamanship',

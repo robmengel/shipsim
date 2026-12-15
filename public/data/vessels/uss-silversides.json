@@ -1,0 +1,111 @@
+{
+  "id": "uss-silversides",
+  "name": "USS Silversides (SS-236)",
+  "description": "311'-9\" WWII Mare Island Gato-class fleet submarine (Muskegon, MI) — twin-screw diesel-electric hull with tower-awash ballast trim.",
+  "dimensions": {
+    "length": 95.02,
+    "beam": 8.32,
+    "draft": 4.65,
+    "depth": 6.81,
+    "blockCoefficient": 0.56
+  },
+  "submersible": {
+    "maxSubmergeDepthM": 3.55,
+    "diveRateMs": 0.36
+  },
+  "gyrationRadiusFrac": 0.24,
+  "resistance": {
+    "wettedArea": 1180,
+    "Ct": 0.0044,
+    "asternFactor": 1.45
+  },
+  "mmg": {
+    "mx": 0.022,
+    "my": 0.14,
+    "Jz": 0.0085,
+    "Xvv": -0.04,
+    "Xvr": 0.004,
+    "Xrr": 0.011,
+    "Xvvvv": 0.55,
+    "Yv": -0.32,
+    "Yr": 0.055,
+    "Yvvv": -1.4,
+    "Yvvr": 0.32,
+    "Yvrr": -0.35,
+    "Yrrr": 0.01,
+    "Nv": -0.075,
+    "Nr": -0.042,
+    "Nvvv": -0.03,
+    "Nvvr": -0.26,
+    "Nvrr": 0.05,
+    "Nrrr": -0.016
+  },
+  "driveUnits": [
+    {
+      "y": -1.72,
+      "propeller": {
+        "diameter": 2.46,
+        "maxRpm": 280,
+        "rpmRate": 45,
+        "kt": [0.34, -0.26, -0.12],
+        "wakeFraction": 0.18,
+        "thrustDeduction": 0.16,
+        "asternFactor": 0.68
+      },
+      "rudder": {
+        "area": 4.2,
+        "span": 3.15,
+        "aspectRatio": 2.36,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 7,
+        "xR": -0.47,
+        "tR": 0.28,
+        "aH": 0.22,
+        "xH": -0.44,
+        "epsilon": 1.0,
+        "kappa": 0.55,
+        "lR": -0.88,
+        "gammaR": 0.5
+      }
+    },
+    {
+      "y": 1.72,
+      "propeller": {
+        "diameter": 2.46,
+        "maxRpm": 280,
+        "rpmRate": 45,
+        "kt": [0.34, -0.26, -0.12],
+        "wakeFraction": 0.18,
+        "thrustDeduction": 0.16,
+        "asternFactor": 0.68
+      },
+      "rudder": {
+        "area": 4.2,
+        "span": 3.15,
+        "aspectRatio": 2.36,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 7,
+        "xR": -0.47,
+        "tR": 0.28,
+        "aH": 0.22,
+        "xH": -0.44,
+        "epsilon": 1.0,
+        "kappa": 0.55,
+        "lR": -0.88,
+        "gammaR": 0.5
+      }
+    }
+  ],
+  "windage": {
+    "frontalArea": 36,
+    "lateralArea": 240
+  },
+  "visual": {
+    "style": "silversides",
+    "hullColor": "#8b939b",
+    "bottomColor": "#15181c",
+    "deckColor": "#1b1e23",
+    "houseColor": "#8b939b",
+    "stackColor": "#7e8790"
+  }
+}

@@ -62,6 +62,7 @@ export const CONFIG = {
       },
     },
     { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json'), planing: true },
+    { id: 'uss-silversides', label: 'USS Silversides SS-236 (312 ft · Gato Submarine)', file: assetUrl('data/vessels/uss-silversides.json') },
   ] satisfies VesselChoice[],
   defaultVesselId: SIM_CONSTANTS.defaultVesselId,
   portsFile: assetUrl('data/ports/ports.json'),

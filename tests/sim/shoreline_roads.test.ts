@@ -174,7 +174,7 @@ describe('Overture shoreline roads pipeline & renderer', () => {
   });
 
   it('builds valid road manifests and meshes across all 7 Great Lakes harbors', () => {
-    const lakeMinimums: Record<LakeId, { roads: number; chunks: number }> = {
+    const lakeMinimums: Partial<Record<LakeId, { roads: number; chunks: number }>> = {
       stclair: { roads: 2_000, chunks: 20 },
       soo: { roads: 500, chunks: 8 },
       erie: { roads: 2_000, chunks: 30 },

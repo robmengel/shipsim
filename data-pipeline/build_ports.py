@@ -11,7 +11,7 @@ import pyogrio
 from shapely import from_wkb
 from shapely.geometry import LineString
 
-from build_tiles import SOO_CHANNEL_WAYPOINTS
+from build_tiles import SOO_CHANNEL_WAYPOINTS, WELLAND_CHANNEL_WAYPOINTS
 from enc_config import ENC_CELLS, ENC_ROOT
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,7 +19,7 @@ BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
 TILE_DIR = BATHY_ROOT / "stclair"
 OUT_PATH = ROOT / "public" / "data" / "ports" / "ports.json"
 
-LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
+LAKE_ORDER = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario", "welland")
 
 
 def load_stclair_elevation() -> tuple[dict, np.ndarray]:
@@ -297,6 +297,17 @@ PORT_SPECS: dict[str, list[dict]] = {
         },
         {"id": "erie-cleveland", "label": "Cleveland Harbor Approach", "lat": 41.54, "lon": -81.72, "headingDeg": 330, "minDepthM": 9.5},
         {"id": "erie-buffalo", "label": "Buffalo / Eastern Lake Erie", "lat": 42.85, "lon": -78.92, "headingDeg": 245, "minDepthM": 9.5},
+        {
+            "id": "erie-port-colborne",
+            "label": "Port Colborne / Welland Canal South Entrance",
+            "lat": 42.852,
+            "lon": -79.256,
+            "headingDeg": 12,
+            "minDepthM": 8.4,
+            "searchRadiusDeg": 0.02,
+            "clearAheadM": 900.0,
+            "lateralClearM": 30.0,
+        },
     ],
     "huron": [
         {"id": "huron-port-huron", "label": "Port Huron / Blue Water Approach", "lat": 43.05, "lon": -82.41, "headingDeg": 350, "minDepthM": 9.5},
@@ -489,6 +500,66 @@ def main() -> None:
                     "lake": "soo",
                     "width": 140,
                     "waypoints": [{"lat": lat, "lon": lon} for lat, lon in SOO_CHANNEL_WAYPOINTS],
+                }
+            )
+            continue
+
+        if lake == "welland":
+            spawns.extend(
+                [
+                    {
+                        "id": "welland-port-weller-approach",
+                        "name": "Port Weller — Lock 1 Approach (Upbound · Lake Ontario Level)",
+                        "lake": "welland",
+                        "lat": 43.2350,
+                        "lon": -79.2167,
+                        "headingDeg": 179,
+                        "notes": "Port Weller Harbour approach into Lock 1 (28 ft Seaway channel, Lake Ontario LWD 0 ft).",
+                    },
+                    {
+                        "id": "welland-lock1-chamber",
+                        "name": "Welland Canal — Inside Lock 1 (Upbound Ready)",
+                        "lake": "welland",
+                        "lat": 43.21743,
+                        "lon": -79.21344,
+                        "headingDeg": 164.4,
+                        "notes": "Centered in the 766 x 80 ft Lock 1 chamber ready to tie lines (L) and lift 46.6 ft.",
+                    },
+                    {
+                        "id": "welland-flight-locks-thorold",
+                        "name": "Thorold — Flight Locks 4–6 Approach (Upbound · +140 ft)",
+                        "lake": "welland",
+                        "lat": 43.1445,
+                        "lon": -79.1922,
+                        "headingDeg": 182,
+                        "notes": "Approach wall below Twin Flight Locks 4W/5W/6W climbing the Niagara Escarpment.",
+                    },
+                    {
+                        "id": "welland-bypass-allanburg",
+                        "name": "Welland By-Pass — Allanburg Reach (+325 ft Summit)",
+                        "lake": "welland",
+                        "lat": 43.0400,
+                        "lon": -79.2126,
+                        "headingDeg": 180,
+                        "notes": "Straight 13.4 km Welland By-Pass summit reach above Lock 7 (28 ft depth).",
+                    },
+                    {
+                        "id": "welland-port-colborne-lock8",
+                        "name": "Port Colborne — Guard Lock 8 Approach (Downbound · Lake Erie Level)",
+                        "lake": "welland",
+                        "lat": 42.8880,
+                        "lon": -79.2485,
+                        "headingDeg": 9,
+                        "notes": "Port Colborne Harbour northbound approach into 1,380 x 80 ft Guard Lock 8 (+325.8 ft Lake Erie LWD).",
+                    },
+                ]
+            )
+            channels.append(
+                {
+                    "id": "welland-main-channel",
+                    "lake": "welland",
+                    "width": 84,
+                    "waypoints": [{"lat": lat, "lon": lon} for lat, lon in WELLAND_CHANNEL_WAYPOINTS],
                 }
             )
             continue

@@ -21,14 +21,14 @@ const tregurthaDef: VesselDefinition = JSON.parse(
 );
 
 describe('Milestone 1: Precision Docking Zones & Mooring', () => {
-  it('defines 14 valid Great Lakes berths spanning all 7 regions', () => {
-    expect(DEFAULT_BERTHS.length).toBe(14);
-    const lakes: LakeId[] = ['superior', 'soo', 'huron', 'stclair', 'erie', 'michigan', 'ontario'];
+  it('defines 16 valid Great Lakes berths spanning all 8 regions', () => {
+    expect(DEFAULT_BERTHS.length).toBe(16);
+    const lakes: LakeId[] = ['superior', 'soo', 'huron', 'stclair', 'erie', 'welland', 'michigan', 'ontario'];
     for (const lake of lakes) {
       expect(getBerthsForLake(lake).length).toBeGreaterThanOrEqual(1);
     }
     const ids = new Set(DEFAULT_BERTHS.map((b) => b.id));
-    expect(ids.size).toBe(14);
+    expect(ids.size).toBe(16);
   });
 
   it('enforces dredged slip water depth floor while reflecting seasonal water levels', () => {

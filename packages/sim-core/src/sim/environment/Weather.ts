@@ -90,6 +90,7 @@ export const WEATHER_PRESETS: Record<WeatherId, WeatherPreset> = {
 export const LAKE_MAX_HS_M: Record<LakeId, number> = {
   stclair: 1.83,
   soo: 1.22,
+  welland: 0.9,
   erie: 4.57,
   ontario: 4.88,
   huron: 5.64,
@@ -262,6 +263,10 @@ export function computeShelterWeight(lake: LakeId, lat: number, lon: number): nu
       const portWeller = boxShelter(lat, lon, 43.2, 43.242, -79.23, -79.208, 0.005);
       const kingston = boxShelter(lat, lon, 44.218, 44.25, -76.502, -76.462, 0.005);
       return Math.max(toronto, portWeller, kingston);
+    }
+    case 'welland': {
+      // Sheltered canal corridor & breakwaters (42.870..43.242°N); open-lake approaches ramp smoothly outside.
+      return boxShelter(lat, lon, 42.872, 43.242, -79.275, -79.175, 0.006);
     }
   }
 }

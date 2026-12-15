@@ -12,6 +12,7 @@ export function checkLakeTransition(currentLake: LakeId, lat: number, lon: numbe
   switch (currentLake) {
     case 'erie':
       if (lat >= 41.975 && lon >= -83.24 && lon <= -82.95) return 'stclair';
+      if (lat >= 42.868 && lon >= -79.27 && lon <= -79.235) return 'welland';
       return null;
     case 'stclair':
       if (lat <= 41.935 && lon >= -83.24 && lon <= -82.95) return 'erie';
@@ -31,6 +32,13 @@ export function checkLakeTransition(currentLake: LakeId, lat: number, lon: numbe
       return null;
     case 'superior':
       if (lon >= -84.555 && lon <= -84.24 && lat >= 46.42 && lat <= 46.525) return 'soo';
+      return null;
+    case 'ontario':
+      if (lat <= 43.242 && lon >= -79.235 && lon <= -79.2) return 'welland';
+      return null;
+    case 'welland':
+      if (lat >= 43.255 && lon >= -79.245 && lon <= -79.195) return 'ontario';
+      if (lat <= 42.855 && lon >= -79.275 && lon <= -79.23) return 'erie';
       return null;
     default:
       return null;

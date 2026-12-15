@@ -466,4 +466,74 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
     expect(unpacked.targetDraftFactor).toBeCloseTo(0.96, 2);
     expect(unpacked.fillFrac).toBeCloseTo(0.62, 2);
   });
+
+  it('round-trips welland 99.30 m surfaceY and Lock 8 chamber state without clipping Int16', () => {
+    const snapBuf = encodeLocalSnapshot({
+      lake: 'welland',
+      serverTick: 700,
+      simTimeMs: 45_000,
+      lastAckSeq: 12,
+      localHsM: 0.25,
+      vessels: [
+        {
+          netId: 5,
+          east: -2100,
+          north: -16800,
+          heading: 0.16,
+          u: 1.5,
+          v: 0,
+          r: 0,
+          heave: 0.02,
+          surfaceY: 99.3,
+          pitch: 0,
+          roll: 0,
+          rpm0: 60,
+          rpm1: 60,
+          rudder0: 0,
+          thruster: 0,
+          cmdThrottle: 0.2,
+          cmdRudderNorm: 0,
+          stateFlags: 0,
+          hullIntegrity: 100,
+          floodFraction: 0,
+          girderStress: 0,
+        },
+      ],
+      couplings: [],
+    });
+    const snapDecoded = decodeLocalSnapshot(snapBuf);
+    expect(snapDecoded.lake).toBe('welland');
+    expect(snapDecoded.vessels[0]!.surfaceY).toBeCloseTo(99.3, 2);
+
+    const envBuf = encodeEnvLockState({
+      lake: 'welland',
+      weatherId: 'calm',
+      waveSeed: 12345,
+      simTimeMs: 45_000,
+      waterLevelM: 0,
+      timeScale: 2,
+      activeLockId: 'welland-8',
+      serverTick: 700,
+      chambers: [
+        {
+          id: 'welland-8',
+          phase: 'transferring',
+          direction: 'upbound',
+          waterElevationM: 99.15,
+          westGateOpen: 0,
+          eastGateOpen: 0,
+          westSignal: 'red',
+          eastSignal: 'red',
+          progress: 0.5,
+          remainingS: 7,
+          moored: true,
+        },
+      ],
+    });
+    const envDecoded = decodeEnvLockState(envBuf);
+    expect(envDecoded.lake).toBe('welland');
+    expect(envDecoded.activeLockId).toBe('welland-8');
+    expect(envDecoded.chambers[0]!.id).toBe('welland-8');
+    expect(envDecoded.chambers[0]!.waterElevationM).toBeCloseTo(99.15, 2);
+  });
 });

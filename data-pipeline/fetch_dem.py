@@ -14,7 +14,7 @@ DEM_RAW_DIR = Path(__file__).resolve().parent / "raw" / "dem"
 BATHY_ROOT = ROOT / "public" / "data" / "bathymetry"
 RAW_DIR = Path(__file__).resolve().parent / "raw"
 
-ALL_LAKES = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario")
+ALL_LAKES = ("stclair", "soo", "erie", "huron", "michigan", "superior", "ontario", "welland")
 FALLBACK_BOUNDS: dict[str, tuple[float, float, float, float]] = {
     "stclair": (41.90, 43.20, -83.24, -82.38),
     "soo": (46.40, 46.56, -84.64, -84.22),
@@ -23,6 +23,7 @@ FALLBACK_BOUNDS: dict[str, tuple[float, float, float, float]] = {
     "michigan": (41.60, 46.15, -88.05, -84.70),
     "superior": (46.40, 49.05, -92.25, -84.20),
     "ontario": (43.15, 44.30, -79.90, -76.00),
+    "welland": (42.83, 43.28, -79.31, -79.15),
 }
 
 

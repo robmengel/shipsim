@@ -54,8 +54,8 @@ const catalog: ChallengesFile = JSON.parse(
 );
 
 describe('Milestone 5: Captain Challenges, Determinism & ShareCodec', () => {
-  it('ships 6 bathymetry-verified challenges with non-grounded t=0 spawns', async () => {
-    expect(catalog.challenges.length).toBe(6);
+  it('ships 7 bathymetry-verified challenges with non-grounded t=0 spawns', async () => {
+    expect(catalog.challenges.length).toBe(7);
 
     for (const spec of catalog.challenges) {
       const source = new FsBathymetrySource(spec.lake, BATHY_ROOT);

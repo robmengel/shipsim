@@ -40,7 +40,22 @@ export interface PersistedSession {
 }
 
 const VALID_COUPLING_STATUSES = new Set(['coupled', 'warning', 'disconnected', 'parted']);
-const VALID_LOCK_IDS = new Set(['poe', 'macarthur', 'chicago']);
+const VALID_LOCK_IDS = new Set([
+  'poe',
+  'macarthur',
+  'chicago',
+  'welland-1',
+  'welland-2',
+  'welland-3',
+  'welland-4w',
+  'welland-4e',
+  'welland-5w',
+  'welland-5e',
+  'welland-6w',
+  'welland-6e',
+  'welland-7',
+  'welland-8',
+]);
 const VALID_LOCK_PHASES = new Set([
   'idle',
   'equalizing_entry',

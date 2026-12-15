@@ -161,6 +161,7 @@ export class NpcManager {
     channelWaypoints?: readonly { lat: number; lon: number }[],
   ): void {
     if (!entry.vessel && !entry.tugBarge) return;
+    if (host.lake === 'welland' && entry.vessel && entry.vessel.dimensions.length > 225.55) return;
     const player = host.vessels.get('player');
     const playerEast = player?.state.east ?? 0;
     const playerNorth = player?.state.north ?? 0;
@@ -200,7 +201,7 @@ export class NpcManager {
       lat,
       lon,
       headingDeg: route.headingDeg,
-      speedKn: host.lake === 'soo' ? Math.min(route.speedKn, 6.5) : route.speedKn,
+      speedKn: host.lake === 'soo' || host.lake === 'welland' ? Math.min(route.speedKn, 6.5) : route.speedKn,
     };
 
     const vesselId = `npc:${entry.choiceId}`;
@@ -208,7 +209,7 @@ export class NpcManager {
     const isDeepStClair = host.lake === 'stclair' && dims.maxDraftM > 7.2;
     const initThrottle = Math.min(
       weatherThrottleScale(host.env.preset.id),
-      host.lake === 'soo' ? 0.5 : 0.68,
+      host.lake === 'soo' || host.lake === 'welland' ? 0.5 : 0.68,
       isDeepStClair ? 0.55 : 1,
       isPlaning ? 0.38 : 1,
     );

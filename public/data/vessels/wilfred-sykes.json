@@ -1,7 +1,7 @@
 {
   "id": "wilfred-sykes",
   "name": "SS Wilfred Sykes",
-  "description": "678 ft x 70 ft Inland Steel Co. flagship straight-deck bulk freighter (1949/1950, Lorain Hull #866), 7,000 shp steam turbine, 20 hatches, shown at 24.5 ft connecting-channel draft.",
+  "description": "678 ft x 70 ft Great Lakes self-unloading bulk freighter (built 1949/1950 at Lorain Hull #866; 1975 Fraser Shipyards aft loop-belt & 250-ft boom conversion), 7,000 shp steam turbine, 18 hatches, shown at 24.5 ft connecting-channel draft.",
   "dimensions": {
     "length": 206.65,
     "beam": 21.34,
@@ -80,6 +80,6 @@
     "trimColor": "#8d959d",
     "stackColor": "#c8cfd6",
     "stackBandColor": "#b51f1e",
-    "hatchCount": 20
+    "hatchCount": 18
   }
 }

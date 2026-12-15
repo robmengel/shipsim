@@ -96,11 +96,12 @@ export interface VesselSnapshot {
   cargoTransferMode?: CargoTransferMode;
   cargoTargetDraftFactor?: number;
   cargoPaused?: boolean;
-  /** Live horn / searchlight state (Milestone 6–7). */
+  /** Live horn / searchlight / submerge state (Milestone 6–7). */
   hornActive?: boolean;
   searchlightOn?: boolean;
   searchlightYawRad?: number;
   searchlightPitchRad?: number;
+  submergeActive?: boolean;
 }
 
 export type CouplingType = 'itb' | 'atb' | 'hawser';
@@ -124,7 +125,20 @@ export interface CouplingSnapshot {
   hawserSpanM?: number;
 }
 
-export type LockId = 'poe' | 'macarthur' | 'chicago';
+export type WellandLockId =
+  | 'welland-1'
+  | 'welland-2'
+  | 'welland-3'
+  | 'welland-4w'
+  | 'welland-4e'
+  | 'welland-5w'
+  | 'welland-5e'
+  | 'welland-6w'
+  | 'welland-6e'
+  | 'welland-7'
+  | 'welland-8';
+export type LockId = 'poe' | 'macarthur' | 'chicago' | WellandLockId;
+export type LockComplexId = 'soo' | 'chicago' | 'welland';
 export type LockDirection = 'downbound' | 'upbound';
 export type LockSignal = 'red' | 'amber' | 'green';
 export type LockPhase =
@@ -159,6 +173,13 @@ export interface LockChamberSnapshot {
   /** Remaining seconds at 1x sim speed for current timed phase. */
   remainingS: number;
   moored: boolean;
+  /** Optional per-chamber geographic frame & pool elevations (used by multi-reach complexes like Welland). */
+  originEast?: number;
+  originNorth?: number;
+  headingDeg?: number;
+  negPoolM?: number;
+  posPoolM?: number;
+  parallelGroupIds?: readonly LockId[];
 }
 
 export interface LockClearanceSnapshot {
@@ -187,7 +208,7 @@ export interface LockClearanceSnapshot {
 }
 
 export interface LockComplexSnapshot {
-  complexId: 'soo' | 'chicago';
+  complexId: LockComplexId;
   title: string;
   irlNote: string;
   originEast: number;

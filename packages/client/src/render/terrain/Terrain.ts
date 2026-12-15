@@ -7,9 +7,10 @@ import type { PolygonMask, ShorelineClip } from './ShorelineClip';
 import { TerrainDraper } from './TerrainDraper';
 
 export interface TerrainPoolSplit {
-  axisE: number;
-  axisN: number;
-  upperElevM: number;
+  axisE?: number;
+  axisN?: number;
+  upperElevM?: number;
+  evalSurfaceY?: (east: number, north: number) => number;
 }
 
 function clampedCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -168,36 +169,43 @@ export function buildTerrainMeshWithDraper(
       let forceBedColor = false;
 
       if (poolSplit) {
-        const s = east * poolSplit.axisE + north * poolSplit.axisN;
-        const t = east * poolSplit.axisN - north * poolSplit.axisE;
-        const u = Math.max(0, Math.min(1, (25 - s) / 50));
-        y += poolSplit.upperElevM * u * u * (3 - 2 * u);
-        const northCut = Math.abs(s) <= 295 ? -108 : -85;
-        const southCut = s >= -565 && s <= 545 ? 175 : 112;
-        if (
-          (s >= -255 && s <= 255 && t >= northCut && t <= southCut) ||
-          (s >= -450 && s <= 450 && t >= -236 && t <= -124)
-        ) {
-          y = -15.0;
-          forceBedColor = true;
-        } else if (s >= -680 && s < -255 && t >= northCut && t <= southCut) {
-          if (y > -3.5) {
-            y = -3.5;
+        if (poolSplit.evalSurfaceY) {
+          y += poolSplit.evalSurfaceY(east, north);
+        } else {
+          const axisE = poolSplit.axisE ?? 1;
+          const axisN = poolSplit.axisN ?? 0;
+          const upperElevM = poolSplit.upperElevM ?? 0;
+          const s = east * axisE + north * axisN;
+          const t = east * axisN - north * axisE;
+          const u = Math.max(0, Math.min(1, (25 - s) / 50));
+          y += upperElevM * u * u * (3 - 2 * u);
+          const northCut = Math.abs(s) <= 295 ? -108 : -85;
+          const southCut = s >= -565 && s <= 545 ? 175 : 112;
+          if (
+            (s >= -255 && s <= 255 && t >= northCut && t <= southCut) ||
+            (s >= -450 && s <= 450 && t >= -236 && t <= -124)
+          ) {
+            y = -15.0;
             forceBedColor = true;
+          } else if (s >= -680 && s < -255 && t >= northCut && t <= southCut) {
+            if (y > -3.5) {
+              y = -3.5;
+              forceBedColor = true;
+            }
+          } else if (s > 255 && s <= 680 && t >= northCut && t <= southCut) {
+            if (y > -9.5) {
+              y = -9.5;
+              forceBedColor = true;
+            }
+          } else if (s >= -575 && s <= 555 && t >= 74 && t <= 305) {
+            y = Math.min(y, s < 175 ? 8.05 : 2.65);
+          } else if (s >= -300 && s <= 300 && t >= -120 && t <= -23) {
+            y = Math.min(y, s < 150 ? 8.05 : 2.65);
+          } else if (s >= -325 && s <= 295 && t >= -372 && t <= -240) {
+            y = Math.min(y, 3.4);
+          } else if (s >= -615 && s <= 515 && t >= -635 && t <= -472) {
+            y = Math.min(y, s < 50 ? 8.05 : 3.15);
           }
-        } else if (s > 255 && s <= 680 && t >= northCut && t <= southCut) {
-          if (y > -9.5) {
-            y = -9.5;
-            forceBedColor = true;
-          }
-        } else if (s >= -575 && s <= 555 && t >= 74 && t <= 305) {
-          y = Math.min(y, s < 175 ? 8.05 : 2.65);
-        } else if (s >= -300 && s <= 300 && t >= -120 && t <= -23) {
-          y = Math.min(y, s < 150 ? 8.05 : 2.65);
-        } else if (s >= -325 && s <= 295 && t >= -372 && t <= -240) {
-          y = Math.min(y, 3.4);
-        } else if (s >= -615 && s <= 515 && t >= -635 && t <= -472) {
-          y = Math.min(y, s < 50 ? 8.05 : 3.15);
         }
       }
 
@@ -304,9 +312,10 @@ export function buildTerrainMeshWithDraper(
 
     const poolLiftAt = (east: number, north: number): number => {
       if (!poolSplit) return 0;
-      const s = east * poolSplit.axisE + north * poolSplit.axisN;
+      if (poolSplit.evalSurfaceY) return poolSplit.evalSurfaceY(east, north);
+      const s = east * (poolSplit.axisE ?? 1) + north * (poolSplit.axisN ?? 0);
       const u = Math.max(0, Math.min(1, (25 - s) / 50));
-      return poolSplit.upperElevM * u * u * (3 - 2 * u);
+      return (poolSplit.upperElevM ?? 0) * u * u * (3 - 2 * u);
     };
 
     const getX = (i: number): number => (i < baseCount ? positions[i * 3]! : extraPos[(i - baseCount) * 3]!);

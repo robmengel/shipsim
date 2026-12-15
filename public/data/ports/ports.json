@@ -136,6 +136,15 @@
       "notes": "Approach depth ~9.9 m (32 ft)."
     },
     {
+      "id": "erie-port-colborne",
+      "name": "Port Colborne / Welland Canal South Entrance (46 ft)",
+      "lake": "erie",
+      "lat": 42.85167,
+      "lon": -79.25583,
+      "headingDeg": 12,
+      "notes": "Approach depth ~13.9 m (46 ft)."
+    },
+    {
       "id": "huron-port-huron",
       "name": "Port Huron / Blue Water Approach (31 ft)",
       "lake": "huron",
@@ -287,6 +296,51 @@
       "lon": -76.53417,
       "headingDeg": 235,
       "notes": "Approach depth ~13.4 m (44 ft)."
+    },
+    {
+      "id": "welland-port-weller-approach",
+      "name": "Port Weller — Lock 1 Approach (Upbound · Lake Ontario Level)",
+      "lake": "welland",
+      "lat": 43.235,
+      "lon": -79.2167,
+      "headingDeg": 179,
+      "notes": "Port Weller Harbour approach into Lock 1 (28 ft Seaway channel, Lake Ontario LWD 0 ft)."
+    },
+    {
+      "id": "welland-lock1-chamber",
+      "name": "Welland Canal — Inside Lock 1 (Upbound Ready)",
+      "lake": "welland",
+      "lat": 43.21743,
+      "lon": -79.21344,
+      "headingDeg": 164.4,
+      "notes": "Centered in the 766 x 80 ft Lock 1 chamber ready to tie lines (L) and lift 46.6 ft."
+    },
+    {
+      "id": "welland-flight-locks-thorold",
+      "name": "Thorold — Flight Locks 4–6 Approach (Upbound · +140 ft)",
+      "lake": "welland",
+      "lat": 43.1445,
+      "lon": -79.1922,
+      "headingDeg": 182,
+      "notes": "Approach wall below Twin Flight Locks 4W/5W/6W climbing the Niagara Escarpment."
+    },
+    {
+      "id": "welland-bypass-allanburg",
+      "name": "Welland By-Pass — Allanburg Reach (+325 ft Summit)",
+      "lake": "welland",
+      "lat": 43.04,
+      "lon": -79.2126,
+      "headingDeg": 180,
+      "notes": "Straight 13.4 km Welland By-Pass summit reach above Lock 7 (28 ft depth)."
+    },
+    {
+      "id": "welland-port-colborne-lock8",
+      "name": "Port Colborne — Guard Lock 8 Approach (Downbound · Lake Erie Level)",
+      "lake": "welland",
+      "lat": 42.888,
+      "lon": -79.2485,
+      "headingDeg": 9,
+      "notes": "Port Colborne Harbour northbound approach into 1,380 x 80 ft Guard Lock 8 (+325.8 ft Lake Erie LWD)."
     }
   ],
   "channels": [
@@ -533,6 +587,197 @@
         {
           "lat": 46.49975,
           "lon": -84.605
+        }
+      ]
+    },
+    {
+      "id": "welland-main-channel",
+      "lake": "welland",
+      "width": 84,
+      "waypoints": [
+        {
+          "lat": 42.845,
+          "lon": -79.2575
+        },
+        {
+          "lat": 42.862,
+          "lon": -79.2525
+        },
+        {
+          "lat": 42.8763,
+          "lon": -79.24877
+        },
+        {
+          "lat": 42.88074,
+          "lon": -79.24869
+        },
+        {
+          "lat": 42.88918,
+          "lon": -79.24857
+        },
+        {
+          "lat": 42.89468,
+          "lon": -79.2472
+        },
+        {
+          "lat": 42.90093,
+          "lon": -79.24556
+        },
+        {
+          "lat": 42.90319,
+          "lon": -79.24526
+        },
+        {
+          "lat": 42.91598,
+          "lon": -79.24233
+        },
+        {
+          "lat": 42.92895,
+          "lon": -79.23943
+        },
+        {
+          "lat": 42.9402,
+          "lon": -79.23587
+        },
+        {
+          "lat": 42.96578,
+          "lon": -79.22575
+        },
+        {
+          "lat": 42.98789,
+          "lon": -79.21764
+        },
+        {
+          "lat": 43.0119,
+          "lon": -79.21297
+        },
+        {
+          "lat": 43.02087,
+          "lon": -79.21205
+        },
+        {
+          "lat": 43.03519,
+          "lon": -79.21255
+        },
+        {
+          "lat": 43.049,
+          "lon": -79.21258
+        },
+        {
+          "lat": 43.06646,
+          "lon": -79.2118
+        },
+        {
+          "lat": 43.08203,
+          "lon": -79.20964
+        },
+        {
+          "lat": 43.09367,
+          "lon": -79.20774
+        },
+        {
+          "lat": 43.10043,
+          "lon": -79.20414
+        },
+        {
+          "lat": 43.11008,
+          "lon": -79.19826
+        },
+        {
+          "lat": 43.11678,
+          "lon": -79.19546
+        },
+        {
+          "lat": 43.12182,
+          "lon": -79.19418
+        },
+        {
+          "lat": 43.12487,
+          "lon": -79.19347
+        },
+        {
+          "lat": 43.12915,
+          "lon": -79.19291
+        },
+        {
+          "lat": 43.13024,
+          "lon": -79.19304
+        },
+        {
+          "lat": 43.13516,
+          "lon": -79.19267
+        },
+        {
+          "lat": 43.13751,
+          "lon": -79.19249
+        },
+        {
+          "lat": 43.13893,
+          "lon": -79.19215
+        },
+        {
+          "lat": 43.14186,
+          "lon": -79.19195
+        },
+        {
+          "lat": 43.15157,
+          "lon": -79.19277
+        },
+        {
+          "lat": 43.15414,
+          "lon": -79.19348
+        },
+        {
+          "lat": 43.15695,
+          "lon": -79.19387
+        },
+        {
+          "lat": 43.1687,
+          "lon": -79.19542
+        },
+        {
+          "lat": 43.17916,
+          "lon": -79.19644
+        },
+        {
+          "lat": 43.18528,
+          "lon": -79.19791
+        },
+        {
+          "lat": 43.19193,
+          "lon": -79.20177
+        },
+        {
+          "lat": 43.19459,
+          "lon": -79.20337
+        },
+        {
+          "lat": 43.20218,
+          "lon": -79.20742
+        },
+        {
+          "lat": 43.21523,
+          "lon": -79.21258
+        },
+        {
+          "lat": 43.21924,
+          "lon": -79.21415
+        },
+        {
+          "lat": 43.2269,
+          "lon": -79.21693
+        },
+        {
+          "lat": 43.23751,
+          "lon": -79.21668
+        },
+        {
+          "lat": 43.24506,
+          "lon": -79.21666
+        },
+        {
+          "lat": 43.262,
+          "lon": -79.217
         }
       ]
     }

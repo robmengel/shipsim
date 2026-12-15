@@ -45,7 +45,7 @@ export interface TrackerReportCard {
 
 interface LockTrackingState {
   lockId: LockId;
-  complexId: 'soo' | 'chicago';
+  complexId: 'soo' | 'chicago' | 'welland';
   transferred: boolean;
   mooredInside: boolean;
   dirtyContact: boolean;

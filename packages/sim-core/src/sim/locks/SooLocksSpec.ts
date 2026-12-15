@@ -1,7 +1,7 @@
 // Geographic frame, chamber geometry, and static/dynamic wall segments for the Soo Locks
 // (Sault Ste. Marie, MI — Poe Lock and MacArthur Lock on the St. Marys River).
 
-import type { LockId } from '../../shared/types';
+import type { LockComplexId, LockId } from '../../shared/types';
 import { DEG } from '../../shared/units';
 
 /** Downbound axis bearing (West -> East into Lower St. Marys River): 095 deg True. */
@@ -38,8 +38,13 @@ export interface LockFrame {
   boundsTMax: number;
 }
 
+export interface WallFrameGroup {
+  frame: LockFrame;
+  staticWalls: readonly WallSegment[];
+}
+
 export interface LockComplexConfig extends LockFrame {
-  complexId: 'soo' | 'chicago';
+  complexId: LockComplexId;
   title: string;
   irlNote: string;
   westPoolM: number;
@@ -55,10 +60,21 @@ export interface LockComplexConfig extends LockFrame {
   defaultLockId: LockId;
   specs: Partial<Record<LockId, LockChamberSpec>>;
   buildStaticWalls: () => WallSegment[];
+  /** Optional multi-frame static wall groups (used by multi-reach staircases like Welland). */
+  buildWallFrameGroups?: () => WallFrameGroup[];
   queryPoolSurfaceY: (s: number, t: number) => number;
+  /** Optional world-ENU pool surface query (used when chambers sit in separate geographic frames). */
+  queryWorldPoolSurfaceY?: (east: number, north: number) => number;
   queryApproachWater?: (
     s: number,
     t: number,
+    fallbackDepthM: number | null,
+    waterLevelM: number,
+    surfaceY: number,
+  ) => { waterDepthM: number | null; waveAtten: number } | null;
+  queryWorldApproachWater?: (
+    east: number,
+    north: number,
     fallbackDepthM: number | null,
     waterLevelM: number,
     surfaceY: number,
@@ -75,6 +91,19 @@ export interface LockChamberSpec {
   stopMarginM: number;
   maxVesselLengthM: number;
   maxVesselBeamM: number;
+  /** Optional per-chamber geographic frame for multi-reach complexes (defaults to LockComplexConfig). */
+  frame?: LockFrame;
+  /** Optional per-chamber -s (upper) and +s (lower) pool elevations (m). */
+  negPoolM?: number;
+  posPoolM?: number;
+  /** Optional per-chamber coping/bollard Y elevation (m) & transfer duration override (s). */
+  bollardY?: number;
+  transferDurationS?: number;
+  /** Contiguous flight-lock neighbors (-s upper, +s lower) sharing intermediate gates. */
+  flightUpperId?: LockId;
+  flightLowerId?: LockId;
+  /** Sibling parallel chambers shown in LockHud tabs when this chamber is active. */
+  parallelGroupIds?: readonly LockId[];
 }
 
 export const SOO_LOCK_SPECS: Record<'poe' | 'macarthur', LockChamberSpec> = {
@@ -227,27 +256,31 @@ export function buildStaticSooWalls(): WallSegment[] {
 export function buildDynamicGateWallsForConfig(
   config: LockComplexConfig,
   gateOpenings: Partial<Record<LockId, { westGateOpen: number; eastGateOpen: number }>>,
+  onlyLockIds?: readonly LockId[],
+  sCenterOffsets?: Partial<Record<LockId, number>>,
 ): WallSegment[] {
   const walls: WallSegment[] = [];
-  for (const id of config.lockIds) {
+  const ids = onlyLockIds ?? config.lockIds;
+  for (const id of ids) {
     const spec = config.specs[id];
     const st = gateOpenings[id];
     if (!spec || !st) continue;
     const hs = spec.lengthM / 2;
+    const sc = sCenterOffsets?.[id] ?? 0;
     const tA = spec.tCenterM - spec.widthM / 2;
     const tB = spec.tCenterM + spec.widthM / 2;
     const tc = spec.tCenterM;
 
     if (st.westGateOpen < 0.85) {
       walls.push(
-        makeSegment(-hs - 0.8, tA, -hs - 0.8, tB, -hs - 50, tc, 'gate', id, 'west'),
-        makeSegment(-hs + 0.8, tA, -hs + 0.8, tB, 0, tc, 'gate', id, 'west'),
+        makeSegment(sc - hs - 0.8, tA, sc - hs - 0.8, tB, sc - hs - 50, tc, 'gate', id, 'west'),
+        makeSegment(sc - hs + 0.8, tA, sc - hs + 0.8, tB, sc, tc, 'gate', id, 'west'),
       );
     }
     if (st.eastGateOpen < 0.85) {
       walls.push(
-        makeSegment(hs - 0.8, tA, hs - 0.8, tB, 0, tc, 'gate', id, 'east'),
-        makeSegment(hs + 0.8, tA, hs + 0.8, tB, hs + 50, tc, 'gate', id, 'east'),
+        makeSegment(sc + hs - 0.8, tA, sc + hs - 0.8, tB, sc, tc, 'gate', id, 'east'),
+        makeSegment(sc + hs + 0.8, tA, sc + hs + 0.8, tB, sc + hs + 50, tc, 'gate', id, 'east'),
       );
     }
   }

@@ -7,6 +7,7 @@ import { SceneManager } from '../render/SceneManager';
 import {
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
+  FLAG_SUBMERGE,
   computeContractDispatchSpawn,
   encodeChallengeShareToken,
   findNearestSpawnInLake,
@@ -31,6 +32,7 @@ import {
   worldToChicagoLock,
 } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
 import { SOO_UPPER_POOL_M, worldToLock } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
+import { queryWellandWorldPoolSurfaceY } from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
 import {
   LOAD_IDS,
   LOAD_PRESETS,
@@ -90,6 +92,7 @@ interface ResolvedVessel {
   unitLength: number;
   focusForwardM: number;
   isPlaning: boolean;
+  isSubmersible: boolean;
 }
 
 export class Game {
@@ -223,6 +226,7 @@ export class Game {
           unitLength: isHawser ? 185 : 162,
           focusForwardM: isHawser ? 0 : 45,
           isPlaning: false,
+          isSubmersible: false,
         });
       } else if (choice.file) {
         const def = this.vesselDefsByFile.get(choice.file);
@@ -236,6 +240,7 @@ export class Game {
           unitLength: def.dimensions.length,
           focusForwardM: 0,
           isPlaning: def.hullType === 'planing' || def.planing?.regime === 'planing',
+          isSubmersible: Boolean(def.submersible),
         });
       }
     }
@@ -305,6 +310,7 @@ export class Game {
         this.audio.unlock();
         this.controls.toggleSearchlight();
       },
+      onToggleSubmerge: () => this.toggleSubmergeCommand(),
       onCenterSearchlight: () => this.controls.setSearchlightAim(0, 0),
       onAimNudge: (dYaw, dPitch) =>
         this.controls.setSearchlightAim(
@@ -411,8 +417,10 @@ export class Game {
       this.syncHealthPolling(online);
     };
     syncOnlineUi();
-    this.menu.setLoadSupported(!this.currentResolved.isPlaning);
-    this.hud.setContractsSupported(!this.currentResolved.isPlaning && this.currentChoice.id !== 'great-lakes-tug');
+    this.menu.setLoadSupported(!this.currentResolved.isPlaning && !this.currentResolved.isSubmersible);
+    this.hud.setContractsSupported(
+      !this.currentResolved.isPlaning && !this.currentResolved.isSubmersible && this.currentChoice.id !== 'great-lakes-tug',
+    );
     this.bridge.onModeChanged = (online) => {
       syncOnlineUi();
       if (!online) {
@@ -486,7 +494,9 @@ export class Game {
           ? SOO_UPPER_POOL_M
           : spawn.lake === 'michigan' && isChicagoRiverPool(...worldToChicagoLock(newE, newN))
             ? CHICAGO_RIVER_POOL_M
-            : 0;
+            : spawn.lake === 'welland'
+              ? queryWellandWorldPoolSurfaceY(newE, newN)
+              : 0;
       this.cameraRig.shiftOrigin(newE - seamless.oldE, seamless.oldN - newN, newSurfaceY - seamless.oldSurfaceY);
     } else {
       this.controls.reset();
@@ -497,7 +507,7 @@ export class Game {
       }
       this.cameraRig.resetTarget();
       this.chart.clearTrail();
-      this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
+      this.chart.setRangeIdx(spawn.lake === 'soo' || spawn.lake === 'welland' ? 0 : 2);
     }
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.setLakeName(LAKE_LABELS[spawn.lake]);
@@ -512,7 +522,11 @@ export class Game {
 
     const channel = this.ports.channels?.find((c) => c.lake === spawn.lake);
     const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
-    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, spawn.lake === 'soo' ? 450 : 600);
+    this.scene.setChannelBuoys(
+      channelLocal,
+      channel?.width ?? 240,
+      spawn.lake === 'soo' || spawn.lake === 'welland' ? 450 : 600,
+    );
     this.chart.setChannel(channelLocal);
 
     const savedPlayer = restore?.world.vessels[0];
@@ -654,9 +668,9 @@ export class Game {
     this.currentResolved = resolved;
     this.controls.setMaxRudder(resolved.maxRudder);
     this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
-    this.menu.setLoadSupported(!resolved.isPlaning);
+    this.menu.setLoadSupported(!resolved.isPlaning && !resolved.isSubmersible);
     this.syncContractsModalVessel();
-    this.hud.setContractsSupported(!resolved.isPlaning && choice.id !== 'great-lakes-tug');
+    this.hud.setContractsSupported(!resolved.isPlaning && !resolved.isSubmersible && choice.id !== 'great-lakes-tug');
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.controls.reset();
@@ -688,7 +702,7 @@ export class Game {
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
     this.scene.setLake(spawn.lake);
-    this.chart.setRangeIdx(spawn.lake === 'soo' ? 0 : 2);
+    this.chart.setRangeIdx(spawn.lake === 'soo' || spawn.lake === 'welland' ? 0 : 2);
     this.bridge.respawn(
       { lat: spawn.lat, lon: spawn.lon, headingDeg: spawn.headingDeg },
       this.currentResolved.target,
@@ -771,6 +785,9 @@ export class Game {
       case 'toggleSearchlight':
         this.controls.toggleSearchlight();
         break;
+      case 'toggleSubmerge':
+        this.toggleSubmergeCommand();
+        break;
       case 'chart':
         if (this.dockingHud.isActiveForMooring()) {
           this.bridge.sendBerthAction('toggleMoor', this.bridge.latest?.harbor?.clearance?.berthId);
@@ -794,6 +811,16 @@ export class Game {
         this.chart.zoomOut();
         break;
     }
+  }
+
+  private toggleSubmergeCommand(): void {
+    if (!this.currentResolved.isSubmersible) return;
+    this.controls.toggleSubmerge();
+    this.hud.showNotice(
+      this.controls.submerge
+        ? 'Flooding main ballast — diving to conning tower trim'
+        : 'Blowing main ballast — surfacing',
+    );
   }
 
   private cargoDefForResolved(): { defId: string; beamM: number } {
@@ -861,7 +888,8 @@ export class Game {
     const effectiveHorn = this.controls.hornHeld || this.audio.saluteHornActive;
     const flags =
       (effectiveHorn ? FLAG_HORN_ACTIVE : 0) |
-      (this.controls.searchlightOn ? FLAG_SEARCHLIGHT_ON : 0);
+      (this.controls.searchlightOn ? FLAG_SEARCHLIGHT_ON : 0) |
+      (this.currentResolved.isSubmersible && this.controls.submerge ? FLAG_SUBMERGE : 0);
     if (inputsChanged || flags !== this.lastSentFlags) {
       this.bridge.sendControls(this.controls.input, flags);
       this.lastSentFlags = flags;
@@ -882,6 +910,7 @@ export class Game {
             searchlightOn: this.controls.searchlightOn || Boolean(v.searchlightOn),
             searchlightYawRad: this.controls.searchlightYawRad,
             searchlightPitchRad: this.controls.searchlightPitchRad,
+            submergeActive: (this.currentResolved.isSubmersible && this.controls.submerge) || Boolean(v.submergeActive),
           }
         : v,
     );
@@ -983,6 +1012,8 @@ export class Game {
       hornActive: effectiveHorn,
       searchlightOn: this.controls.searchlightOn,
       searchlightSupported: playerDefId !== 'great-lakes-barge',
+      submergeSupported: this.currentResolved.isSubmersible,
+      submergeActive: this.controls.submerge,
       muted: this.audio.muted,
       volume: this.audio.masterVolume,
     });
@@ -1143,7 +1174,7 @@ export class Game {
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
-    this.chart.setRangeIdx(spec.lake === 'soo' ? 0 : 2);
+    this.chart.setRangeIdx(spec.lake === 'soo' || spec.lake === 'welland' ? 0 : 2);
     this.chart.setLakeName(LAKE_LABELS[spec.lake]);
     this.chart.setShoreline(null, this.currentGeo);
     this.chart.setBridges(spec.lake, this.currentGeo);
@@ -1157,7 +1188,11 @@ export class Game {
 
     const channel = this.ports.channels?.find((c) => c.lake === spec.lake);
     const channelLocal: [number, number][] = channel ? channel.waypoints.map((w) => this.currentGeo.toLocal(w)) : [];
-    this.scene.setChannelBuoys(channelLocal, channel?.width ?? 240, spec.lake === 'soo' ? 450 : 600);
+    this.scene.setChannelBuoys(
+      channelLocal,
+      channel?.width ?? 240,
+      spec.lake === 'soo' || spec.lake === 'welland' ? 450 : 600,
+    );
     this.chart.setChannel(channelLocal);
 
     const bathyUrl = new URL(bathymetryUrlForLake(spec.lake), window.location.href).href;

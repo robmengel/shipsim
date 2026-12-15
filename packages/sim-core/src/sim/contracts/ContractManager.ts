@@ -1,6 +1,7 @@
 // Headless cargo contract lifecycle state machine, seamanship event tracking, and settlement dispatcher.
 
 import type { SimEvent } from '../../shared/events';
+import type { LockComplexId } from '../../shared/types';
 import type { CargoHoldSnapshot } from '../../shared/types';
 import { computeCapacityTonsForDraftFactor, getVesselCargoSpec } from '../cargo/Commodities';
 import type { Vessel } from '../vessel/Vessel';
@@ -180,7 +181,7 @@ export class ContractManager {
     targetVessel: Vessel,
     cargoSnap: CargoHoldSnapshot | undefined,
     mooredBerthId: string | null,
-    inLockComplexId: 'soo' | 'chicago' | null,
+    inLockComplexId: LockComplexId | null,
     simTimeS: number,
     onEvent?: (ev: SimEvent) => void,
   ): boolean {

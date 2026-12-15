@@ -188,5 +188,50 @@
     "cableColor": "#b5bec6",
     "concreteColor": "#bebbb2",
     "roadColor": "#3a3e42"
+  },
+  {
+    "id": "welland-garden-city-skyway",
+    "name": "Garden City Skyway (QEW)",
+    "kind": "tied-arch",
+    "lakes": ["welland"],
+    "endA": { "lat": 43.1753, "lon": -79.1984 },
+    "endB": { "lat": 43.1753, "lon": -79.1942 },
+    "deckWidthM": 24,
+    "clearanceM": 36.6,
+    "towerHeightM": 58,
+    "baseElevM": 28.4,
+    "mainSpanM": 135,
+    "approachM": 180,
+    "archColor": "#6a7b88",
+    "concreteColor": "#bcb8ae",
+    "roadColor": "#3a3e42"
+  },
+  {
+    "id": "welland-bridge-11-allanburg",
+    "name": "Welland Bridge 11 (Hwy 20 Vertical Lift)",
+    "kind": "vertical-lift",
+    "lakes": ["welland"],
+    "endA": { "lat": 43.0772, "lon": -79.2116 },
+    "endB": { "lat": 43.0772, "lon": -79.2089 },
+    "mainSpanM": 72,
+    "approachM": 48,
+    "deckWidthM": 12,
+    "clearanceM": 36.6,
+    "towerHeightM": 56,
+    "baseElevM": 99.0
+  },
+  {
+    "id": "welland-bridge-19-port-colborne",
+    "name": "Port Colborne Bridge 19 (Main St Vertical Lift)",
+    "kind": "vertical-lift",
+    "lakes": ["welland"],
+    "endA": { "lat": 42.8856, "lon": -79.2498 },
+    "endB": { "lat": 42.8856, "lon": -79.2473 },
+    "mainSpanM": 68,
+    "approachM": 40,
+    "deckWidthM": 12,
+    "clearanceM": 36.6,
+    "towerHeightM": 54,
+    "baseElevM": 99.3
   }
 ]

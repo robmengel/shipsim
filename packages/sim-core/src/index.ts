@@ -19,6 +19,14 @@ export {
 } from './sim/environment/Environment';
 export * from './sim/environment/Weather';
 export { World } from './sim/World';
+export {
+  WELLAND_FLIGHT_CHAMBER_T_M,
+  WELLAND_LOCK_CONFIG,
+  WELLAND_LOCK_IDS,
+  WELLAND_LOCK_SPECS,
+  WELLAND_STEP_PLANES,
+  queryWellandWorldPoolSurfaceY,
+} from './sim/locks/WellandLocksSpec';
 export { Geo, LAKE_ORIGINS, type LakeId, type LatLon } from './sim/world/Geo';
 export {
   DEFAULT_BERTHS,

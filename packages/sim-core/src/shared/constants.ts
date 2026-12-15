@@ -12,6 +12,7 @@ export const LAKE_LABELS: Record<LakeId, string> = {
   michigan: 'Lake Michigan',
   superior: 'Lake Superior',
   ontario: 'Lake Ontario',
+  welland: 'Welland Canal (Locks 1–8)',
 };
 
 export const SIM_CONSTANTS = {

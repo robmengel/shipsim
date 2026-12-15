@@ -1,5 +1,6 @@
 // Headless bulk cargo contract definitions, lifecycle types, and seamanship payout grading.
 
+import type { LockComplexId } from '../../shared/types';
 import type { LakeId } from '../world/Geo';
 import type { CommodityId } from '../world/Ports';
 
@@ -27,7 +28,7 @@ export interface CargoContractSpec {
   destLake: LakeId;
   /** Route lakes in traversal order across LakeTransitions portals (length 1 = intra-lake). */
   routeLakes: LakeId[];
-  requiresLockage: ('soo' | 'chicago')[];
+  requiresLockage: LockComplexId[];
   distanceNm: number;
   draftTier: ContractDraftTier;
   targetDraftFactor: number;

@@ -56,9 +56,10 @@ function stripClosingPoint(ring: readonly [number, number][], geo: Geo): THREE.V
 
 function poolLiftY(east: number, north: number, poolSplit?: TerrainPoolSplit): number {
   if (!poolSplit) return 0;
-  const s = east * poolSplit.axisE + north * poolSplit.axisN;
+  if (poolSplit.evalSurfaceY) return poolSplit.evalSurfaceY(east, north);
+  const s = east * (poolSplit.axisE ?? 1) + north * (poolSplit.axisN ?? 0);
   const u = Math.max(0, Math.min(1, (25 - s) / 50));
-  return poolSplit.upperElevM * u * u * (3 - 2 * u);
+  return (poolSplit.upperElevM ?? 0) * u * u * (3 - 2 * u);
 }
 
 function appendPolygonDeck(
