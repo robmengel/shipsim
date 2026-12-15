@@ -6,6 +6,12 @@ import { getSavedUsername, hasDirectLaunchParams, showLandingPage } from './ui/L
 const container = document.getElementById('app');
 if (!container) throw new Error('#app not found');
 
+function queryForLaunch(opts: Awaited<ReturnType<typeof showLandingPage>>): string {
+  if (opts.mode !== 'online') return '?solo=1';
+  if (opts.useAutoServer || !opts.serverUrl) return '?mp=1';
+  return `?server=${encodeURIComponent(opts.serverUrl)}`;
+}
+
 async function boot(root: HTMLElement): Promise<void> {
   if (hasDirectLaunchParams()) {
     const params = new URLSearchParams(window.location.search);
@@ -14,11 +20,7 @@ async function boot(root: HTMLElement): Promise<void> {
     if (isMpUrl && !getSavedUsername()) {
       const urlServerParam = rawMp === '1' || rawMp === 'true' ? undefined : rawMp;
       const opts = await showLandingPage(root, urlServerParam);
-      const nextQuery =
-        opts.mode === 'online' && opts.serverUrl
-          ? `?server=${encodeURIComponent(opts.serverUrl)}`
-          : '?solo=1';
-      window.history.replaceState(null, '', `${window.location.pathname}${nextQuery}`);
+      window.history.replaceState(null, '', `${window.location.pathname}${queryForLaunch(opts)}`);
       await new Game(root, opts).start();
       return;
     }
@@ -27,11 +29,7 @@ async function boot(root: HTMLElement): Promise<void> {
   }
 
   const opts = await showLandingPage(root);
-  const nextQuery =
-    opts.mode === 'online' && opts.serverUrl
-      ? `?server=${encodeURIComponent(opts.serverUrl)}`
-      : '?solo=1';
-  window.history.replaceState(null, '', `${window.location.pathname}${nextQuery}`);
+  window.history.replaceState(null, '', `${window.location.pathname}${queryForLaunch(opts)}`);
   await new Game(root, opts).start();
 }
 

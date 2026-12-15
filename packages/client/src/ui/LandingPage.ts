@@ -22,6 +22,7 @@ export function getSavedUsername(): string {
 export interface GameLaunchOptions {
   mode: 'solo' | 'online';
   serverUrl?: string;
+  useAutoServer?: boolean;
   username?: string;
   vesselChoiceId?: string;
   spawnId?: string;
@@ -59,6 +60,9 @@ const LANDING_CSS = `
 .lp-hint{font-size:11px;color:#86a6bc;min-height:15px}
 .lp-hint.warn{color:#ffd257}
 .lp-hint.ok{color:#66efb0}
+.lp-mp-status-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.lp-link-btn{background:none;border:none;padding:0;font:inherit;font-size:11px;color:#7ec4ee;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.lp-link-btn:hover{color:#b6e2ff}
 .lp-btns{display:flex;flex-direction:column;gap:7px;margin-top:auto}
 .lp-btn{width:100%;border-radius:6px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:600;letter-spacing:.03em;cursor:pointer;border:1px solid rgba(160,200,230,.32);background:rgba(18,38,56,.9);color:#e6f2fa;transition:background .15s ease,border-color .15s ease}
 .lp-btn:hover:not(:disabled){background:rgba(32,64,92,.95);border-color:rgba(150,210,245,.6)}
@@ -308,11 +312,14 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
                 <label class="lp-field-lbl" for="lp-mp-username">Username / Callsign (required)</label>
                 <input id="lp-mp-username" class="lp-input" data-slot="mp-username" type="text" maxlength="16" spellcheck="false" autocomplete="nickname" placeholder="Captain callsign (max 16 chars)" aria-label="Captain callsign" required />
                 <div class="lp-hint" data-slot="mp-user-hint"></div>
-                <div class="lp-input-row">
+                <div class="lp-input-row" data-slot="mp-input-row" style="display:none">
                   <input class="lp-input" data-slot="mp-input" type="text" spellcheck="false" autocomplete="off" placeholder="Paste invite link or wss://*.trycloudflare.com" aria-label="Multiplayer server URL or invite link" />
                   <button class="lp-btn mini" data-slot="mp-check" type="button">Check</button>
                 </div>
-                <div class="lp-hint" data-slot="mp-hint">Probing active server...</div>
+                <div class="lp-mp-status-row">
+                  <div class="lp-hint" data-slot="mp-hint">Probing active server...</div>
+                  <button class="lp-link-btn" data-slot="mp-custom-toggle" type="button">Custom server</button>
+                </div>
               </div>
             </div>
             <div class="lp-btns">
@@ -347,10 +354,24 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
     const mpBadge = root.querySelector('[data-slot="mp-badge"]') as HTMLElement;
     const mpUserInput = root.querySelector('[data-slot="mp-username"]') as HTMLInputElement;
     const mpUserHint = root.querySelector('[data-slot="mp-user-hint"]') as HTMLElement;
+    const mpInputRow = root.querySelector('[data-slot="mp-input-row"]') as HTMLElement;
     const mpInput = root.querySelector('[data-slot="mp-input"]') as HTMLInputElement;
     const mpCheckBtn = root.querySelector('[data-slot="mp-check"]') as HTMLButtonElement;
     const mpHint = root.querySelector('[data-slot="mp-hint"]') as HTMLElement;
+    const mpCustomToggle = root.querySelector('[data-slot="mp-custom-toggle"]') as HTMLButtonElement;
     const mpJoinBtn = root.querySelector('[data-slot="mp-join"]') as HTMLButtonElement;
+
+    let autoDiscoveredWsUrl: string | null = null;
+    let customServerExpanded = false;
+    const setCustomServerExpanded = (expanded: boolean) => {
+      customServerExpanded = expanded;
+      mpInputRow.style.display = expanded ? '' : 'none';
+      mpCustomToggle.textContent = expanded ? 'Hide custom server' : 'Custom server';
+    };
+    mpCustomToggle.addEventListener('click', () => {
+      setCustomServerExpanded(!customServerExpanded);
+      if (customServerExpanded) mpInput.focus();
+    });
     const topSelects = root.querySelector('[data-slot="top-selects"]') as HTMLElement;
     const bottomSelect = root.querySelector('[data-slot="bottom-select"]') as HTMLElement;
     const mailForm = root.querySelector('[data-slot="mail-form"]') as HTMLFormElement;
@@ -588,9 +609,10 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
       syncMpJoinState();
 
       if (!rawValue.trim()) {
+        setCustomServerExpanded(true);
         mpBadge.className = 'lp-badge warn';
-        mpBadge.textContent = '○ INVITE LINK NEEDED';
-        mpHint.textContent = 'Paste an invite URL or wss://*.trycloudflare.com link from the host.';
+        mpBadge.textContent = '○ SERVER OFFLINE';
+        mpHint.textContent = 'Default host is offline — paste a custom wss:// link to join another server.';
         return;
       }
 
@@ -620,13 +642,18 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
         syncMpJoinState();
         mpBadge.className = 'lp-badge online';
         mpBadge.textContent = `● ONLINE · ${status.players} ${status.players === 1 ? 'SHIP' : 'SHIPS'}`;
-        mpHint.textContent = `Connected to ${norm.wsUrl}`;
+        if (autoDiscoveredWsUrl && norm.wsUrl === autoDiscoveredWsUrl) {
+          mpHint.textContent = 'Default Great Lakes server ready.';
+        } else {
+          mpHint.textContent = `Connected to ${norm.wsUrl}`;
+        }
         try {
           localStorage.setItem(LAST_MP_SERVER_KEY, norm.wsUrl);
         } catch {
           // Ignore storage quota / privacy mode errors.
         }
       } else {
+        setCustomServerExpanded(true);
         // Still allow manual join attempt if a valid URL was entered (e.g. custom WS proxy without /health).
         verifiedWsUrl = norm.wsUrl;
         latestPlayersByLake = {};
@@ -705,6 +732,7 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
       finish({
         mode: 'online',
         serverUrl: targetUrl,
+        useAutoServer: Boolean(autoDiscoveredWsUrl && targetUrl === autoDiscoveredWsUrl),
         username,
         vesselChoiceId: vesselSelect.value,
         spawnId: spawnSelect?.value ?? CONFIG.spawnId,
@@ -714,6 +742,7 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
     });
 
     if (initialServerUrl && initialServerUrl.trim()) {
+      setCustomServerExpanded(true);
       mpInput.value = initialServerUrl.trim();
       void runServerProbe(mpInput.value);
       if (!getTrimmedUsername()) {
@@ -722,6 +751,7 @@ export function showLandingPage(container: HTMLElement, initialServerUrl?: strin
     } else {
       void detectInitialCandidateUrl().then((initialUrl) => {
         if (initialUrl) {
+          autoDiscoveredWsUrl = initialUrl;
           mpInput.value = initialUrl;
         }
         return runServerProbe(initialUrl);

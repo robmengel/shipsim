@@ -17,6 +17,12 @@ function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: CORS_HEADERS });
 }
 
+function getKv(env) {
+  if (env.MP_REGISTRY && typeof env.MP_REGISTRY.get === 'function') return env.MP_REGISTRY;
+  if (env.MAILING_LIST && typeof env.MAILING_LIST.get === 'function') return env.MAILING_LIST;
+  return null;
+}
+
 function isValidWssUrl(value) {
   if (typeof value !== 'string' || value.length > 256) return false;
   try {
@@ -33,10 +39,11 @@ export async function onRequestOptions() {
 
 export async function onRequestGet(context) {
   const { env } = context;
+  const kv = getKv(env);
   let record = null;
 
-  if (env.MP_REGISTRY && typeof env.MP_REGISTRY.get === 'function') {
-    const raw = await env.MP_REGISTRY.get(KV_KEY);
+  if (kv) {
+    const raw = await kv.get(KV_KEY);
     if (raw) {
       try {
         record = JSON.parse(raw);
@@ -70,7 +77,7 @@ export async function onRequestGet(context) {
     wsUrl: record.wsUrl,
     online: true,
     updatedAt: record.updatedAt,
-    storage: env.MP_REGISTRY ? 'kv' : 'edge-cache',
+    storage: kv ? 'kv' : 'edge-cache',
   });
 }
 
@@ -97,9 +104,11 @@ export async function onRequestPost(context) {
     return jsonResponse({ error: 'Invalid JSON body' }, 400);
   }
 
+  const kv = getKv(env);
+
   if (body && body.offline === true) {
-    if (env.MP_REGISTRY && typeof env.MP_REGISTRY.delete === 'function') {
-      await env.MP_REGISTRY.delete(KV_KEY);
+    if (kv) {
+      await kv.delete(KV_KEY);
     }
     if (typeof caches !== 'undefined' && caches.default) {
       await caches.default.delete(CACHE_SYNTHETIC_URL);
@@ -115,8 +124,8 @@ export async function onRequestPost(context) {
   const record = { wsUrl, updatedAt: Date.now() };
   const serialized = JSON.stringify(record);
 
-  if (env.MP_REGISTRY && typeof env.MP_REGISTRY.put === 'function') {
-    await env.MP_REGISTRY.put(KV_KEY, serialized, { expirationTtl: LEASE_TTL_SECONDS });
+  if (kv) {
+    await kv.put(KV_KEY, serialized, { expirationTtl: LEASE_TTL_SECONDS });
   }
 
   if (typeof caches !== 'undefined' && caches.default) {
@@ -135,6 +144,6 @@ export async function onRequestPost(context) {
     ok: true,
     wsUrl,
     ttlSeconds: LEASE_TTL_SECONDS,
-    storage: env.MP_REGISTRY ? 'kv' : 'edge-cache',
+    storage: kv ? 'kv' : 'edge-cache',
   });
 }
