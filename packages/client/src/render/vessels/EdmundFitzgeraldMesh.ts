@@ -86,6 +86,8 @@ export interface EdmundFitzgeraldOptions {
   hatchCount?: number;
   /** Hatch index (0..20, 0 = Hatch #1 forward) where the travelling hatch crane is parked. Default 18 (Hatch #19, per GLMI Deck Plan). */
   craneHatchIndex?: number;
+  /** Hull/deck/cabin weathering intensity in [0, 1]. Default 0.68. */
+  weathering?: number;
   castShadow?: boolean;
   receiveShadow?: boolean;
   colors?: Partial<EdmundFitzgeraldPalette>;
@@ -117,6 +119,7 @@ export interface EdmundFitzgeraldParts {
   hatchCrane: THREE.Group;
   funnel: THREE.Group;
   equipment: EdmundFitzgeraldEquipmentAnchors;
+  setWeathering: (level?: number) => void;
   dispose: () => void;
 }
 
@@ -141,10 +144,14 @@ interface FitzMaterials {
   hullRedBrown: THREE.MeshStandardMaterial;
   bottomDark: THREE.MeshStandardMaterial;
   black: THREE.MeshStandardMaterial;
+  bootBlack: THREE.MeshStandardMaterial;
   sparRustRed: THREE.MeshStandardMaterial;
+  hatchCoaming: THREE.MeshStandardMaterial;
   lightBeige: THREE.MeshStandardMaterial;
   columbiaBrown: THREE.MeshStandardMaterial;
+  stackBrown: THREE.MeshStandardMaterial;
   stackYellow: THREE.MeshStandardMaterial;
+  stackTopBlack: THREE.MeshStandardMaterial;
   starRed: THREE.MeshStandardMaterial;
   starWhite: THREE.MeshStandardMaterial;
   cabinDeckGray: THREE.MeshStandardMaterial;
@@ -155,6 +162,10 @@ interface FitzMaterials {
   bronze: THREE.MeshStandardMaterial;
   pocketVoid: THREE.MeshStandardMaterial;
   wireRope: THREE.MeshStandardMaterial;
+  bowAnchorRustDecal: THREE.MeshStandardMaterial | null;
+  sternAnchorWashDecal: THREE.MeshStandardMaterial | null;
+  hullWeatherBeltDecal: THREE.MeshStandardMaterial | null;
+  beigeStreakDecal: THREE.MeshStandardMaterial | null;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -172,6 +183,56 @@ function lerp(a: number, b: number, t: number): number {
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
+/** Projects a 3D point & normal to uniform meter-scaled triplanar UVs (`1 UV = tileMeters`). */
+function triplanarUV(
+  vx: number,
+  vy: number,
+  vz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  tileMeters = 8.0,
+): [number, number] {
+  const ax = Math.abs(nx);
+  const ay = Math.abs(ny);
+  const az = Math.abs(nz);
+  const inv = 1 / tileMeters;
+  if (ay >= ax && ay >= az) return [vx * inv, vz * inv];
+  if (ax >= az) return [vz * inv, vy * inv];
+  return [vx * inv, vy * inv];
+}
+
+function applyWorldTriplanarUVs(
+  geo: THREE.BufferGeometry,
+  tileMeters = 8.0,
+  offsetX = 0,
+  offsetY = 0,
+  offsetZ = 0,
+): void {
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  let norm = geo.getAttribute('normal');
+  if (!norm) {
+    geo.computeVertexNormals();
+    norm = geo.getAttribute('normal');
+  }
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const [u, v] = triplanarUV(
+      pos.getX(i) + offsetX,
+      pos.getY(i) + offsetY,
+      pos.getZ(i) + offsetZ,
+      norm ? norm.getX(i) : 0,
+      norm ? norm.getY(i) : 1,
+      norm ? norm.getZ(i) : 0,
+      tileMeters,
+    );
+    uvs[i * 2] = u;
+    uvs[i * 2 + 1] = v;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
 function box(
   w: number,
   h: number,
@@ -181,7 +242,9 @@ function box(
   y0: number,
   z: number,
 ): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const geo = new THREE.BoxGeometry(w, h, d);
+  applyWorldTriplanarUVs(geo, 8.0, x, y0 + h * 0.5, z);
+  const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y0 + h * 0.5, z);
   return m;
 }
@@ -433,6 +496,7 @@ function buildHullBandGeometry(
   const nZ = zStations.length;
   const nV = vRows + 1;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   const clampZ = (z: number, y: number): number => {
@@ -453,6 +517,7 @@ function buildHullBandGeometry(
         const zc = clampZ(zRaw, y);
         const hb = Math.max(0, hs.halfBreadthAt(zc, y) - insetM);
         positions.push(side * hb, y, zc);
+        uvs.push((zc + hs.halfL) / 11.88, (y - hs.sparSideY(zc) * 0.35 + 10.0) / 6.0);
       }
     }
   }
@@ -490,6 +555,7 @@ function buildHullBandGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -506,6 +572,7 @@ function buildCamberedDeckGeometry(
   const nZ = zStations.length;
   const nU = uCols * 2 + 1;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i < nZ; i++) {
@@ -518,6 +585,7 @@ function buildCamberedDeckGeometry(
       const x = u * hw;
       const y = ySide + (hw > 0.15 ? hs.camberAt(Math.abs(u)) : 0);
       positions.push(x, y, zc);
+      uvs.push(x / 8.0, zc / 8.0);
     }
   }
 
@@ -534,6 +602,7 @@ function buildCamberedDeckGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -552,6 +621,7 @@ function buildDeckEdgeBulwark(
   const nZ = zStations.length;
   // 4 vertices per side per station: outerBot(0), outerTop(1), innerTop(2), innerBot(3).
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   for (const side of [1, -1] as const) {
@@ -573,6 +643,11 @@ function buildDeckEdgeBulwark(
         side * xInT, yt, zt,
         side * xInB, yb, zb,
       );
+      const uBot = (zb + hs.halfL) / 8.0;
+      const uTop = (zt + hs.halfL) / 8.0;
+      const vBot = yb / 8.0;
+      const vTop = yt / 8.0;
+      uvs.push(uBot, vBot, uTop, vTop, uTop, vTop, uBot, vBot);
     }
     for (let i = 0; i < nZ - 1; i++) {
       const r0 = baseIdx + i * 4;
@@ -599,6 +674,7 @@ function buildDeckEdgeBulwark(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, mat);
@@ -652,6 +728,7 @@ function extrudePlanRing(ring: readonly Pt2[], y0: number, height: number, mat: 
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, y0, 0);
   geo.computeVertexNormals();
+  applyWorldTriplanarUVs(geo, 8.0);
   return new THREE.Mesh(geo, mat);
 }
 
@@ -704,6 +781,7 @@ function extrudeTurretDodger(
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, y0, 0);
   geo.computeVertexNormals();
+  applyWorldTriplanarUVs(geo, 8.0);
   return new THREE.Mesh(geo, mat);
 }
 
@@ -820,19 +898,23 @@ function makeDraftMarksMaterial(color: string): THREE.MeshBasicMaterial | null {
 
 /**
  * Conforms a rectangular decal mesh onto the hull surface `(z0..z1, y0..y1)` on `side` (+1 stbd, -1 port)
- * so hull lettering follows the 3D bow/stern curvature cleanly without clipping or floating.
+ * so hull lettering and weathering decals follow the 3D bow/stern curvature cleanly without clipping or floating.
  */
 function buildHullConformedDecal(
   hs: HullScaler,
   side: 1 | -1,
   z0: number,
   z1: number,
-  y0: number,
-  y1: number,
+  y0: number | ((z: number) => number),
+  y1: number | ((z: number) => number),
   outset: number,
   mat: THREE.Material,
   segsZ = 10,
+  segsY = 1,
 ): THREE.Mesh {
+  const y0Fn = typeof y0 === 'function' ? y0 : () => y0;
+  const y1Fn = typeof y1 === 'function' ? y1 : () => y1;
+  const stride = segsY + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -842,19 +924,24 @@ function buildHullConformedDecal(
     // On starboard (+X), bow (-Z) is on the viewer's right, so u=0 is aft (z1) and u=1 is fwd (z0).
     // On port (-X), bow (-Z) is on the viewer's left, so u=0 is fwd (z0) and u=1 is aft (z1).
     const z = side > 0 ? lerp(z1, z0, f) : lerp(z0, z1, f);
-    for (let j = 0; j <= 1; j++) {
-      const y = j === 0 ? y0 : y1;
+    const yb = y0Fn(z);
+    const yt = Math.max(yb + 1e-3, y1Fn(z));
+    for (let j = 0; j <= segsY; j++) {
+      const fv = j / segsY;
+      const y = lerp(yb, yt, fv);
       const x = hs.halfBreadthAt(z, y) + outset;
       positions.push(side * x, y, z);
-      uvs.push(f, j);
+      uvs.push(f, fv);
     }
   }
   for (let i = 0; i < segsZ; i++) {
-    const a = i * 2;
-    const b = i * 2 + 1;
-    const c = (i + 1) * 2;
-    const d = (i + 1) * 2 + 1;
-    indices.push(a, c, b, c, d, b);
+    for (let j = 0; j < segsY; j++) {
+      const a = i * stride + j;
+      const b = i * stride + (j + 1);
+      const c = (i + 1) * stride + j;
+      const d = (i + 1) * stride + (j + 1);
+      indices.push(a, c, b, c, d, b);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -864,7 +951,7 @@ function buildHullConformedDecal(
   return new THREE.Mesh(geo, mat);
 }
 
-/** Conforms stern lettering cleanly around the curved cruiser stern from `-halfSpanX` to `+halfSpanX`. */
+/** Conforms stern lettering and anchor-wash decals cleanly around the curved cruiser stern from `-halfSpanX` to `+halfSpanX`. */
 function buildCruiserSternDecal(
   hs: HullScaler,
   halfSpanX: number,
@@ -873,15 +960,18 @@ function buildCruiserSternDecal(
   outset: number,
   mat: THREE.Material,
   segsX = 12,
+  segsY = 1,
 ): THREE.Mesh {
+  const stride = segsY + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
   // Find z on the cruiser stern hull where halfBreadthAt(z, y) == |x|:
   const findSternZ = (absX: number, y: number): number => {
-    let lo = 95.0 * hs.sL;
-    let hi = hs.sternZAtY(y);
+    const hi0 = hs.sternZAtY(y);
+    let lo = Math.min(90.0 * hs.sL, hi0 - 0.5);
+    let hi = hi0;
     for (let it = 0; it < 18; it++) {
       const mid = 0.5 * (lo + hi);
       if (hs.halfBreadthAt(mid, y) > absX) lo = mid;
@@ -894,19 +984,22 @@ function buildCruiserSternDecal(
     const f = i / segsX;
     // Looking from astern (+Z looking toward -Z): port (-X) is on the left, starboard (+X) is on the right!
     const x = lerp(-halfSpanX, halfSpanX, f);
-    for (let j = 0; j <= 1; j++) {
-      const y = j === 0 ? y0 : y1;
+    for (let j = 0; j <= segsY; j++) {
+      const fv = j / segsY;
+      const y = lerp(y0, y1, fv);
       const z = findSternZ(Math.abs(x), y) + outset;
       positions.push(x, y, z);
-      uvs.push(f, j);
+      uvs.push(f, fv);
     }
   }
   for (let i = 0; i < segsX; i++) {
-    const a = i * 2;
-    const b = i * 2 + 1;
-    const c = (i + 1) * 2;
-    const d = (i + 1) * 2 + 1;
-    indices.push(a, c, b, c, d, b);
+    for (let j = 0; j < segsY; j++) {
+      const a = i * stride + j;
+      const b = i * stride + (j + 1);
+      const c = (i + 1) * stride + j;
+      const d = (i + 1) * stride + (j + 1);
+      indices.push(a, c, b, c, d, b);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -914,6 +1007,574 @@ function buildCruiserSternDecal(
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, mat);
+}
+
+// -----------------------------------------------------------------------------
+// Procedural Zero-Dependency PBR DataTexture Suite & Lit Weathering Decals
+// Works identically in WebGL browsers and headless Node.js with safe dispose()
+// -----------------------------------------------------------------------------
+
+interface FitzPbrBufferSet {
+  w: number;
+  h: number;
+  alb: Uint8Array;
+  norm: Uint8Array;
+  rgh: Uint8Array;
+}
+
+interface FitzPbrBuffers {
+  hull: FitzPbrBufferSet;
+  deck: FitzPbrBufferSet;
+  coaming: FitzPbrBufferSet;
+  cabin: FitzPbrBufferSet;
+  stack: FitzPbrBufferSet;
+}
+
+interface FitzPbrMapSet {
+  albedo: THREE.DataTexture;
+  normal: THREE.DataTexture;
+  roughness: THREE.DataTexture;
+}
+
+let CACHED_FITZ_PBR_BUFFERS: FitzPbrBuffers | null = null;
+
+function hash2Periodic(ix: number, iy: number, px: number, py: number, seed: number): number {
+  const x = ((ix % px) + px) % px;
+  const y = ((iy % py) + py) % py;
+  let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function valueNoisePeriodic(u: number, v: number, freqU: number, freqV: number, seed: number): number {
+  const x = u * freqU;
+  const y = v * freqV;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = smooth01(x - ix);
+  const fy = smooth01(y - iy);
+  const a = hash2Periodic(ix, iy, freqU, freqV, seed);
+  const b = hash2Periodic(ix + 1, iy, freqU, freqV, seed);
+  const c = hash2Periodic(ix, iy + 1, freqU, freqV, seed);
+  const d = hash2Periodic(ix + 1, iy + 1, freqU, freqV, seed);
+  return lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
+}
+
+function fbmPeriodic(u: number, v: number, baseU: number, baseV: number, seed: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let fu = baseU;
+  let fv = baseV;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * valueNoisePeriodic(u, v, fu, fv, seed + o * 97);
+    norm += amp;
+    amp *= 0.5;
+    fu *= 2;
+    fv *= 2;
+  }
+  return sum / norm;
+}
+
+function heightFieldToNormalRGBA(hField: Float32Array, w: number, h: number, strength: number): Uint8Array {
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const ym = (y - 1 + h) % h;
+    const yp = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1 + w) % w;
+      const xp = (x + 1) % w;
+      const dx = (hField[y * w + xp]! - hField[y * w + xm]!) * 0.5 * strength;
+      const dy = (hField[yp * w + x]! - hField[ym * w + x]!) * 0.5 * strength;
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const p = (y * w + x) * 4;
+      out[p] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      out[p + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      out[p + 2] = clamp(Math.round((nz * invLen * 0.5 + 0.5) * 255), 128, 255);
+      out[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+function getFitzPbrBuffers(): FitzPbrBuffers {
+  if (CACHED_FITZ_PBR_BUFFERS) return CACHED_FITZ_PBR_BUFFERS;
+
+  // 1. HULL PLATING (512x512 -> 11.88 m x 6.0 m: 4 horizontal strakes, 2 staggered butts, 13 x 3-ft frame dish)
+  const HW = 512;
+  const HH = 512;
+  const hullH = new Float32Array(HW * HH);
+  const hullAlb = new Uint8Array(HW * HH * 4);
+  const hullRgh = new Uint8Array(HW * HH * 4);
+  for (let y = 0; y < HH; y++) {
+    const v = y / HH;
+    const strakeRow = Math.floor(v * 4);
+    const strakeF = (v * 4) % 1;
+    const hWeld = Math.exp(-Math.pow(Math.min(strakeF, 1 - strakeF) / 0.014, 2));
+    for (let x = 0; x < HW; x++) {
+      const u = x / HW;
+      const buttShift = (strakeRow & 1) * 0.5;
+      const buttU = (u * 2 + buttShift) % 1;
+      const plateCol = Math.floor((u * 2 + buttShift) % 2);
+      const vWeld = Math.exp(-Math.pow(Math.min(buttU, 1 - buttU) / 0.009, 2));
+      const weldBead = Math.max(hWeld, vWeld);
+
+      const framePhase = (u * 13) % 1;
+      const frameDish = -Math.pow(Math.sin(Math.PI * framePhase), 1.45) * (0.38 + 0.25 * Math.sin(v * Math.PI * 4));
+      const plateHash = hash2Periodic(plateCol, strakeRow, 2, 4, 58) - 0.5;
+      const lockScratch = fbmPeriodic(u, v, 3, 48, 301, 3) - 0.5;
+      const rainDrip = fbmPeriodic(u, v, 32, 3, 729, 3) - 0.5;
+      const microGrain = fbmPeriodic(u, v, 24, 24, 1958, 3) - 0.5;
+
+      const idx = y * HW + x;
+      hullH[idx] = frameDish * 0.42 + weldBead * 0.58 + lockScratch * 0.22 + microGrain * 0.12;
+
+      const scrapeMask = clamp((lockScratch - 0.09) * 3.8, 0, 1);
+      const shade = clamp(
+        244 + plateHash * 13 - weldBead * 16 - scrapeMask * 22 + rainDrip * 10 + microGrain * 9,
+        196,
+        255,
+      );
+      const p = idx * 4;
+      hullAlb[p] = Math.round(shade);
+      hullAlb[p + 1] = Math.round(shade * (1 - scrapeMask * 0.02));
+      hullAlb[p + 2] = Math.round(shade * (1 - scrapeMask * 0.03));
+      hullAlb[p + 3] = 255;
+
+      const rVal = clamp(
+        Math.round((0.46 + plateHash * 0.06 + scrapeMask * 0.42 + weldBead * 0.24 + Math.abs(rainDrip) * 0.16 + microGrain * 0.1) * 255),
+        117,
+        240,
+      );
+      hullRgh[p] = hullRgh[p + 1] = hullRgh[p + 2] = rVal;
+      hullRgh[p + 3] = 255;
+    }
+  }
+  const hullNorm = heightFieldToNormalRGBA(hullH, HW, HH, 4.2);
+
+  // 2. NON-SKID SPAR DECK & HATCH COVERS (256x256 -> 8 m x 8 m: staggered 2x4 welded plates, grit & taconite mottling)
+  const DW = 256;
+  const deckH = new Float32Array(DW * DW);
+  const deckAlb = new Uint8Array(DW * DW * 4);
+  const deckRgh = new Uint8Array(DW * DW * 4);
+  for (let y = 0; y < DW; y++) {
+    const v = y / DW;
+    const pRow = Math.floor(v * 4);
+    const py = (v * 4) % 1;
+    const hSeam = Math.exp(-Math.pow(Math.min(py, 1 - py) / 0.018, 2));
+    for (let x = 0; x < DW; x++) {
+      const u = x / DW;
+      const px = (u * 2 + (pRow & 1) * 0.5) % 1;
+      const vSeam = Math.exp(-Math.pow(Math.min(px, 1 - px) / 0.014, 2));
+      const seam = Math.max(hSeam, vSeam);
+      const grit = hash2Periodic(x, y, DW, DW, 503) - 0.5;
+      const orePatch = fbmPeriodic(u, v, 5, 5, 613, 4);
+      const scuff = fbmPeriodic(u, v, 14, 14, 659, 3) - 0.5;
+      const idx = y * DW + x;
+      deckH[idx] = seam * 0.48 + grit * 0.32 + scuff * 0.22;
+
+      const base = clamp(232 + (orePatch - 0.5) * 44 + scuff * 22 - seam * 18 + grit * 12, 175, 255);
+      const rustShift = clamp((orePatch - 0.54) * 3.0, 0, 1);
+      const p = idx * 4;
+      deckAlb[p] = clamp(Math.round(base + rustShift * 18), 0, 255);
+      deckAlb[p + 1] = clamp(Math.round(base - rustShift * 8), 0, 255);
+      deckAlb[p + 2] = clamp(Math.round(base - rustShift * 16), 0, 255);
+      deckAlb[p + 3] = 255;
+
+      const rVal = clamp(Math.round((0.72 + (orePatch - 0.5) * 0.24 + grit * 0.14 - seam * 0.12) * 255), 120, 252);
+      deckRgh[p] = deckRgh[p + 1] = deckRgh[p + 2] = rVal;
+      deckRgh[p + 3] = 255;
+    }
+  }
+  const deckNorm = heightFieldToNormalRGBA(deckH, DW, DW, 3.6);
+
+  // 3. RUST-RED HATCH COAMINGS (256x256 -> 8 m x 8 m: Kestner-clamp grease/rust drips & edge chips; neutral-dark warm, NO yellow shift)
+  const coamH = new Float32Array(DW * DW);
+  const coamAlb = new Uint8Array(DW * DW * 4);
+  const coamRgh = new Uint8Array(DW * DW * 4);
+  for (let y = 0; y < DW; y++) {
+    const v = y / DW;
+    for (let x = 0; x < DW; x++) {
+      const u = x / DW;
+      const clampPhase = (u * 14) % 1;
+      const clampStreak =
+        Math.exp(-Math.pow((clampPhase - 0.5) / 0.11, 2)) * (0.45 + 0.55 * fbmPeriodic(u, v, 14, 4, 719, 3));
+      const chip = fbmPeriodic(u, v, 18, 18, 743, 3) - 0.5;
+      const idx = y * DW + x;
+      coamH[idx] = -clampStreak * 0.25 + chip * 0.28;
+
+      const grime = clamp(clampStreak * 0.58 + Math.max(0, chip) * 0.26, 0, 1);
+      const shade = clamp(Math.round(248 - grime * 80 + chip * 12), 155, 255);
+      const p = idx * 4;
+      coamAlb[p] = clamp(Math.round(shade + grime * 4), 155, 255);
+      coamAlb[p + 1] = clamp(Math.round(shade - grime * 2), 155, 255);
+      coamAlb[p + 2] = clamp(Math.round(shade - grime * 5), 155, 255);
+      coamAlb[p + 3] = 255;
+
+      const rVal = clamp(Math.round((0.50 + grime * 0.42 + chip * 0.12) * 255), 96, 248);
+      coamRgh[p] = coamRgh[p + 1] = coamRgh[p + 2] = rVal;
+      coamRgh[p + 3] = 255;
+    }
+  }
+  const coamNorm = heightFieldToNormalRGBA(coamH, DW, DW, 3.0);
+
+  // 4. LIGHT-BEIGE CABINS, BOOT-TOPPING & DARK STEEL (256x256 -> 8 m x 8 m: vertical bulkhead seams & rainwater drips)
+  const cabH = new Float32Array(DW * DW);
+  const cabAlb = new Uint8Array(DW * DW * 4);
+  const cabRgh = new Uint8Array(DW * DW * 4);
+  for (let y = 0; y < DW; y++) {
+    const v = y / DW;
+    for (let x = 0; x < DW; x++) {
+      const u = x / DW;
+      const panelF = (u * 6) % 1;
+      const seam = Math.exp(-Math.pow(Math.min(panelF, 1 - panelF) / 0.016, 2));
+      const wave = -Math.pow(Math.sin(Math.PI * panelF), 1.3) * 0.22;
+      const drip = fbmPeriodic(u, v, 24, 3, 811, 3) - 0.5;
+      const fine = fbmPeriodic(u, v, 20, 20, 829, 2) - 0.5;
+      const idx = y * DW + x;
+      cabH[idx] = wave + seam * 0.36 + fine * 0.08;
+
+      const shade = clamp(Math.round(249 - seam * 9 + drip * 9 + fine * 5), 226, 255);
+      const p = idx * 4;
+      cabAlb[p] = cabAlb[p + 1] = cabAlb[p + 2] = shade;
+      cabAlb[p + 3] = 255;
+
+      const rVal = clamp(Math.round((0.36 + Math.abs(drip) * 0.22 + seam * 0.16 + fine * 0.08) * 255), 68, 195);
+      cabRgh[p] = cabRgh[p + 1] = cabRgh[p + 2] = rVal;
+      cabRgh[p + 3] = 255;
+    }
+  }
+  const cabNorm = heightFieldToNormalRGBA(cabH, DW, DW, 2.6);
+
+  // 5. STREAMLINED COLUMBIA FUNNEL CASING (256x256 -> full funnel height v in [0..1], soot strictly in v in [0.68..1.0])
+  const stkH = new Float32Array(DW * DW);
+  const stkAlb = new Uint8Array(DW * DW * 4);
+  const stkRgh = new Uint8Array(DW * DW * 4);
+  for (let y = 0; y < DW; y++) {
+    const v = y / DW;
+    const hLapF = (v * 4) % 1;
+    const hLap = Math.exp(-Math.pow(Math.min(hLapF, 1 - hLapF) / 0.018, 2));
+    for (let x = 0; x < DW; x++) {
+      const u = x / DW;
+      const vSeamF = (u * 6) % 1;
+      const vLap = Math.exp(-Math.pow(Math.min(vSeamF, 1 - vSeamF) / 0.014, 2));
+      const rivF = (u * 48) % 1;
+      const rivet = hLap * Math.exp(-Math.pow((rivF - 0.5) / 0.18, 2)) * 0.45;
+      const streak = fbmPeriodic(u, v, 8, 48, 911, 3) - 0.5;
+      const sootStreak = fbmPeriodic(u, v, 16, 3, 947, 3) - 0.5;
+      const idx = y * DW + x;
+      stkH[idx] = Math.max(hLap, vLap) * 0.44 + rivet + streak * 0.15;
+
+      const sootTop = smooth01((v - 0.68) / 0.32) * (0.55 + 0.45 * sootStreak);
+      const shade = clamp(Math.round(248 - Math.max(hLap, vLap) * 18 + streak * 10 - sootTop * 56), 152, 255);
+      const p = idx * 4;
+      stkAlb[p] = stkAlb[p + 1] = stkAlb[p + 2] = shade;
+      stkAlb[p + 3] = 255;
+
+      const rVal = clamp(Math.round((0.32 + Math.abs(streak) * 0.20 + sootTop * 0.50 + hLap * 0.14) * 255), 60, 240);
+      stkRgh[p] = stkRgh[p + 1] = stkRgh[p + 2] = rVal;
+      stkRgh[p + 3] = 255;
+    }
+  }
+  const stkNorm = heightFieldToNormalRGBA(stkH, DW, DW, 3.2);
+
+  CACHED_FITZ_PBR_BUFFERS = {
+    hull: { w: HW, h: HH, alb: hullAlb, norm: hullNorm, rgh: hullRgh },
+    deck: { w: DW, h: DW, alb: deckAlb, norm: deckNorm, rgh: deckRgh },
+    coaming: { w: DW, h: DW, alb: coamAlb, norm: coamNorm, rgh: coamRgh },
+    cabin: { w: DW, h: DW, alb: cabAlb, norm: cabNorm, rgh: cabRgh },
+    stack: { w: DW, h: DW, alb: stkAlb, norm: stkNorm, rgh: stkRgh },
+  };
+  return CACHED_FITZ_PBR_BUFFERS;
+}
+
+function makeTiledDataTex(
+  buf: Uint8Array,
+  w: number,
+  h: number,
+  isSrgb: boolean,
+  wrapT: THREE.Wrapping = THREE.RepeatWrapping,
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(buf as unknown as BufferSource, w, h, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = wrapT;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createFitzPbrTextureSuite(): Record<keyof FitzPbrBuffers, FitzPbrMapSet> {
+  const b = getFitzPbrBuffers();
+  const buildSet = (s: FitzPbrBufferSet, wrapT: THREE.Wrapping = THREE.RepeatWrapping): FitzPbrMapSet => ({
+    albedo: makeTiledDataTex(s.alb, s.w, s.h, true, wrapT),
+    normal: makeTiledDataTex(s.norm, s.w, s.h, false, wrapT),
+    roughness: makeTiledDataTex(s.rgh, s.w, s.h, false, wrapT),
+  });
+  return {
+    hull: buildSet(b.hull),
+    deck: buildSet(b.deck),
+    coaming: buildSet(b.coaming),
+    cabin: buildSet(b.cabin),
+    stack: buildSet(b.stack, THREE.ClampToEdgeWrapping),
+  };
+}
+
+/** Lit PBR CanvasTexture decal for iron-oxide & anchor-mud rust waterfalls beneath both bow anchor pockets. */
+function makeBowAnchorRustDecalMaterial(): THREE.MeshStandardMaterial | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 1958;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let p = 0; p < 34; p++) {
+    const cx = 256 * (0.18 + 0.64 * rnd());
+    const topY = 4 + rnd() * 24;
+    const len = 150 + rnd() * 355;
+    const w = 5 + rnd() * 20;
+    const grad = g.createLinearGradient(cx, topY, cx, topY + len);
+    const bright = rnd() > 0.36;
+    grad.addColorStop(0.0, bright ? 'rgba(196, 86, 34, 0.76)' : 'rgba(115, 38, 18, 0.72)');
+    grad.addColorStop(0.28, bright ? 'rgba(182, 74, 28, 0.58)' : 'rgba(96, 32, 16, 0.50)');
+    grad.addColorStop(0.7, 'rgba(138, 52, 22, 0.26)');
+    grad.addColorStop(1.0, 'rgba(92, 34, 16, 0.0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.ellipse(cx, topY + len * 0.45, w * 0.5, len * 0.52, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  for (let p = 0; p < 10; p++) {
+    const cx = 128 + (rnd() - 0.5) * 60;
+    const len = 240 + rnd() * 255;
+    const grad = g.createLinearGradient(cx, 2, cx, len);
+    grad.addColorStop(0.0, 'rgba(218, 104, 38, 0.82)');
+    grad.addColorStop(0.45, 'rgba(176, 72, 28, 0.48)');
+    grad.addColorStop(1.0, 'rgba(120, 44, 20, 0.0)');
+    g.fillStyle = grad;
+    g.fillRect(cx - (2 + rnd() * 5), 2, 4 + rnd() * 10, len);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.60,
+    roughness: 0.93,
+    metalness: 0.04,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+/** Lit PBR CanvasTexture decal for the chalky lake-mud & rust-brown wash beneath the stern anchor pocket (MacArthur Lock photo). */
+function makeSternAnchorWashDecalMaterial(): THREE.MeshStandardMaterial | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 1971;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let p = 0; p < 32; p++) {
+    const cx = 256 * (0.20 + 0.60 * rnd());
+    const topY = 4 + rnd() * 28;
+    const len = 140 + rnd() * 355;
+    const w = 6 + rnd() * 22;
+    const grad = g.createLinearGradient(cx, topY, cx, topY + len);
+    const isMud = rnd() > 0.42;
+    if (isMud) {
+      grad.addColorStop(0.0, 'rgba(182, 168, 152, 0.72)');
+      grad.addColorStop(0.32, 'rgba(164, 148, 132, 0.52)');
+      grad.addColorStop(0.72, 'rgba(136, 120, 108, 0.24)');
+      grad.addColorStop(1.0, 'rgba(110, 96, 86, 0.0)');
+    } else {
+      grad.addColorStop(0.0, 'rgba(148, 66, 36, 0.68)');
+      grad.addColorStop(0.32, 'rgba(128, 54, 28, 0.46)');
+      grad.addColorStop(0.72, 'rgba(104, 42, 22, 0.22)');
+      grad.addColorStop(1.0, 'rgba(84, 34, 18, 0.0)');
+    }
+    g.fillStyle = grad;
+    g.beginPath();
+    g.ellipse(cx, topY + len * 0.46, w * 0.5, len * 0.52, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  for (let p = 0; p < 8; p++) {
+    const cx = 128 + (rnd() - 0.5) * 64;
+    const len = 210 + rnd() * 265;
+    const grad = g.createLinearGradient(cx, 2, cx, len);
+    grad.addColorStop(0.0, 'rgba(196, 182, 166, 0.74)');
+    grad.addColorStop(0.45, 'rgba(156, 134, 118, 0.40)');
+    grad.addColorStop(1.0, 'rgba(116, 98, 86, 0.0)');
+    g.fillStyle = grad;
+    g.fillRect(cx - (2 + rnd() * 5), 2, 4 + rnd() * 10, len);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.56,
+    roughness: 0.93,
+    metalness: 0.04,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+/** Lit PBR CanvasTexture decal belt for Soo Locks concrete-wall chalk scrapes, fender rubs, scupper drips & waterline haze. */
+function makeHullWeatheringBeltMaterial(): THREE.MeshStandardMaterial | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 2048;
+  c.height = 256;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 1975;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let s = 0; s < 58; s++) {
+    const x = rnd() * 1950;
+    const y = 32 + rnd() * 198;
+    const len = 70 + rnd() * 380;
+    const h = 1.5 + rnd() * 6.5;
+    const isChalk = rnd() > 0.42;
+    const grad = g.createLinearGradient(x, y, x + len, y);
+    const col = isChalk ? '198, 186, 178' : '38, 22, 20';
+    const peakA = isChalk ? 0.22 + rnd() * 0.20 : 0.26 + rnd() * 0.22;
+    grad.addColorStop(0.0, `rgba(${col}, 0)`);
+    grad.addColorStop(0.25, `rgba(${col}, ${peakA.toFixed(3)})`);
+    grad.addColorStop(0.75, `rgba(${col}, ${(peakA * 0.8).toFixed(3)})`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.fillRect(x, y, len, h);
+  }
+
+  for (let d = 0; d < 46; d++) {
+    const cx = 30 + rnd() * 1988;
+    const len = 55 + rnd() * 195;
+    const w = 3 + rnd() * 11;
+    const isRust = rnd() > 0.35;
+    const col = isRust ? '175, 72, 30' : '185, 176, 170';
+    const grad = g.createLinearGradient(cx, 0, cx, len);
+    grad.addColorStop(0.0, `rgba(${col}, 0.46)`);
+    grad.addColorStop(0.5, `rgba(${col}, 0.22)`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.fillRect(cx - w * 0.5, 0, w, len);
+  }
+
+  const wlGrad = g.createLinearGradient(0, 195, 0, 256);
+  wlGrad.addColorStop(0.0, 'rgba(186, 174, 168, 0.0)');
+  wlGrad.addColorStop(0.7, 'rgba(186, 174, 168, 0.26)');
+  wlGrad.addColorStop(1.0, 'rgba(165, 152, 145, 0.38)');
+  g.fillStyle = wlGrad;
+  g.fillRect(0, 195, 2048, 61);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.50,
+    roughness: 0.90,
+    metalness: 0.06,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+/** Subtle rainwater & soot weep streaks for the Columbia light-beige forecastle and poop cabin sides. */
+function makeBeigeStreakBeltMaterial(): THREE.MeshStandardMaterial | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 128;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 3011;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let d = 0; d < 64; d++) {
+    const cx = 14 + rnd() * 996;
+    const topY = rnd() * 14;
+    const len = 36 + rnd() * 92;
+    const w = 2 + rnd() * 8;
+    const isRust = rnd() > 0.65;
+    const col = isRust ? '128, 72, 46' : '74, 68, 60';
+    const peak = isRust ? 0.38 + rnd() * 0.22 : 0.28 + rnd() * 0.24;
+    const grad = g.createLinearGradient(cx, topY, cx, topY + len);
+    grad.addColorStop(0.0, `rgba(${col}, ${peak.toFixed(3)})`);
+    grad.addColorStop(0.45, `rgba(${col}, ${(peak * 0.5).toFixed(3)})`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.fillRect(cx - w * 0.5, topY, w, len);
+  }
+
+  const edgeGrad = g.createLinearGradient(0, 102, 0, 128);
+  edgeGrad.addColorStop(0.0, 'rgba(92, 76, 62, 0.0)');
+  edgeGrad.addColorStop(1.0, 'rgba(92, 76, 62, 0.24)');
+  g.fillStyle = edgeGrad;
+  g.fillRect(0, 102, 1024, 26);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.26,
+    roughness: 0.84,
+    metalness: 0.04,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
 }
 
 /**
@@ -1126,31 +1787,55 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
   const T = options.draft ?? FITZGERALD_SPECS.designDraft;
   const hatchCount = options.hatchCount ?? FITZGERALD_SPECS.hatchCount;
   const craneHatchIndex = clamp(options.craneHatchIndex ?? 18, 0, Math.max(0, hatchCount - 1));
+  const initialWeathering = clamp(options.weathering ?? 0.68, 0, 1);
   const castShadow = options.castShadow ?? true;
   const receiveShadow = options.receiveShadow ?? true;
 
   const pal: EdmundFitzgeraldPalette = { ...DEFAULT_PALETTE, ...(options.colors ?? {}) };
-  const std = (color: string, roughness = 0.65, metalness = 0.15) =>
-    new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  const pbr = createFitzPbrTextureSuite();
+  const std = (
+    color: string,
+    roughness = 0.65,
+    metalness = 0.15,
+    maps: FitzPbrMapSet | null = null,
+    normalStrength = 0.35,
+  ) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness,
+      map: maps ? maps.albedo : null,
+      normalMap: maps ? maps.normal : null,
+      normalScale: new THREE.Vector2(normalStrength, normalStrength),
+      roughnessMap: maps ? maps.roughness : null,
+    });
 
   const m: FitzMaterials = {
-    hullRedBrown: std(pal.hullRedBrown, 0.62, 0.22),
-    bottomDark: std(pal.bottomDark, 0.74, 0.16),
+    hullRedBrown: std(pal.hullRedBrown, 0.74, 0.22, pbr.hull, 0.48),
+    bottomDark: std(pal.bottomDark, 0.80, 0.16, pbr.hull, 0.36),
     black: std(pal.black, 0.56, 0.24),
-    sparRustRed: std(pal.sparRustRed, 0.74, 0.16),
-    lightBeige: std(pal.lightBeige, 0.48, 0.08),
-    columbiaBrown: std(pal.columbiaBrown, 0.58, 0.18),
-    stackYellow: std(pal.stackYellow, 0.48, 0.14),
+    bootBlack: std(pal.black, 0.64, 0.20, pbr.cabin, 0.22),
+    sparRustRed: std(pal.sparRustRed, 0.88, 0.14, pbr.deck, 0.46),
+    hatchCoaming: std(pal.sparRustRed, 0.78, 0.18, pbr.coaming, 0.42),
+    lightBeige: std(pal.lightBeige, 0.56, 0.08, pbr.cabin, 0.26),
+    columbiaBrown: std(pal.columbiaBrown, 0.68, 0.16, pbr.deck, 0.30),
+    stackBrown: std(pal.columbiaBrown, 0.56, 0.18, pbr.stack, 0.32),
+    stackYellow: std(pal.stackYellow, 0.50, 0.14, pbr.stack, 0.30),
+    stackTopBlack: std(pal.black, 0.62, 0.20, pbr.stack, 0.34),
     starRed: std(pal.starRed, 0.46, 0.12),
     starWhite: std('#f8f7f3', 0.42, 0.08),
-    cabinDeckGray: std(pal.cabinDeckGray, 0.80, 0.10),
+    cabinDeckGray: std(pal.cabinDeckGray, 0.86, 0.10, pbr.deck, 0.36),
     silver: std(pal.silver, 0.36, 0.62),
-    darkSteel: std('#2c3238', 0.52, 0.48),
+    darkSteel: std('#2c3238', 0.56, 0.46, pbr.cabin, 0.24),
     glassDark: std(pal.glassDark, 0.12, 0.72),
     safetyOrange: std(pal.safetyOrange, 0.48, 0.12),
     bronze: std(pal.bronze, 0.30, 0.78),
     pocketVoid: std('#110b0a', 0.9, 0.05),
     wireRope: std('#3a3634', 0.55, 0.45),
+    bowAnchorRustDecal: makeBowAnchorRustDecalMaterial(),
+    sternAnchorWashDecal: makeSternAnchorWashDecalMaterial(),
+    hullWeatherBeltDecal: makeHullWeatheringBeltMaterial(),
+    beigeStreakDecal: makeBeigeStreakBeltMaterial(),
   };
 
   const hs = createHullScaler(L, B, D, T);
@@ -1231,7 +1916,7 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
     ),
     new THREE.Mesh(
       buildHullBandGeometry(hs, foreHullZ, () => bootBotY, () => bootTopY, 2, 0, false),
-      m.black,
+      m.bootBlack,
     ),
     new THREE.Mesh(
       buildHullBandGeometry(hs, foreHullZ, () => bootTopY, foreTopRedY, 5, 0, false),
@@ -1246,13 +1931,47 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
     ),
     new THREE.Mesh(
       buildHullBandGeometry(hs, aftHullZ, () => bootBotY, () => bootTopY, 2, 0, false),
-      m.black,
+      m.bootBlack,
     ),
     new THREE.Mesh(
       buildHullBandGeometry(hs, aftHullZ, () => bootTopY, aftTopRedY, 5, 0, false),
       m.hullRedBrown,
     ),
   );
+
+  // Midbody Soo Locks rub-scrape, scupper-drip & waterline-haze weathering belts (split cleanly at z = 0):
+  if (m.hullWeatherBeltDecal) {
+    for (const side of [-1, 1] as const) {
+      foreGroup.add(
+        buildHullConformedDecal(
+          hs,
+          side,
+          -101.5 * sL,
+          -0.04 * sL,
+          () => bootTopY + 0.04 * sD,
+          (z) => foreTopRedY(z) - 0.06 * sD,
+          0.032,
+          m.hullWeatherBeltDecal,
+          48,
+          6,
+        ),
+      );
+      aftGroup.add(
+        buildHullConformedDecal(
+          hs,
+          side,
+          0.04 * sL,
+          96.0 * sL,
+          () => bootTopY + 0.04 * sD,
+          (z) => aftTopRedY(z) - 0.06 * sD,
+          0.032,
+          m.hullWeatherBeltDecal,
+          48,
+          6,
+        ),
+      );
+    }
+  }
 
   // Light-Beige Forecastle hull shell above the maroon hull line (z = -halfL .. fcBreakZ + fashion plate):
   const fcStations = [
@@ -1411,6 +2130,23 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
     pocket.add(hawse);
 
     foreGroup.add(pocket);
+
+    if (m.bowAnchorRustDecal) {
+      foreGroup.add(
+        buildHullConformedDecal(
+          hs,
+          side,
+          ancZ - 1.45 * sL,
+          ancZ + 1.45 * sL,
+          bootTopY - 0.06 * sD,
+          ancY - pocketH * 0.44,
+          0.032,
+          m.bowAnchorRustDecal,
+          8,
+          4,
+        ),
+      );
+    }
   }
 
   // Stem centerline cast-steel bullnose fairlead bracket (1971 3_of_4 photo, straddling red/beige seam at stem):
@@ -1535,6 +2271,24 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
   }
 
   // Forward Hull Lettering ("EDMUND FITZGERALD" in black on Light-Beige forecastle below aft portholes) + Stem Draft Marks:
+  if (m.beigeStreakDecal) {
+    for (const side of [-1, 1] as const) {
+      foreGroup.add(
+        buildHullConformedDecal(
+          hs,
+          side,
+          -108.5 * sL,
+          fcBreakZ - 0.05 * sL,
+          (z) => hs.sparSideY(z) + 0.24 * sD,
+          (z) => hs.fcSideY(z) - 0.04 * sD,
+          0.016,
+          m.beigeStreakDecal,
+          14,
+          2,
+        ),
+      );
+    }
+  }
   const blackNameMat = makeHullTextMaterial(['EDMUND FITZGERALD'], '#15171a', 76, 3);
   if (blackNameMat) {
     for (const side of [-1, 1] as const) {
@@ -2033,7 +2787,7 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
 
     // Coaming + slightly overhanging single-piece 5/16" steel hatch cover + lifting pads:
     targetGrp.add(
-      box(hatchW, coamingH, hatchL, m.sparRustRed, 0, baseY - 0.14 * sD, hz),
+      box(hatchW, coamingH, hatchL, m.hatchCoaming, 0, baseY - 0.14 * sD, hz),
       box(hatchW + 0.18 * sB, 0.10 * sD, hatchL + 0.18 * sL, m.sparRustRed, 0, baseY + coamingH - 0.14 * sD, hz),
       box(0.35 * sB, 0.06 * sD, 0.55 * sL, m.darkSteel, -hatchW * 0.28, baseY + coamingH - 0.04 * sD, hz),
       box(0.35 * sB, 0.06 * sD, 0.55 * sL, m.darkSteel, hatchW * 0.28, baseY + coamingH - 0.04 * sD, hz),
@@ -2079,7 +2833,7 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
       const grp = bz < 0 ? foreGroup : aftGroup;
       const by = hs.sparSideY(bz) + hs.camberAt(Math.abs(bx) / halfB);
       grp.add(
-        box(0.78 * sB, 0.61 * sD, 0.78 * sL, m.sparRustRed, bx, by - 0.06, bz),
+        box(0.78 * sB, 0.61 * sD, 0.78 * sL, m.hatchCoaming, bx, by - 0.06, bz),
         box(0.86 * sB, 0.08 * sD, 0.86 * sL, m.sparRustRed, bx, by + 0.55 * sD, bz),
       );
     }
@@ -2317,6 +3071,20 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
   aftGroup.add(stBull, stBullHole);
 
   // Light-Beige "EDMUND FITZGERALD / MILWAUKEE" conformed around the cruiser stern:
+  if (m.sternAnchorWashDecal) {
+    aftGroup.add(
+      buildCruiserSternDecal(
+        hs,
+        1.2 * sB,
+        bootTopY - 0.12 * sD,
+        stAncY - 0.68 * sD,
+        0.032,
+        m.sternAnchorWashDecal,
+        10,
+        4,
+      ),
+    );
+  }
   const sternNameMat = makeHullTextMaterial(['EDMUND  FITZGERALD', 'MILWAUKEE'], pal.lightBeige, 72, 2);
   if (sternNameMat) {
     aftGroup.add(
@@ -2464,6 +3232,22 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
       const x = hs.halfBreadthAt(z, y) - 0.02 * sB;
       const dx = hs.halfBreadthAt(z + 0.6, y) - hs.halfBreadthAt(z - 0.6, y);
       poopPorts.push({ x: side * x, y, z, yaw: side * Math.atan2(dx, 1.2) });
+    }
+    if (m.beigeStreakDecal) {
+      aftGroup.add(
+        buildHullConformedDecal(
+          hs,
+          side,
+          poopBreakZ + 0.4 * sL,
+          verandaBreakZ - 0.1 * sL,
+          (z) => hs.sparSideY(z) + 0.34 * sD,
+          (z) => hs.poopSideY(z) - 0.04 * sD,
+          -0.024,
+          m.beigeStreakDecal,
+          14,
+          2,
+        ),
+      );
     }
     if (blackNameMat) {
       const z0 = 75.0 * sL;
@@ -2697,21 +3481,40 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
   const hMid = stkH * 0.38; // Wide Columbia Yellow-Gold center band
   const hTop = stkH * 0.29; // Dark Columbia Brown / Black upper band
 
-  const mkStackSeg = (rBot: number, rTop: number, h: number, y0: number, mat: THREE.Material): THREE.Mesh => {
-    const seg = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, 32), mat);
+  const mkStackSeg = (
+    rBot: number,
+    rTop: number,
+    h: number,
+    y0: number,
+    mat: THREE.Material,
+    totalH: number,
+  ): THREE.Mesh => {
+    const geo = new THREE.CylinderGeometry(rTop, rBot, h, 32);
+    const uv = geo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * 2.0, (y0 + uv.getY(i) * h) / totalH);
+    }
+    uv.needsUpdate = true;
+    const seg = new THREE.Mesh(geo, mat);
     seg.scale.set(1, 1, stkScaleZ);
     seg.position.y = y0 + h * 0.5;
     return seg;
   };
 
   funnel.add(
-    mkStackSeg(stkRx * 1.02, stkRx * 0.99, hLow, 0, m.columbiaBrown),
-    mkStackSeg(stkRx * 0.99, stkRx * 0.96, hMid, hLow, m.stackYellow),
-    mkStackSeg(stkRx * 0.96, stkRx * 0.93, hTop, hLow + hMid, m.black),
+    mkStackSeg(stkRx * 1.02, stkRx * 0.99, hLow, 0, m.stackBrown, stkH),
+    mkStackSeg(stkRx * 0.99, stkRx * 0.96, hMid, hLow, m.stackYellow, stkH),
+    mkStackSeg(stkRx * 0.96, stkRx * 0.93, hTop, hLow + hMid, m.stackTopBlack, stkH),
   );
   // Top casing deck plate + TWIN SIDE-BY-SIDE (port & starboard) domed/hooded black boiler exhaust uptakes
   // (clearly photographed in 1971 4_of_4 stern view & drawn on GLMI Deck Plan / After Cabin Details!):
-  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(stkRx * 0.92, stkRx * 0.93, 0.14 * sD, 32), m.black);
+  const topCapGeo = new THREE.CylinderGeometry(stkRx * 0.92, stkRx * 0.93, 0.14 * sD, 32);
+  const topCapUv = topCapGeo.getAttribute('uv');
+  for (let i = 0; i < topCapUv.count; i++) {
+    topCapUv.setXY(i, topCapUv.getX(i) * 2.0, 0.96);
+  }
+  topCapUv.needsUpdate = true;
+  const topCap = new THREE.Mesh(topCapGeo, m.stackTopBlack);
   topCap.scale.set(1, 1, stkScaleZ);
   topCap.position.y = stkH;
   funnel.add(topCap);
@@ -2900,6 +3703,63 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
     whistleOrigin,
   };
 
+  const setWeathering = (level = 0.68): void => {
+    const w = clamp(level, 0, 1);
+    const hullNormS = 0.24 + w * 0.42;
+    m.hullRedBrown.normalScale.set(hullNormS, hullNormS);
+    m.hullRedBrown.roughness = lerp(0.54, 0.86, w);
+    m.bottomDark.normalScale.set(hullNormS * 0.78, hullNormS * 0.78);
+    m.bottomDark.roughness = lerp(0.64, 0.90, w);
+
+    const bootNormS = 0.14 + w * 0.22;
+    m.bootBlack.normalScale.set(bootNormS, bootNormS);
+    m.bootBlack.roughness = lerp(0.48, 0.76, w);
+
+    const deckNormS = 0.22 + w * 0.36;
+    m.sparRustRed.normalScale.set(deckNormS, deckNormS);
+    m.sparRustRed.roughness = lerp(0.68, 0.96, w);
+    m.cabinDeckGray.normalScale.set(deckNormS * 0.82, deckNormS * 0.82);
+    m.cabinDeckGray.roughness = lerp(0.70, 0.94, w);
+    m.columbiaBrown.normalScale.set(deckNormS * 0.70, deckNormS * 0.70);
+    m.columbiaBrown.roughness = lerp(0.52, 0.78, w);
+
+    const coamNormS = 0.20 + w * 0.36;
+    m.hatchCoaming.normalScale.set(coamNormS, coamNormS);
+    m.hatchCoaming.roughness = lerp(0.58, 0.88, w);
+
+    const cabNormS = 0.14 + w * 0.20;
+    m.lightBeige.normalScale.set(cabNormS, cabNormS);
+    m.lightBeige.roughness = lerp(0.44, 0.64, w);
+    m.darkSteel.normalScale.set(cabNormS * 0.9, cabNormS * 0.9);
+    m.darkSteel.roughness = lerp(0.46, 0.66, w);
+
+    const stkNormS = 0.18 + w * 0.26;
+    m.stackBrown.normalScale.set(stkNormS, stkNormS);
+    m.stackBrown.roughness = lerp(0.46, 0.68, w);
+    m.stackYellow.normalScale.set(stkNormS, stkNormS);
+    m.stackYellow.roughness = lerp(0.42, 0.62, w);
+    m.stackTopBlack.normalScale.set(stkNormS * 1.05, stkNormS * 1.05);
+    m.stackTopBlack.roughness = lerp(0.48, 0.78, w);
+
+    if (m.bowAnchorRustDecal) {
+      m.bowAnchorRustDecal.opacity = w * 0.85;
+      m.bowAnchorRustDecal.visible = w > 0.01;
+    }
+    if (m.sternAnchorWashDecal) {
+      m.sternAnchorWashDecal.opacity = w * 0.82;
+      m.sternAnchorWashDecal.visible = w > 0.01;
+    }
+    if (m.hullWeatherBeltDecal) {
+      m.hullWeatherBeltDecal.opacity = w * 0.72;
+      m.hullWeatherBeltDecal.visible = w > 0.01;
+    }
+    if (m.beigeStreakDecal) {
+      m.beigeStreakDecal.opacity = w * 0.38;
+      m.beigeStreakDecal.visible = w > 0.01;
+    }
+  };
+  setWeathering(initialWeathering);
+
   const dispose = (): void => {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
@@ -2911,8 +3771,13 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
         const arr = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mt of arr) {
           mats.add(mt);
-          const basic = mt as THREE.MeshBasicMaterial;
-          if (basic.map) texs.add(basic.map);
+          const stdMt = mt as THREE.MeshStandardMaterial;
+          if (stdMt.map) texs.add(stdMt.map);
+          if (stdMt.normalMap) texs.add(stdMt.normalMap);
+          if (stdMt.roughnessMap) texs.add(stdMt.roughnessMap);
+          if (stdMt.metalnessMap) texs.add(stdMt.metalnessMap);
+          if (stdMt.alphaMap) texs.add(stdMt.alphaMap);
+          if (stdMt.bumpMap) texs.add(stdMt.bumpMap);
         }
       }
     });
@@ -2933,10 +3798,12 @@ export function createEdmundFitzgerald(options: EdmundFitzgeraldOptions = {}): T
     hatchCrane,
     funnel,
     equipment,
+    setWeathering,
     dispose,
   };
 
   root.userData.edmundFitzgerald = parts;
+  Object.assign(root.userData, parts);
   return root;
 }
 
@@ -2951,6 +3818,7 @@ export function buildEdmundFitzgeraldMesh(def: VesselDefinition): VesselMeshInfo
     depth,
     draft,
     hatchCount: vis.hatchCount ?? 21,
+    weathering: 0.68,
     colors: {
       ...(vis.hullColor ? { hullRedBrown: vis.hullColor } : {}),
       ...(vis.bottomColor ? { bottomDark: vis.bottomColor } : {}),

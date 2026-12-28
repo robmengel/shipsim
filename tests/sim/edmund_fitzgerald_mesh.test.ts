@@ -75,4 +75,43 @@ describe('SS Edmund Fitzgerald mesh (GLEW Hull 301 drawings + photos)', () => {
     expect(info.searchlight).toBeTruthy();
     expect(info.whistlePuff).toBeTruthy();
   });
+
+  it('provides PBR weathering maps, finite UVs on lofted/cabin meshes, and monotonic setWeathering', () => {
+    const ship = createEdmundFitzgerald({ weathering: 0 });
+    const parts = ship.userData.edmundFitzgerald as EdmundFitzgeraldParts;
+    expect(typeof parts.setWeathering).toBe('function');
+
+    const texturedMats = new Set<THREE.MeshStandardMaterial>();
+    let uvMeshCount = 0;
+    ship.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (mat && mat.normalMap && mat.roughnessMap) {
+        texturedMats.add(mat);
+        const uv = mesh.geometry.getAttribute('uv');
+        expect(uv, `missing uv on mesh with color #${mat.color.getHexString()}`).toBeTruthy();
+        for (let i = 0; i < uv.count; i++) {
+          expect(Number.isFinite(uv.getX(i)) && Number.isFinite(uv.getY(i))).toBe(true);
+        }
+        uvMeshCount++;
+      }
+    });
+    expect(uvMeshCount).toBeGreaterThan(20);
+    expect(texturedMats.size).toBeGreaterThanOrEqual(8);
+
+    const before = new Map<THREE.MeshStandardMaterial, { r: number; n: number }>();
+    for (const mat of texturedMats) {
+      before.set(mat, { r: mat.roughness, n: mat.normalScale.x });
+    }
+
+    parts.setWeathering(1);
+    for (const mat of texturedMats) {
+      const b = before.get(mat)!;
+      expect(mat.roughness).toBeGreaterThan(b.r);
+      expect(mat.normalScale.x).toBeGreaterThan(b.n);
+    }
+
+    parts.dispose();
+  });
 });

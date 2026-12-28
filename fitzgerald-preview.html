@@ -5,9 +5,11 @@
     <title>SS Edmund Fitzgerald — Geometry Preview</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #9aa3ab; font-family: system-ui, sans-serif; }
-      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
       button { padding: 6px 10px; border: 0; border-radius: 5px; background: #1d2731; color: #eef; cursor: pointer; }
       button.active { background: #b9251e; }
+      label.ctrl { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 5px; background: #1d2731; color: #eef; font-size: 13px; }
+      label.ctrl input { width: 110px; accent-color: #b9251e; }
     </style>
   </head>
   <body>
@@ -37,7 +39,9 @@
       water.rotation.x = -Math.PI / 2;
       scene.add(water);
 
-      const ship = createEdmundFitzgerald();
+      const wParam = parseFloat(new URLSearchParams(location.search).get('w') ?? '68');
+      const initialW = Number.isFinite(wParam) ? Math.max(0, Math.min(100, wParam)) : 68;
+      const ship = createEdmundFitzgerald({ weathering: initialW / 100 });
       scene.add(ship);
 
       const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.5, 3000);
@@ -69,10 +73,31 @@
         b.onclick = () => setView(name);
         ui.appendChild(b);
       }
+      const wLabel = document.createElement('label');
+      wLabel.className = 'ctrl';
+      const wText = document.createElement('span');
+      wText.textContent = `Weathering ${Math.round(initialW)}%`;
+      const wSlider = document.createElement('input');
+      wSlider.type = 'range';
+      wSlider.min = '0';
+      wSlider.max = '100';
+      wSlider.value = String(Math.round(initialW));
+      wSlider.oninput = () => {
+        const val = Number(wSlider.value);
+        wText.textContent = `Weathering ${val}%`;
+        ship.userData.edmundFitzgerald.setWeathering(val / 100);
+      };
+      wLabel.append(wText, wSlider);
+      ui.appendChild(wLabel);
       const hashIdx = parseInt(location.hash.slice(1), 10);
       setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
       if (Number.isFinite(hashIdx)) ui.style.display = 'none';
       window.setView = setView;
+      window.setWeathering = (pct) => {
+        wSlider.value = String(pct);
+        wText.textContent = `Weathering ${Math.round(pct)}%`;
+        ship.userData.edmundFitzgerald.setWeathering(pct / 100);
+      };
 
       addEventListener('resize', () => {
         camera.aspect = innerWidth / innerHeight;
