@@ -59,6 +59,15 @@ export class MeshBuf {
     this.pushQuad(p0, p1, p2, p3, nx, ny, nz);
   }
 
+  addQuad(
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+  ): void {
+    this.pushComputedQuad(p0, p1, p2, p3);
+  }
+
   addAxisBox(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): void {
     const xa = Math.min(x0, x1);
     const xb = Math.max(x0, x1);

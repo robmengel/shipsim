@@ -1,7 +1,8 @@
 // Streams and renders merged vertex-colored shoreline buildings extracted from Overture Maps.
 
 import * as THREE from 'three';
-import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { isInChicagoMainStemBridgehouseMask } from './ChicagoRiverVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const BUILDING_CHUNK_MAGIC = 0x53424c44; // "SBLD"
@@ -903,11 +904,23 @@ export function buildBuildingChunkMesh(
   chunk: ParsedBuildingChunk,
   geo: Geo,
   material: THREE.Material,
+  excludeBuilding?: (lat: number, lon: number, heightM: number) => boolean,
 ): THREE.Mesh | null {
   const out: MeshArrays = { pos: [], norm: [], col: [], uv: [], wstyle: [], idx: [] };
+  const [chunkEast, chunkNorth] = geo.toLocal({ lat: chunk.centerLat, lon: chunk.centerLon });
 
   for (const b of chunk.buildings) {
     if (b.verts.length < 3 || b.height <= 0.1) continue;
+    if (excludeBuilding) {
+      let sumE = 0;
+      let sumN = 0;
+      for (const [ve, vn] of b.verts) {
+        sumE += ve;
+        sumN += vn;
+      }
+      const ll = geo.toLatLon(chunkEast + sumE / b.verts.length, chunkNorth + sumN / b.verts.length);
+      if (excludeBuilding(ll.lat, ll.lon, b.height)) continue;
+    }
     const verts = signedArea2(b.verts) >= 0 ? b.verts : [...b.verts].reverse();
     const baseStyle = b.style & 0x0f;
     const cat = (baseStyle >> 2) & 0x03;
@@ -1237,7 +1250,6 @@ export function buildBuildingChunkMesh(
   geom.computeBoundingSphere();
 
   const mesh = new THREE.Mesh(geom, material);
-  const [chunkEast, chunkNorth] = geo.toLocal({ lat: chunk.centerLat, lon: chunk.centerLon });
   mesh.position.set(chunkEast, 0, -chunkNorth);
   mesh.castShadow = false;
   mesh.receiveShadow = true;
@@ -1246,6 +1258,7 @@ export function buildBuildingChunkMesh(
 
 export class ShorelineBuildingStreamer extends ShorelineChunkStreamer<ParsedBuildingChunk> {
   private readonly nightFactorUniform = { value: 0 };
+  private activeLake: LakeId | null = null;
 
   constructor() {
     const nightFactorUniform = { value: 0 };
@@ -1259,9 +1272,20 @@ export class ShorelineBuildingStreamer extends ShorelineChunkStreamer<ParsedBuil
       retainParsed: true,
       materials: [material],
       parseChunk: parseBuildingChunk,
-      buildObject: (parsed, geo) => buildBuildingChunkMesh(parsed, geo, material),
+      buildObject: (parsed, geo) =>
+        buildBuildingChunkMesh(
+          parsed,
+          geo,
+          material,
+          this.activeLake === 'michigan' ? isInChicagoMainStemBridgehouseMask : undefined,
+        ),
     });
     this.nightFactorUniform = nightFactorUniform;
+  }
+
+  override setLake(lake: LakeId, geo: Geo, baseUrl: string | null): void {
+    this.activeLake = lake;
+    super.setLake(lake, geo, baseUrl);
   }
 
   setNightFactor(nightFactor: number): void {

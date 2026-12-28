@@ -16,6 +16,7 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { LAKE_ORIGINS, type Geo, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { getBerthsForLake } from '@shipsim/sim-core/sim/world/Ports';
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
+import { chicagoMainStemChartSegments } from '../render/landmarks/ChicagoRiverVisuals';
 import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 
 interface ChartPolygon {
@@ -539,7 +540,7 @@ export class ChartOverlay {
   }
 
   setBridges(lake: LakeId, geo: Geo): void {
-    this.bridgeLines = GREAT_LAKES_BRIDGES.filter((b) => b.lakes.includes(lake)).map((b) => {
+    const lines = GREAT_LAKES_BRIDGES.filter((b) => b.lakes.includes(lake)).map((b) => {
       const [a, endB] = bridgeChartSegmentLocal(b, geo);
       return {
         a,
@@ -550,6 +551,19 @@ export class ChartOverlay {
         maxN: Math.max(a[1], endB[1]),
       };
     });
+    if (lake === 'michigan') {
+      for (const [a, endB] of chicagoMainStemChartSegments(geo)) {
+        lines.push({
+          a,
+          b: endB,
+          minE: Math.min(a[0], endB[0]),
+          maxE: Math.max(a[0], endB[0]),
+          minN: Math.min(a[1], endB[1]),
+          maxN: Math.max(a[1], endB[1]),
+        });
+      }
+    }
+    this.bridgeLines = lines;
   }
 
   private recomputeLakeBounds(): void {

@@ -1,8 +1,9 @@
 // Streams and renders merged vertex-colored shoreline roads extracted from Overture Maps.
 
 import * as THREE from 'three';
-import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
+import { isInChicagoMainStemRoadMask } from './ChicagoRiverVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
@@ -303,6 +304,7 @@ export function buildRoadChunkMesh(
   geo: Geo,
   material: THREE.Material,
   draper?: TerrainDraper | null,
+  excludeSegment?: (lat: number, lon: number, elevated: boolean) => boolean,
 ): THREE.Mesh | null {
   const pos: number[] = [];
   const norm: number[] = [];
@@ -310,15 +312,17 @@ export function buildRoadChunkMesh(
   const idx: number[] = [];
   const [chunkEast, chunkNorth] = geo.toLocal({ lat: chunk.centerLat, lon: chunk.centerLon });
 
-  for (const road of chunk.roads) {
-    if (road.verts.length < 2) continue;
-    const style = ROAD_STYLES[road.tier & ROAD_TIER_MASK] ?? ROAD_STYLES[ROAD_STYLES.length - 1]!;
-    const perps = computeMiterPerps(road.verts);
-    const elevated = (road.tier & ROAD_FLAG_ELEVATED_DECK) !== 0;
+  const emitRoadVerts = (
+    verts: readonly [number, number, number][],
+    style: RoadTierStyle,
+    elevated: boolean,
+  ): void => {
+    if (verts.length < 2) return;
+    const perps = computeMiterPerps(verts);
 
     if (draper && !elevated) {
       appendDrapedRibbon(
-        road.verts,
+        verts,
         perps,
         style.halfW,
         style.yLift,
@@ -334,7 +338,7 @@ export function buildRoadChunkMesh(
       );
       if (style.stripe) {
         appendDrapedRibbon(
-          road.verts,
+          verts,
           perps,
           style.stripe.halfW,
           style.yLift + 0.03,
@@ -349,26 +353,13 @@ export function buildRoadChunkMesh(
           idx,
         );
       }
-      continue;
+      return;
     }
 
-    appendRibbon(
-      road.verts,
-      perps,
-      style.halfW,
-      style.yLift,
-      style.r,
-      style.g,
-      style.b,
-      pos,
-      norm,
-      col,
-      idx,
-    );
-
+    appendRibbon(verts, perps, style.halfW, style.yLift, style.r, style.g, style.b, pos, norm, col, idx);
     if (style.stripe) {
       appendRibbon(
-        road.verts,
+        verts,
         perps,
         style.stripe.halfW,
         style.yLift + 0.03,
@@ -382,8 +373,48 @@ export function buildRoadChunkMesh(
       );
     }
     if (elevated) {
-      appendDeckStructure(road.verts, perps, style.halfW + 0.4, style.yLift, pos, norm, col, idx);
+      appendDeckStructure(verts, perps, style.halfW + 0.4, style.yLift, pos, norm, col, idx);
     }
+  };
+
+  for (const road of chunk.roads) {
+    if (road.verts.length < 2) continue;
+    const style = ROAD_STYLES[road.tier & ROAD_TIER_MASK] ?? ROAD_STYLES[ROAD_STYLES.length - 1]!;
+    const elevated = (road.tier & ROAD_FLAG_ELEVATED_DECK) !== 0;
+
+    if (!excludeSegment) {
+      emitRoadVerts(road.verts, style, elevated);
+      continue;
+    }
+
+    if (elevated) {
+      let skip = false;
+      for (const [ve, vn] of road.verts) {
+        const ll = geo.toLatLon(chunkEast + ve, chunkNorth + vn);
+        if (excludeSegment(ll.lat, ll.lon, true)) {
+          skip = true;
+          break;
+        }
+      }
+      if (!skip) emitRoadVerts(road.verts, style, true);
+      continue;
+    }
+
+    // Split ground roads into maximal contiguous runs outside the excluded corridor.
+    let run: [number, number, number][] = [];
+    for (let i = 0; i < road.verts.length - 1; i++) {
+      const a = road.verts[i]!;
+      const b = road.verts[i + 1]!;
+      const midLL = geo.toLatLon(chunkEast + 0.5 * (a[0] + b[0]), chunkNorth + 0.5 * (a[1] + b[1]));
+      if (excludeSegment(midLL.lat, midLL.lon, false)) {
+        if (run.length >= 2) emitRoadVerts(run, style, false);
+        run = [];
+      } else {
+        if (run.length === 0) run.push(a);
+        run.push(b);
+      }
+    }
+    if (run.length >= 2) emitRoadVerts(run, style, false);
   }
 
   if (pos.length === 0 || idx.length === 0) return null;
@@ -407,6 +438,8 @@ export function buildRoadChunkMesh(
 }
 
 export class ShorelineRoadStreamer extends ShorelineChunkStreamer<ParsedRoadChunk> {
+  private activeLake: LakeId | null = null;
+
   constructor() {
     const material = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -425,7 +458,19 @@ export class ShorelineRoadStreamer extends ShorelineChunkStreamer<ParsedRoadChun
       retainParsed: true,
       materials: [material],
       parseChunk: parseRoadChunk,
-      buildObject: (parsed, geo, draper) => buildRoadChunkMesh(parsed, geo, material, draper),
+      buildObject: (parsed, geo, draper) =>
+        buildRoadChunkMesh(
+          parsed,
+          geo,
+          material,
+          draper,
+          this.activeLake === 'michigan' ? isInChicagoMainStemRoadMask : undefined,
+        ),
     });
+  }
+
+  override setLake(lake: LakeId, geo: Geo, baseUrl: string | null): void {
+    this.activeLake = lake;
+    super.setLake(lake, geo, baseUrl);
   }
 }

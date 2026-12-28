@@ -111,6 +111,7 @@ function appendWallPolyline(
   wallKind: number[],
   wallIdx: number[],
   poolSplit?: TerrainPoolSplit,
+  excludeWallSegment?: (lat: number, lon: number) => boolean,
 ): void {
   if (ring.length < 2) return;
   const localPts = ring.map(([lat, lon]) => geo.toLocal({ lat, lon }));
@@ -120,6 +121,14 @@ function appendWallPolyline(
     const [e1, n1] = localPts[i + 1]!;
     const segLen = Math.hypot(e1 - e0, n1 - n0);
     if (segLen < 0.5) continue;
+    if (excludeWallSegment) {
+      const [lat0, lon0] = ring[i]!;
+      const [lat1, lon1] = ring[i + 1]!;
+      if (excludeWallSegment(0.5 * (lat0 + lat1), 0.5 * (lon0 + lon1))) {
+        uAccum += segLen;
+        continue;
+      }
+    }
     const l0 = poolLiftY(e0, n0, poolSplit);
     const l1 = poolLiftY(e1, n1, poolSplit);
     const u0 = uAccum;
@@ -352,7 +361,12 @@ export function createSeawallMaterial(): THREE.MeshStandardMaterial {
   return mat;
 }
 
-export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: TerrainPoolSplit): THREE.Group {
+export function buildShorelineGroup(
+  data: ShorelineData,
+  geo: Geo,
+  poolSplit?: TerrainPoolSplit,
+  excludeWallSegment?: (lat: number, lon: number) => boolean,
+): THREE.Group {
   const group = new THREE.Group();
   const deckPos: number[] = [];
   const deckIdx: number[] = [];
@@ -365,9 +379,9 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
 
   for (const island of data.islands ?? []) {
     appendPolygonDeck(island, geo, DECK_TOP_M, deckPos, deckIdx, poolSplit);
-    appendWallPolyline(island.outer, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
+    appendWallPolyline(island.outer, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
     for (const hole of island.holes ?? []) {
-      appendWallPolyline(hole, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
+      appendWallPolyline(hole, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
     }
   }
 
@@ -377,14 +391,14 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
 
   for (const structure of data.structures ?? []) {
     appendPolygonDeck(structure, geo, STRUCT_TOP_M, structPos, structIdx, poolSplit);
-    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
+    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
     for (const hole of structure.holes ?? []) {
-      appendWallPolyline(hole, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
+      appendWallPolyline(hole, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
     }
   }
 
   for (const wall of data.mainlandWalls ?? []) {
-    appendWallPolyline(wall, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
+    appendWallPolyline(wall, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
   }
 
   if (deckPos.length > 0 && deckIdx.length > 0) {

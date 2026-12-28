@@ -23,6 +23,11 @@ import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo'
 import { buildLakeBridges } from './landmarks/Bridges';
 import { BerthVisuals } from './berths/BerthVisuals';
 import { buildLakeBuildings } from './landmarks/Buildings';
+import {
+  buildChicagoRiverVisuals,
+  chicagoMainStemTerrainCap,
+  isInChicagoMainStemShoreWallMask,
+} from './landmarks/ChicagoRiverVisuals';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
 import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
@@ -125,6 +130,8 @@ export class SceneManager {
   private shorelineStructureMask: PolygonMask | null = null;
   private bridgeGroup: THREE.Group | null = null;
   private buildingGroup: THREE.Group | null = null;
+  private chicagoRiverGroup: THREE.Group | null = null;
+  private readonly chicagoRiverNightUniform = { value: 0 };
   private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
@@ -192,6 +199,7 @@ export class SceneManager {
       atmo.nightFactor,
     );
     this.shorelineBuildings.setNightFactor(atmo.nightFactor);
+    this.chicagoRiverNightUniform.value = atmo.nightFactor;
     this.berthVisuals?.setNightFactor(atmo.nightFactor);
     this.beaconUniforms.uNavClockS.value = simTime / Math.max(1, timeScale);
     this.beaconUniforms.uNavLightFactor.value = atmo.navLightFactor;
@@ -214,6 +222,9 @@ export class SceneManager {
     this.shorelineGrass.setWaterLevel(waterLevelM);
     if (this.shorelineGroup) {
       this.shorelineGroup.position.y = -waterLevelM;
+    }
+    if (this.chicagoRiverGroup) {
+      this.chicagoRiverGroup.position.y = -waterLevelM;
     }
     this.rebuildBathymetryVisuals();
   }
@@ -251,7 +262,12 @@ export class SceneManager {
           : this.lake === 'welland'
             ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
             : undefined;
-      this.shorelineGroup = buildShorelineGroup(data, geo, poolSplit);
+      this.shorelineGroup = buildShorelineGroup(
+        data,
+        geo,
+        poolSplit,
+        this.lake === 'michigan' ? isInChicagoMainStemShoreWallMask : undefined,
+      );
       this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
     }
@@ -282,6 +298,9 @@ export class SceneManager {
     this.shorelineGrass.setWaterLevel(waterLevelM);
     if (this.shorelineGroup) {
       this.shorelineGroup.position.y = -waterLevelM;
+    }
+    if (this.chicagoRiverGroup) {
+      this.chicagoRiverGroup.position.y = -waterLevelM;
     }
     this.rebuildBathymetryVisuals();
   }
@@ -384,6 +403,16 @@ export class SceneManager {
       if (this.buildingGroup) {
         this.scene.add(this.buildingGroup);
       }
+      if (this.chicagoRiverGroup) {
+        this.scene.remove(this.chicagoRiverGroup);
+        this.disposeGroupResources(this.chicagoRiverGroup);
+        this.chicagoRiverGroup = null;
+      }
+      if (lake === 'michigan') {
+        this.chicagoRiverGroup = buildChicagoRiverVisuals(lakeGeo, this.chicagoRiverNightUniform);
+        this.chicagoRiverGroup.position.y = -this.waterLevelM;
+        this.scene.add(this.chicagoRiverGroup);
+      }
       this.bridgesBuiltForLake = lake;
     }
     this.rebuildBathymetryVisuals();
@@ -418,7 +447,7 @@ export class SceneManager {
         : this.lake === 'welland'
           ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
           : this.lake === 'michigan'
-            ? { evalSurfaceY: chicagoRiverBedLift, bedOnly: true }
+            ? { evalSurfaceY: chicagoRiverBedLift, bedOnly: true, capDryElevM: chicagoMainStemTerrainCap }
             : undefined;
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const refine = this.terrainRefineFor(this.depthField, isCoarse);

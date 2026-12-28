@@ -10,6 +10,7 @@ import { DEG } from '@shipsim/sim-core/shared/units';
 import { getBerthsForLake } from '@shipsim/sim-core/sim/world/Ports';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { ParsedBuildingChunk } from '../landmarks/ShorelineBuildings';
+import { isInChicagoMainStemGrassMask } from '../landmarks/ChicagoRiverVisuals';
 import { ROAD_FLAG_ELEVATED_DECK, type ParsedRoadChunk } from '../landmarks/ShorelineRoads';
 import type { ParsedSurfaceChunk } from '../landmarks/ShorelineSurfaces';
 import { gbHash12Cpu, sampleGrassBiomeCpu, sampleGrassTuftColorCpu, type GrassTuftMode } from './GrassBiome';
@@ -410,6 +411,7 @@ export class ShorelineGrass {
 
   private draper: TerrainDraper | null = null;
   private lake: LakeId = 'stclair';
+  private geo: Geo | null = null;
   private structureMask: PolygonMask | null = null;
   private berthBoxes: BerthBox[] = [];
   private waterLevelM = 0;
@@ -461,6 +463,7 @@ export class ShorelineGrass {
   ): void {
     this.draper = draper;
     this.lake = lake;
+    this.geo = geo;
     this.structureMask = structureMask;
     this.berthBoxes = [];
     if (geo) {
@@ -617,6 +620,10 @@ export class ShorelineGrass {
 
         const y = draper.sampleLocalHeight(e, n);
         if (y === null || y < 0.12) continue;
+        if (this.lake === 'michigan' && this.geo) {
+          const ll = this.geo.toLatLon(e, n);
+          if (isInChicagoMainStemGrassMask(ll.lat, ll.lon)) continue;
+        }
         if (this.structureMask?.isInside(e, n)) continue;
         if (this.isInLockApron(e, n) || this.isOnBerthApron(e, n)) continue;
 

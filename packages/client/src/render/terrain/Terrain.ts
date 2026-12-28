@@ -14,6 +14,8 @@ export interface TerrainPoolSplit {
   evalSurfaceY?: (east: number, north: number) => number;
   /** Only lower/raise submerged bed (not dry land, decks or baked buildings), e.g. the Chicago River pool. */
   bedOnly?: boolean;
+  /** Optional dry-land elevation ceiling (m datum), e.g. Chicago Riverwalk corridor. */
+  capDryElevM?: (lat: number, lon: number) => number | null;
 }
 
 /** Densify the terrain grid inside these (fractional parent-grid) boxes, e.g. over narrow inset rivers. */
@@ -295,6 +297,10 @@ export function buildTerrainMeshWithDraper(
 
       // Keep dry banks cleanly above capillary waves and underwater bed cleanly below to prevent Z-fighting.
       let y = relElev >= 0 ? relElev + 0.28 : Math.min(relElev - 0.2, -0.45);
+      if (relElev >= 0 && poolSplit?.capDryElevM) {
+        const cap = poolSplit.capDryElevM(lat, lon);
+        if (cap !== null) y = Math.min(y, cap - waterLevelM);
+      }
       let forceBedColor = false;
 
       if (poolSplit) {
