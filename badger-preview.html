@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SS Badger — Geometry Preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #9eb4cc; font-family: system-ui, sans-serif; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; }
+      button { padding: 6px 10px; border: 0; border-radius: 5px; background: #1d2731; color: #eef; cursor: pointer; font-size: 12px; }
+      button.active { background: #be262d; }
+      button.toggle { background: #18549f; }
+    </style>
+  </head>
+  <body>
+    <div id="ui"></div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+      import { createSsBadger } from '/packages/client/src/render/vessels/SsBadgerMesh.ts';
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#9ec0e0');
+      scene.add(new THREE.HemisphereLight('#e9f2fb', '#45515e', 1.75));
+      const sun = new THREE.DirectionalLight('#fff6e8', 2.4);
+      sun.position.set(-100, 120, -90);
+      scene.add(sun);
+      const fill = new THREE.DirectionalLight('#b9d4ee', 1.0);
+      fill.position.set(120, 60, 100);
+      scene.add(fill);
+
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(1400, 1400),
+        new THREE.MeshStandardMaterial({ color: '#3b5670', roughness: 0.38, metalness: 0.12, transparent: true, opacity: 0.88 }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      scene.add(water);
+
+      const ship = createSsBadger({ seaGateOpen: 0 });
+      scene.add(ship);
+      const parts = ship.userData.ssBadger;
+
+      const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.5, 2500);
+      const controls = new OrbitControls(camera, renderer.domElement);
+
+      const views = {
+        'Port Broadside (01)': { pos: [-260, 10, 0], target: [0, 9, 0], gate: 0 },
+        'Stbd Broadside (02)': { pos: [260, 10, 0], target: [0, 9, 0], gate: 1 },
+        'Port Bow 3/4 (05)': { pos: [-68, 12, -108], target: [0, 9, -22], gate: 0 },
+        'Stbd Bow 3/4 (06)': { pos: [68, 12, -108], target: [0, 9, -22], gate: 0 },
+        'Dead Ahead Bow (22)': { pos: [14, 7, -120], target: [0, 9, -40], gate: 0 },
+        'Port Stern 3/4 (03)': { pos: [-54, 12, 118], target: [0, 8, 28], gate: 0 },
+        'Stern Open Gate (09)': { pos: [18, 9, 110], target: [0, 7, 45], gate: 1 },
+        'Bow Deck -> Pilothouse (35)': { pos: [4, 14.5, -55], target: [0, 15.2, -33], fov: 44, gate: 0 },
+        'Aerial 3/4': { pos: [-82, 86, -125], target: [0, 6, 0], fov: 32, gate: 0 },
+        'Drydock Stern': { pos: [28, -3, 76], target: [0, -2.5, 56], gate: 0, hideWater: true },
+      };
+
+      let gateOpen = 0;
+      const ui = document.getElementById('ui');
+      function setView(name) {
+        const v = views[name];
+        camera.position.set(...v.pos);
+        controls.target.set(...v.target);
+        camera.fov = v.fov ?? 28;
+        camera.updateProjectionMatrix();
+        controls.update();
+        water.visible = !v.hideWater;
+        if (typeof v.gate === 'number') {
+          gateOpen = v.gate;
+          parts.setSeaGateOpen(gateOpen);
+        }
+        [...ui.querySelectorAll('button.view-btn')].forEach((b) => b.classList.toggle('active', b.textContent === name));
+      }
+      for (const name of Object.keys(views)) {
+        const b = document.createElement('button');
+        b.className = 'view-btn';
+        b.textContent = name;
+        b.onclick = () => setView(name);
+        ui.appendChild(b);
+      }
+      const gateBtn = document.createElement('button');
+      gateBtn.className = 'toggle';
+      gateBtn.textContent = 'Toggle Sea Gate';
+      gateBtn.onclick = () => {
+        gateOpen = gateOpen > 0.5 ? 0 : 1;
+        parts.setSeaGateOpen(gateOpen);
+      };
+      ui.appendChild(gateBtn);
+
+      const hashIdx = parseInt(location.hash.slice(1), 10);
+      setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
+      if (Number.isFinite(hashIdx)) ui.style.display = 'none';
+      window.setView = setView;
+      window.setSeaGate = (f) => parts.setSeaGateOpen(f);
+
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+      renderer.setAnimationLoop(() => renderer.render(scene, camera));
+    </script>
+  </body>
+</html>

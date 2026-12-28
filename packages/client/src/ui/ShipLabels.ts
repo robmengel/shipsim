@@ -49,6 +49,7 @@ function mastLiftM(v: VesselSnapshot, def?: VesselDefinition): number {
   if (def?.visual.style === 'mark-v' || v.lengthM < 35) return freeboard + 6;
   if (def?.visual.style === 'tug') return freeboard + 16;
   if (def?.visual.style === 'barge') return freeboard + 10;
+  if (def?.visual.style === 'ss-badger') return Math.max(27, freeboard + 20);
   return freeboard + Math.min(34, Math.max(14, v.lengthM * 0.13));
 }
 

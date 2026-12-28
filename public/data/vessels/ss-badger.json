@@ -1,0 +1,109 @@
+{
+  "id": "ss-badger",
+  "name": "SS Badger",
+  "description": "410'-6\" x 59'-6\" Christy Corp. coal-fired Lake Michigan carferry (1953, National Historic Landmark, US Route 10) — twin Skinner Unaflow steam screws, single rudder, no bow thruster.",
+  "dimensions": {
+    "length": 125.12,
+    "beam": 18.14,
+    "draft": 5.64,
+    "depth": 12.95,
+    "blockCoefficient": 0.52
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 2450,
+    "Ct": 0.0038,
+    "asternFactor": 1.38
+  },
+  "mmg": {
+    "mx": 0.024,
+    "my": 0.13,
+    "Jz": 0.007,
+    "Xvv": -0.04,
+    "Xvr": 0.003,
+    "Xrr": 0.011,
+    "Xvvvv": 0.65,
+    "Yv": -0.32,
+    "Yr": 0.045,
+    "Yvvv": -1.5,
+    "Yvvr": 0.35,
+    "Yvrr": -0.37,
+    "Yrrr": 0.009,
+    "Nv": -0.072,
+    "Nr": -0.044,
+    "Nvvv": -0.03,
+    "Nvvr": -0.28,
+    "Nvrr": 0.052,
+    "Nrrr": -0.014
+  },
+  "driveUnits": [
+    {
+      "y": -3.2,
+      "propeller": {
+        "diameter": 4.22,
+        "maxRpm": 125,
+        "rpmRate": 18,
+        "kt": [0.44, -0.34, -0.1],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.16,
+        "asternFactor": 0.72
+      },
+      "rudder": {
+        "area": 7.5,
+        "span": 4.5,
+        "aspectRatio": 1.35,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 4.0,
+        "xR": -0.47,
+        "tR": 0.26,
+        "aH": 0.24,
+        "xH": -0.44,
+        "epsilon": 1.0,
+        "kappa": 0.55,
+        "lR": -0.88,
+        "gammaR": 0.5
+      }
+    },
+    {
+      "y": 3.2,
+      "propeller": {
+        "diameter": 4.22,
+        "maxRpm": 125,
+        "rpmRate": 18,
+        "kt": [0.44, -0.34, -0.1],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.16,
+        "asternFactor": 0.72
+      },
+      "rudder": {
+        "area": 7.5,
+        "span": 4.5,
+        "aspectRatio": 1.35,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 4.0,
+        "xR": -0.47,
+        "tR": 0.26,
+        "aH": 0.24,
+        "xH": -0.44,
+        "epsilon": 1.0,
+        "kappa": 0.55,
+        "lR": -0.88,
+        "gammaR": 0.5
+      }
+    }
+  ],
+  "windage": {
+    "frontalArea": 280,
+    "lateralArea": 1680
+  },
+  "visual": {
+    "style": "ss-badger",
+    "hullColor": "#282e34",
+    "bottomColor": "#4a251e",
+    "deckColor": "#394047",
+    "houseColor": "#e8ecf0",
+    "stackColor": "#171a1e",
+    "trimColor": "#7b848c",
+    "stackBandColor": "#c92a2a"
+  }
+}
