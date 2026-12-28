@@ -218,25 +218,25 @@ describe('NPC fleet traffic & vessel switching', () => {
   });
 
   it('resolves head-on hull collisions with separation and damage while skipping coupled tug-barge pairs', () => {
-    const clair = fleet.find((f) => f.choiceId === 'clair-runner')!.vessel!;
-    const a = new Vessel('a', clair, { east: 0, north: 0, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
-    const b = new Vessel('b', clair, { east: 0, north: 58, psi: Math.PI, u: 5 * KNOT, v: 0, r: 0 });
-    // Center distance = 58 m while L_a = L_b = 61 m -> 3 m bow-to-bow overlap.
+    const badger = fleet.find((f) => f.choiceId === 'ss-badger')!.vessel!;
+    const a = new Vessel('a', badger, { east: 0, north: 0, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
+    const b = new Vessel('b', badger, { east: 0, north: 122, psi: Math.PI, u: 5 * KNOT, v: 0, r: 0 });
+    // Center distance = 122 m while L_a = L_b = 125.12 m -> 3.12 m bow-to-bow overlap.
     const vaBefore = a.state.u;
     const vbBefore = b.state.u;
 
     resolveVesselCollisions([a, b], new Set(), DT);
-    expect(b.state.north - a.state.north).toBeGreaterThan(58);
+    expect(b.state.north - a.state.north).toBeGreaterThan(122);
     expect(a.state.u).toBeLessThan(vaBefore);
     expect(b.state.u).toBeLessThan(vbBefore);
     expect(a.damage.hullIntegrity).toBeLessThan(100);
     expect(b.damage.hullIntegrity).toBeLessThan(100);
 
     // Skipping the pair prevents any self-collision impulse or damage
-    const a2 = new Vessel('a', clair, { east: 0, north: 0, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
-    const b2 = new Vessel('b', clair, { east: 0, north: 50, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
+    const a2 = new Vessel('a', badger, { east: 0, north: 0, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
+    const b2 = new Vessel('b', badger, { east: 0, north: 100, psi: 0, u: 5 * KNOT, v: 0, r: 0 });
     resolveVesselCollisions([a2, b2], new Set([collisionPairKey('a', 'b')]), DT);
-    expect(b2.state.north).toBe(50);
+    expect(b2.state.north).toBe(100);
     expect(a2.damage.hullIntegrity).toBe(100);
   });
 });

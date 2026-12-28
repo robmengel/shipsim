@@ -5,11 +5,11 @@ import { lockToWorld, SOO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/SooLoc
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { World } from '@shipsim/sim-core/sim/World';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const tugDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),
 );
 
 function loadSooDepthField(): DepthField {
@@ -32,8 +32,8 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     const world = new World('stclair', null, 'calm', 42, 0, 'loaded');
     world.autoPrepareLocksOnSpawn = false;
 
-    const p1 = world.spawnVessel('p1', huronDef, { lat: 42.45, lon: -82.7, headingDeg: 0 }, 'ballast');
-    const p2 = world.spawnVessel('p2', huronDef, { lat: 42.46, lon: -82.68, headingDeg: 180 }, 'heavy');
+    const p1 = world.spawnVessel('p1', sykesDef, { lat: 42.45, lon: -82.7, headingDeg: 0 }, 'ballast');
+    const p2 = world.spawnVessel('p2', sykesDef, { lat: 42.46, lon: -82.68, headingDeg: 180 }, 'heavy');
 
     expect(p1.def.dimensions.draft).toBeLessThan(p2.def.dimensions.draft);
 
@@ -48,8 +48,8 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     world.setLoadCondition('loaded', 'p1');
     const p1DraftAfter = world.vessels.get('p1')!.def.dimensions.draft;
     const p2DraftAfter = world.vessels.get('p2')!.def.dimensions.draft;
-    expect(p1DraftAfter).toBeCloseTo(huronDef.dimensions.draft, 4);
-    expect(p2DraftAfter).toBeGreaterThan(huronDef.dimensions.draft);
+    expect(p1DraftAfter).toBeCloseTo(sykesDef.dimensions.draft, 4);
+    expect(p2DraftAfter).toBeGreaterThan(sykesDef.dimensions.draft);
 
     const snap1 = world.snapshot(1, false, 'p1');
     const snap2 = world.snapshot(1, false, 'p2');
@@ -67,8 +67,8 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     const poeLL = world.geo.toLatLon(poeE, poeN);
     const macLL = world.geo.toLatLon(macE, macN);
 
-    world.spawnVessel('p1', clairDef, { lat: poeLL.lat, lon: poeLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
-    world.spawnVessel('p2', clairDef, { lat: macLL.lat, lon: macLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
+    world.spawnVessel('p1', tugDef, { lat: poeLL.lat, lon: poeLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
+    world.spawnVessel('p2', tugDef, { lat: macLL.lat, lon: macLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
 
     // Claim & open both chambers independently
     world.handleLockAction('select', 'poe', 'p1');
@@ -79,7 +79,7 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     for (let i = 0; i < Math.round(32 / DT); i++) world.step(DT);
 
     // p2 must NOT be able to steal p1's active Poe chamber while it is owned & ready_enter
-    const stolen = world.lockSystem!.requestLock('poe', macE, macN, clairDef.dimensions.length, clairDef.dimensions.beam, 0, 'p2');
+    const stolen = world.lockSystem!.requestLock('poe', macE, macN, tugDef.dimensions.length, tugDef.dimensions.beam, 0, 'p2');
     expect(stolen).toBe(false);
 
     world.handleLockAction('toggleMoor', undefined, 'p1');
@@ -121,8 +121,8 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     const inLL = world.geo.toLatLon(inE, inN);
     const gateLL = world.geo.toLatLon(gateE, gateN);
 
-    world.spawnVessel('p1', clairDef, { lat: inLL.lat, lon: inLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
-    world.spawnVessel('p2', clairDef, { lat: gateLL.lat, lon: gateLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
+    world.spawnVessel('p1', tugDef, { lat: inLL.lat, lon: inLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
+    world.spawnVessel('p2', tugDef, { lat: gateLL.lat, lon: gateLL.lon, headingDeg: SOO_LOCK_CONFIG.headingDeg });
 
     world.handleLockAction('select', 'poe', 'p1');
     world.handleLockAction('request', 'poe', 'p1');
@@ -151,17 +151,17 @@ describe('multi-actor World & LockSystem isolation (PR #2)', () => {
     const world = new World('stclair', null, 'calm', 99, 0, 'loaded');
     world.autoPrepareLocksOnSpawn = false;
 
-    const p1 = world.spawnVessel('p1', clairDef, { lat: 42.45, lon: -82.7, headingDeg: 0, speedKn: 6 });
+    const p1 = world.spawnVessel('p1', tugDef, { lat: 42.45, lon: -82.7, headingDeg: 0, speedKn: 6 });
     const [e2, n2] = world.geo.toLatLon(0, 62) ? [0, 62] : [0, 62];
     const ll2 = world.geo.toLatLon(e2, n2);
-    const p2 = world.spawnVessel('p2', clairDef, { lat: ll2.lat, lon: ll2.lon, headingDeg: 180, speedKn: 6 });
+    const p2 = world.spawnVessel('p2', tugDef, { lat: ll2.lat, lon: ll2.lon, headingDeg: 180, speedKn: 6 });
     p2.state.east = p1.state.east;
-    p2.state.north = p1.state.north + 62; // 62 m center spacing for 61 m hulls -> collides within 1 s
+    p2.state.north = p1.state.north + 39; // 39 m center spacing for 38.1 m hulls -> collides within 1 s
 
     for (let i = 0; i < Math.round(2 / DT); i++) world.step(DT);
 
     expect(p1.damage.hullIntegrity).toBeLessThan(100);
     expect(p2.damage.hullIntegrity).toBeLessThan(100);
-    expect(p2.state.north - p1.state.north).toBeGreaterThan(55);
+    expect(p2.state.north - p1.state.north).toBeGreaterThan(33);
   });
 });

@@ -50,9 +50,9 @@ function makeSnapshot(overrides: {
 } = {}): { world: WorldSnapshot; player: VesselSnapshot } {
   const player: VesselSnapshot = {
     id: 'player',
-    defId: 'huron-carrier',
-    lengthM: 152,
-    beamM: 18,
+    defId: 'wilfred-sykes',
+    lengthM: 207,
+    beamM: 21.3,
     east: overrides.east ?? 0,
     north: overrides.north ?? 0,
     lat: 42.35,
@@ -67,7 +67,7 @@ function makeSnapshot(overrides: {
     surfaceY: 0,
     pitch: 0,
     roll: 0,
-    draft: 5.5,
+    draft: 7.47,
     depth: 12,
     ukc: 6.5,
     squat: 0.1,
@@ -109,8 +109,8 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
     a.revision = 5;
     a.stats.nmSolo = 42.5;
     a.stats.cleanLockages.soo = 2;
-    a.vessels['huron-carrier'] = {
-      ...createEmptyVesselStats('huron-carrier'),
+    a.vessels['wilfred-sykes'] = {
+      ...createEmptyVesselStats('wilfred-sykes'),
       nmSailed: 42.5,
       helmHours: 3.1,
       bestTouchKn: 0.22,
@@ -143,7 +143,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
         mode: 'solo',
         kind: 'cargo_unloaded',
         lake: 'superior',
-        vesselChoiceId: 'huron-carrier',
+        vesselChoiceId: 'wilfred-sykes',
         summary: `Entry ${i}`,
       });
     }
@@ -204,7 +204,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 1.0,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'stclair',
       isChallengeActive: false,
       nowMs: 1000,
@@ -216,7 +216,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 1.0,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'stclair',
       isChallengeActive: false,
       nowMs: 2000,
@@ -230,7 +230,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 1.0,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'stclair',
       isChallengeActive: false,
       nowMs: 3000,
@@ -245,7 +245,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 1.0,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'stclair',
       isChallengeActive: true,
       nowMs: 4000,
@@ -318,7 +318,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 0.5,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'soo',
       isChallengeActive: false,
     });
@@ -329,7 +329,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 0.5,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'soo',
       isChallengeActive: false,
     });
@@ -344,7 +344,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
         couplings: [],
         dtRealS: 1.0,
         isOnline: false,
-        choiceId: 'huron-carrier',
+        choiceId: 'wilfred-sykes',
         lake: 'superior',
         isChallengeActive: false,
       });
@@ -357,7 +357,7 @@ describe('Milestone 4: Persistent Captain Log & Tracker', () => {
       couplings: [],
       dtRealS: 1.0,
       isOnline: false,
-      choiceId: 'huron-carrier',
+      choiceId: 'wilfred-sykes',
       lake: 'superior',
       isChallengeActive: false,
     });

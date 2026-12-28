@@ -10,8 +10,8 @@ import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathy
 import { lockToWorldWithFrame } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
@@ -24,9 +24,6 @@ const bargeDef: VesselDefinition = JSON.parse(
 );
 const tugDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),
-);
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
 );
 const markVDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/mark-v-soc.json', import.meta.url), 'utf8'),
@@ -60,7 +57,7 @@ function makeUniformDepthField(depthM: number, waterLevelM = 0): DepthField {
 
 describe('Milestone 2: Cargo Loading & Unloading', () => {
   it('marks displacement freighters & barges eligible and excludes planing craft and solo tugs', () => {
-    for (const def of [tregurthaDef, fitzDef, huronDef, bargeDef, clairDef]) {
+    for (const def of [tregurthaDef, fitzDef, sykesDef, bargeDef]) {
       expect(getVesselCargoSpec(def.id).eligible).toBe(true);
     }
     expect(getVesselCargoSpec(markVDef.id).eligible).toBe(false);
@@ -99,11 +96,11 @@ describe('Milestone 2: Cargo Loading & Unloading', () => {
       const berth = world.berthSystem.getBerth('duluth-cn-ore-dock')!;
       const [e, n] = lockToWorldWithFrame(
         0,
-        berth.spec.waterNormalSide * (huronDef.dimensions.beam * 0.5 + 3.0),
+        berth.spec.waterNormalSide * (sykesDef.dimensions.beam * 0.5 + 3.0),
         berth.frame,
       );
       const ll = world.geo.toLatLon(e, n);
-      const vessel = world.spawnVessel('player', huronDef, {
+      const vessel = world.spawnVessel('player', sykesDef, {
         lat: ll.lat,
         lon: ll.lon,
         headingDeg: berth.spec.headingDeg,
@@ -118,7 +115,7 @@ describe('Milestone 2: Cargo Loading & Unloading', () => {
       const startRes = world.handleCargoAction('startLoad', 'taconite', 'player');
       expect(startRes.ok).toBe(true);
 
-      const steps = Math.round(16 / dt);
+      const steps = Math.round(28 / dt);
       for (let i = 0; i < steps; i++) {
         world.step(dt);
         // Vessel instance in World must be mutated in place without reallocation.
@@ -141,7 +138,7 @@ describe('Milestone 2: Cargo Loading & Unloading', () => {
 
     expect(run1x.finalDraft).toBeGreaterThan(run1x.initialDraft + 1.5);
     expect(run1x.finalMass).toBeGreaterThan(run1x.initialMass * 1.35);
-    expect(run1x.finalDraft).toBeCloseTo(huronDef.dimensions.draft * 1.08, 2);
+    expect(run1x.finalDraft).toBeCloseTo(sykesDef.dimensions.draft * 1.08, 2);
     expect(run1x.events.some((e) => e.type === 'cargo_transfer_completed' && e.direction === 'load')).toBe(true);
     // Same elapsed sim time produces nearly identical draft/mass regardless of 1x vs 2x step chunking.
     expect(run2x.finalDraft).toBeCloseTo(run1x.finalDraft, 2);
@@ -153,11 +150,11 @@ describe('Milestone 2: Cargo Loading & Unloading', () => {
     const erieBerth = erieWorld.berthSystem.getBerth('detroit-zug-island')!;
     const [ee, en] = lockToWorldWithFrame(
       0,
-      erieBerth.spec.waterNormalSide * (huronDef.dimensions.beam * 0.5 + 3.0),
+      erieBerth.spec.waterNormalSide * (sykesDef.dimensions.beam * 0.5 + 3.0),
       erieBerth.frame,
     );
     const ell = erieWorld.geo.toLatLon(ee, en);
-    const erieVessel = erieWorld.spawnVessel('player', huronDef, {
+    const erieVessel = erieWorld.spawnVessel('player', sykesDef, {
       lat: ell.lat,
       lon: ell.lon,
       headingDeg: erieBerth.spec.headingDeg,
@@ -169,7 +166,7 @@ describe('Milestone 2: Cargo Loading & Unloading', () => {
     for (let i = 0; i < 60 * 30; i++) {
       erieWorld.step(1 / 60);
     }
-    expect(erieVessel.def.dimensions.draft).toBeCloseTo(huronDef.dimensions.draft * 0.64, 2);
+    expect(erieVessel.def.dimensions.draft).toBeCloseTo(sykesDef.dimensions.draft * 0.64, 2);
     expect(erieEvents.some((e) => e.type === 'cargo_transfer_completed' && e.direction === 'unload')).toBe(true);
   });
 

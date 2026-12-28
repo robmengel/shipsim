@@ -539,7 +539,7 @@ export class AudioEngine {
     // Propulsion harmonics calibrated by vessel class
     const rpmAbs = player.rpm.reduce((acc, r) => acc + Math.abs(r), 0) / Math.max(1, player.rpm.length);
     const rpmFrac = clamp(rpmAbs / Math.max(40, u.maxRpm), 0, 1.15);
-    const isPlaning = u.playerDefId.includes('mark-v') || u.playerDefId.includes('clair-runner');
+    const isPlaning = u.playerDefId.includes('mark-v');
     const isTug = u.playerDefId.includes('tug');
     const baseHz = isPlaning ? 74 : isTug ? 46 : 33;
     const pitchHz = baseHz * (0.85 + rpmFrac * 0.95);

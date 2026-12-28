@@ -8,7 +8,7 @@ import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
 const def: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
 const DT = 1 / 60;
 
@@ -31,19 +31,19 @@ function steadyAhead(): Vessel {
   return v;
 }
 
-describe('sea trials: clair-runner', () => {
+describe('sea trials: wilfred-sykes', () => {
   it('stays put with no input', () => {
     const v = newVessel();
     run(v, 120);
     expect(Math.hypot(v.state.east, v.state.north)).toBeLessThan(1e-6);
   });
 
-  it('reaches a plausible full-ahead speed (8-13 kn)', () => {
+  it('reaches a plausible full-ahead speed (13.5-16.5 kn)', () => {
     const v = steadyAhead();
     const kn = v.state.u / KNOT;
     console.log(`[trials] full ahead steady speed: ${kn.toFixed(2)} kn`);
-    expect(kn).toBeGreaterThan(8);
-    expect(kn).toBeLessThan(13);
+    expect(kn).toBeGreaterThan(13.5);
+    expect(kn).toBeLessThan(16.5);
   });
 
   it('35° turning circle has a plausible tactical diameter (1.5-5 L)', () => {

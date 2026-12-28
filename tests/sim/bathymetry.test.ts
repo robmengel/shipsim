@@ -15,14 +15,17 @@ import { World } from '@shipsim/sim-core/sim/World';
 import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
-const def: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
+);
+const tugDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),
+);
+const badgerDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/ss-badger.json', import.meta.url), 'utf8'),
 );
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
-);
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
 );
 const ports: PortsFile = JSON.parse(
   readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
@@ -415,18 +418,30 @@ describe('Lake St. Clair NOAA bathymetry & ports', () => {
 describe('squat & shallow-water hydrodynamics', () => {
   const geo = new Geo(LAKE_ORIGINS.stclair);
 
-  it('Barrass squat is minor at 3 kn and substantial at 10 kn in 2.3 m depth', () => {
-    const slow = computeSquat(3 * KNOT, 2.3, def.dimensions.draft, def.dimensions.blockCoefficient, def.dimensions.length);
-    const fast = computeSquat(10 * KNOT, 2.3, def.dimensions.draft, def.dimensions.blockCoefficient, def.dimensions.length);
+  it('Barrass squat is minor at 3 kn and substantial at 10 kn in 9.4 m depth', () => {
+    const slow = computeSquat(
+      3 * KNOT,
+      9.4,
+      sykesDef.dimensions.draft,
+      sykesDef.dimensions.blockCoefficient,
+      sykesDef.dimensions.length,
+    );
+    const fast = computeSquat(
+      10 * KNOT,
+      9.4,
+      sykesDef.dimensions.draft,
+      sykesDef.dimensions.blockCoefficient,
+      sykesDef.dimensions.length,
+    );
     expect(slow.maxBowSquat).toBeLessThan(0.1);
     expect(fast.maxBowSquat).toBeGreaterThan(0.55);
     expect(fast.trimRad).toBeLessThan(0); // bow down
   });
 
-  it('shallow water (2.4 m) reduces steady speed and widens turning tactical diameter vs 50 m', () => {
+  it('shallow water (9.8 m) reduces steady speed and widens turning tactical diameter vs 50 m', () => {
     const runTrial = (depthM: number) => {
       const df = makeSyntheticDepthField(geo, () => -depthM);
-      const v = new Vessel('t', def, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
+      const v = new Vessel('t', sykesDef, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
       v.setInput({ throttle: 1, rudder: 0, thruster: 0 });
       for (let i = 0; i < 600 / DT; i++) v.step(DT, geo, df);
       const steadySpeed = v.state.u;
@@ -438,7 +453,7 @@ describe('squat & shallow-water hydrodynamics', () => {
       let unwrapped = 0;
       let lastPsi = 0;
       let tactical = 0;
-      for (let i = 0; i < 400 / DT; i++) {
+      for (let i = 0; i < 600 / DT; i++) {
         v.step(DT, geo, df);
         let d = v.state.psi - lastPsi;
         if (d < -Math.PI) d += 2 * Math.PI;
@@ -454,7 +469,7 @@ describe('squat & shallow-water hydrodynamics', () => {
     };
 
     const deep = runTrial(50);
-    const shallow = runTrial(2.4);
+    const shallow = runTrial(9.8);
     expect(shallow.steadySpeed).toBeLessThan(deep.steadySpeed);
     expect(shallow.tactical).toBeGreaterThan(deep.tactical);
   });
@@ -464,12 +479,12 @@ describe('grounding, hull damage, and recovery', () => {
   const geo = new Geo(LAKE_ORIGINS.stclair);
 
   it('stops a vessel driven at 9 kn up a shoal slope, avoids dry land, and damages the hull', () => {
-    // 5 m deep south of north=80 m, shoaling linearly to 0 m at north=280 m (and +3 m land beyond).
+    // 8 m deep south of north=80 m, shoaling linearly to 0 m at north=280 m (and +3 m land beyond).
     const df = makeSyntheticDepthField(geo, (_e, n) => {
-      if (n <= 80) return -5;
-      return -5 + ((n - 80) / 200) * 5;
+      if (n <= 80) return -8;
+      return -8 + ((n - 80) / 200) * 8;
     });
-    const v = new Vessel('g', def, { east: 0, north: 0, psi: 0, u: 9 * KNOT, v: 0, r: 0 });
+    const v = new Vessel('g', tugDef, { east: 0, north: 0, psi: 0, u: 9 * KNOT, v: 0, r: 0 });
     v.setInput({ throttle: 1, rudder: 0, thruster: 0 });
     for (let i = 0; i < 180 / DT; i++) v.step(DT, geo, df);
 
@@ -490,10 +505,10 @@ describe('grounding, hull damage, and recovery', () => {
     expect(Math.hypot(v.state.u, v.state.v)).toBeLessThan(0.2);
   });
 
-  it('gentle 1.2 kn kiss on a 1.78 m flat shoal allows backing off cleanly without hull breach', () => {
-    // Gentle transition from 2.2 m into a 1.78 m flat shoal (5 cm less than 1.83 m draft).
-    const df = makeSyntheticDepthField(geo, (_e, n) => (n < -10 ? -2.2 : -1.78));
-    const v = new Vessel('kiss', def, { east: 0, north: -32, psi: 0, u: 1.2 * KNOT, v: 0, r: 0 });
+  it('gentle 1.2 kn kiss on a 4.65 m flat shoal allows backing off cleanly without hull breach', () => {
+    // Gentle transition from 5.2 m into a 4.65 m flat shoal (5 cm less than 4.70 m draft).
+    const df = makeSyntheticDepthField(geo, (_e, n) => (n < -10 ? -5.2 : -4.65));
+    const v = new Vessel('kiss', tugDef, { east: 0, north: -32, psi: 0, u: 1.2 * KNOT, v: 0, r: 0 });
     v.setInput({ throttle: 0.2, rudder: 0, thruster: 0 });
     for (let i = 0; i < 15 / DT; i++) v.step(DT, geo, df);
     v.setInput({ throttle: 0, rudder: 0, thruster: 0 });
@@ -871,9 +886,9 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
     // Nearby downtown bluff / riverbank stays dry land.
     expect(df.sampleDepth(41.4985, -81.696)!).toBeLessThan(0);
 
-    // 500-ft MV Huron Carrier (18 ft / 5.49 m draft) stays afloat in Cuyahoga entrance & Old River junction.
+    // 410.5-ft SS Badger (18.5 ft / 5.64 m draft) stays afloat in Cuyahoga entrance & Old River junction.
     const world = new World('erie', df, 'calm', 42);
-    const ship = world.spawnVessel('player', huronDef, {
+    const ship = world.spawnVessel('player', badgerDef, {
       lat: 41.50285,
       lon: -81.71127,
       headingDeg: 148,

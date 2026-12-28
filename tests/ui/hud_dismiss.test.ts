@@ -82,7 +82,7 @@ function makeCargo(overrides: Partial<CargoHoldSnapshot> = {}): CargoHoldSnapsho
   return {
     eligible: true,
     vesselId: 'player',
-    defId: 'huron-carrier',
+    defId: 'edmund-fitzgerald',
     commodityId: 'taconite',
     fillFrac: 0.64,
     cargoTons: 12_800,

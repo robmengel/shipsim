@@ -143,10 +143,10 @@
       "id": "cuyahoga-river-s-curve",
       "title": "Cleveland Cuyahoga River S-Curve",
       "subtitle": "Lake Erie · Confined River Navigation",
-      "briefing": "Work the 500 ft self-unloader MV Huron Carrier loaded to 18 ft through the Cuyahoga River mouth and winding industrial bends to moor alongside Cuyahoga Bulk Quay.",
+      "briefing": "Work the 531 ft self-unloader ATB Mackinac / Superior loaded to 18 ft through the Cuyahoga River mouth and winding industrial bends to moor alongside Cuyahoga Bulk Quay.",
       "difficulty": 3,
       "lake": "erie",
-      "vesselChoiceId": "huron-carrier",
+      "vesselChoiceId": "atb-mackinac",
       "loadId": "loaded",
       "waterLevelM": 0.61,
       "weather": {
@@ -407,8 +407,8 @@
           ]
         },
         {
-          "id": "downbound-huron",
-          "defId": "huron-carrier",
+          "id": "downbound-sykes",
+          "defId": "wilfred-sykes",
           "spawn": {
             "lat": 42.336,
             "lon": -82.968,

@@ -16,8 +16,6 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { FsBathymetrySource } from '../../packages/server/src/FsBathymetrySource';
 
 const VESSEL_FILES: Record<string, string> = {
-  'huron-carrier': 'huron-carrier.json',
-  'clair-runner': 'clair-runner.json',
   'edmund-fitzgerald': 'edmund-fitzgerald.json',
   'wilfred-sykes': 'wilfred-sykes.json',
   'paul-r-tregurtha': 'paul-r-tregurtha.json',
@@ -36,8 +34,16 @@ function loadVesselDef(id: string): VesselDefinition {
 const fleet: NpcFleetEntry[] = [
   { choiceId: 'edmund-fitzgerald', vessel: loadVesselDef('edmund-fitzgerald') },
   { choiceId: 'paul-r-tregurtha', vessel: loadVesselDef('paul-r-tregurtha') },
-  { choiceId: 'huron-carrier', vessel: loadVesselDef('huron-carrier') },
+  { choiceId: 'wilfred-sykes', vessel: loadVesselDef('wilfred-sykes') },
   { choiceId: 'mark-v-soc', vessel: loadVesselDef('mark-v-soc') },
+  {
+    choiceId: 'atb-mackinac',
+    tugBarge: {
+      tug: loadVesselDef('great-lakes-tug'),
+      barge: loadVesselDef('great-lakes-barge'),
+      coupling: 'atb',
+    },
+  },
   {
     choiceId: 'hawser-mackinac',
     tugBarge: {

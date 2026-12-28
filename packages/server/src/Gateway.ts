@@ -55,8 +55,6 @@ const DISCONNECT_GRACE_MS = 90_000;
 const PORTAL_HANDOFF_TTL_MS = 30_000;
 
 const SERVER_VESSEL_IDS = [
-  'huron-carrier',
-  'clair-runner',
   'edmund-fitzgerald',
   'wilfred-sykes',
   'paul-r-tregurtha',

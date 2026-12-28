@@ -13,8 +13,8 @@ import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { lockToWorldWithFrame } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
 const tregurthaDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/paul-r-tregurtha.json', import.meta.url), 'utf8'),
@@ -62,13 +62,13 @@ describe('Milestone 1: Precision Docking Zones & Mooring', () => {
     expect(tooBig.ok).toBe(false);
     expect(tooBig.reason).toContain('exceeds');
 
-    // Huron Carrier alongside Duluth CN Ore Dock #6
+    // Wilfred Sykes alongside Duluth CN Ore Dock #6
     const supWorld = new World('superior');
     const berth = supWorld.berthSystem.getBerth('duluth-cn-ore-dock')!;
-    const halfB = huronDef.dimensions.beam * 0.5;
+    const halfB = sykesDef.dimensions.beam * 0.5;
     const [be, bn] = lockToWorldWithFrame(0, berth.spec.waterNormalSide * (halfB + 3.0), berth.frame);
     const latLon = supWorld.geo.toLatLon(be, bn);
-    const v = supWorld.spawnVessel('p1', huronDef, {
+    const v = supWorld.spawnVessel('p1', sykesDef, {
       lat: latLon.lat,
       lon: latLon.lon,
       headingDeg: berth.spec.headingDeg,
@@ -98,19 +98,19 @@ describe('Milestone 1: Precision Docking Zones & Mooring', () => {
   it('parts mooring lines on sustained full-ahead throttle surge and enforces single-occupant authority', () => {
     const world = new World('erie');
     const berth = world.berthSystem.getBerth('cleveland-cuyahoga-bulk')!;
-    const halfB = huronDef.dimensions.beam * 0.5;
+    const halfB = sykesDef.dimensions.beam * 0.5;
     const [e1, n1] = lockToWorldWithFrame(0, berth.spec.waterNormalSide * (halfB + 2.5), berth.frame);
     const ll1 = world.geo.toLatLon(e1, n1);
 
     const events: SimEvent[] = [];
     world.onSimEvent = (ev) => events.push(ev);
 
-    const v1 = world.spawnVessel('a1', huronDef, {
+    const v1 = world.spawnVessel('a1', sykesDef, {
       lat: ll1.lat,
       lon: ll1.lon,
       headingDeg: berth.spec.headingDeg,
     });
-    const v2 = world.spawnVessel('a2', huronDef, {
+    const v2 = world.spawnVessel('a2', sykesDef, {
       lat: ll1.lat,
       lon: ll1.lon,
       headingDeg: berth.spec.headingDeg,
@@ -126,7 +126,7 @@ describe('Milestone 1: Precision Docking Zones & Mooring', () => {
 
     // Drive a1 full-ahead against mooring lines until overload (> 1.2s at >= Tmax or 1.35x) parts them
     world.setControls('a1', { throttle: 1.0, rudder: 0, thruster: 0 });
-    for (let i = 0; i < 60 * 30; i++) {
+    for (let i = 0; i < 60 * 45; i++) {
       world.step(1 / 60);
       if (!world.berthSystem.isVesselMoored('a1')) break;
     }
@@ -135,7 +135,7 @@ describe('Milestone 1: Precision Docking Zones & Mooring', () => {
 
     // Clear a1 and verify another vessel at the berth can now moor cleanly
     world.despawnVesselOrUnit('a1');
-    const v2Fresh = world.spawnVessel('a2', huronDef, {
+    const v2Fresh = world.spawnVessel('a2', sykesDef, {
       lat: ll1.lat,
       lon: ll1.lon,
       headingDeg: berth.spec.headingDeg,

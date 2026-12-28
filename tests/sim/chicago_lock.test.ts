@@ -19,11 +19,11 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { World } from '@shipsim/sim-core/sim/World';
 import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const silversidesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/uss-silversides.json', import.meta.url), 'utf8'),
 );
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const badgerDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/ss-badger.json', import.meta.url), 'utf8'),
 );
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
@@ -110,8 +110,8 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
 
   it('enforces 600 x 80 ft chamber size limits across fleet vessels', () => {
     const ls = new LockSystem(CHICAGO_LOCK_CONFIG);
-    expect(ls.vesselFits('chicago', clairDef.dimensions.length, clairDef.dimensions.beam).fits).toBe(true);
-    expect(ls.vesselFits('chicago', huronDef.dimensions.length, huronDef.dimensions.beam).fits).toBe(true);
+    expect(ls.vesselFits('chicago', silversidesDef.dimensions.length, silversidesDef.dimensions.beam).fits).toBe(true);
+    expect(ls.vesselFits('chicago', badgerDef.dimensions.length, badgerDef.dimensions.beam).fits).toBe(true);
     expect(ls.vesselFits('chicago', tugDef.dimensions.length + bargeDef.dimensions.length, bargeDef.dimensions.beam).fits).toBe(
       true,
     );
@@ -150,13 +150,13 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
     expect(sawStrike).toBe(true);
   });
 
-  it('completes a full Lakebound transit (Chicago River -> Lake Michigan) with 500-ft MV Huron Carrier', () => {
+  it('completes a full Lakebound transit (Chicago River -> Lake Michigan) with 410.5-ft SS Badger', () => {
     const df = loadChicagoWindow();
     const riverSpawn = ports.spawns.find((s) => s.id === 'michigan-chicago-river')!;
     expect(riverSpawn).toBeDefined();
 
     const world = new World('michigan', df, 'calm', 42, 0, 'loaded');
-    const ship = world.spawnVessel('player', huronDef, {
+    const ship = world.spawnVessel('player', badgerDef, {
       lat: riverSpawn.lat,
       lon: riverSpawn.lon,
       headingDeg: riverSpawn.headingDeg,
@@ -223,13 +223,13 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
     expect(world.snapshot(1, false).locks!.locks[0]!.phase).toBe('idle');
   });
 
-  it('completes a full Riverbound transit (Lake Michigan -> Chicago River) with MV Clair Runner', () => {
+  it('completes a full Riverbound transit (Lake Michigan -> Chicago River) with USS Silversides', () => {
     const df = loadChicagoWindow();
     const lakeSpawn = ports.spawns.find((s) => s.id === 'michigan-chicago-lock-lake')!;
     expect(lakeSpawn).toBeDefined();
 
     const world = new World('michigan', df, 'calm', 77, 0, 'loaded');
-    const boat = world.spawnVessel('player', clairDef, {
+    const boat = world.spawnVessel('player', silversidesDef, {
       lat: lakeSpawn.lat,
       lon: lakeSpawn.lon,
       headingDeg: lakeSpawn.headingDeg,
@@ -289,7 +289,7 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
     const milw = ports.spawns.find((s) => s.id === 'michigan-milwaukee')!;
     const dfMilw = loadChicagoWindow(milw.lat, milw.lon, 0.1);
     const wFar = new World('michigan', dfMilw, 'calm', 11, 0, 'loaded');
-    const farShip = wFar.spawnVessel('player', huronDef, {
+    const farShip = wFar.spawnVessel('player', badgerDef, {
       lat: milw.lat,
       lon: milw.lon,
       headingDeg: milw.headingDeg,
@@ -304,7 +304,7 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
     const dfChi = loadChicagoWindow();
     const chiSpawn = ports.spawns.find((s) => s.id === 'michigan-chicago-river')!;
     const w1 = new World('michigan', dfChi, 'calm', 42, 0, 'loaded');
-    w1.spawnVessel('player', clairDef, { lat: 41.88843, lon: -87.60642, headingDeg: 88.7, speedKn: 0 });
+    w1.spawnVessel('player', silversidesDef, { lat: 41.88843, lon: -87.60642, headingDeg: 88.7, speedKn: 0 });
     w1.handleLockAction('toggleMoor');
     for (let i = 0; i < Math.round(12 / DT); i++) w1.step(DT);
     const snap1 = w1.snapshot(1, false);
@@ -314,7 +314,7 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
       {
         version: 1,
         savedAtMs: Date.now(),
-        vesselChoiceId: 'clair-runner',
+        vesselChoiceId: 'uss-silversides',
         spawnId: chiSpawn.id,
         lake: 'michigan',
         weatherId: 'calm',
@@ -329,7 +329,7 @@ describe('Chicago Harbor Lock (Chicago River <-> Lake Michigan)', () => {
     const loaded = loadPersistedSession(CONFIG.vessels, ports.spawns, storage);
     expect(loaded).not.toBeNull();
     const w2 = new World('michigan', dfChi, 'calm', 42, 0, 'loaded');
-    w2.spawnVessel('player', clairDef, { lat: chiSpawn.lat, lon: chiSpawn.lon, headingDeg: chiSpawn.headingDeg });
+    w2.spawnVessel('player', silversidesDef, { lat: chiSpawn.lat, lon: chiSpawn.lon, headingDeg: chiSpawn.headingDeg });
     w2.restoreState(loaded!.world);
 
     for (let i = 0; i < Math.round((CHICAGO_TRANSFER_DURATION_S + 8) / DT); i++) w2.step(DT);

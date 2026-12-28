@@ -19,8 +19,8 @@ import {
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { ShardWorker } from '../../packages/server/src/ShardWorker';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const fitzDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
 );
 
 describe('Milestone 6-7 atmosphere, horn, searchlight, and wire extensions', () => {
@@ -169,7 +169,7 @@ describe('Milestone 6-7 atmosphere, horn, searchlight, and wire extensions', () 
 
   it('enforces 12.0s horn cap + 2.0s cooldown and clears horn/searchlight on neutralizeActorControls', () => {
     const shard = new ShardWorker({ lake: 'erie', spawnNpcs: false });
-    shard.world.spawnVessel('actor:1', huronDef, { lat: 41.7, lon: -82.5, headingDeg: 0 });
+    shard.world.spawnVessel('actor:1', fitzDef, { lat: 41.7, lon: -82.5, headingDeg: 0 });
     shard.registerClient({
       clientId: 'c1',
       actorId: 'actor:1',

@@ -1,0 +1,113 @@
+{
+  "id": "tug-minnesota",
+  "name": "Tug Minnesota",
+  "description": "64 ft x 24 ft Great Lakes Towing Company Damen Stan Tug 1907 ICE harbor/ice tug (2023, Hull #GLS6508) — twin 1,000 hp Tier III diesels, 70-in Kaplan propellers in Kort nozzles, twin 45° rudders, 30-ton bollard pull.",
+  "dimensions": {
+    "length": 19.54,
+    "beam": 7.74,
+    "draft": 2.95,
+    "depth": 3.89,
+    "blockCoefficient": 0.44
+  },
+  "gyrationRadiusFrac": 0.23,
+  "resistance": {
+    "wettedArea": 185,
+    "Ct": 0.0052,
+    "asternFactor": 1.4
+  },
+  "mmg": {
+    "mx": 0.05,
+    "my": 0.16,
+    "Jz": 0.009,
+    "Xvv": -0.045,
+    "Xvr": 0.003,
+    "Xrr": 0.012,
+    "Xvvvv": 0.72,
+    "Yv": -0.38,
+    "Yr": 0.05,
+    "Yvvv": -1.55,
+    "Yvvr": 0.36,
+    "Yvrr": -0.38,
+    "Yrrr": 0.009,
+    "Nv": 0.042,
+    "Nr": -0.075,
+    "Nvvv": -0.032,
+    "Nvvr": -0.28,
+    "Nvrr": 0.055,
+    "Nrrr": -0.014
+  },
+  "driveUnits": [
+    {
+      "y": -1.85,
+      "propeller": {
+        "diameter": 1.78,
+        "maxRpm": 282,
+        "rpmRate": 48,
+        "kt": [0.72, -0.86, -0.44],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.08,
+        "asternFactor": 0.68
+      },
+      "rudder": {
+        "area": 1.45,
+        "span": 1.65,
+        "aspectRatio": 1.88,
+        "maxAngleDeg": 45,
+        "rateDegPerSec": 12.0,
+        "xR": -0.46,
+        "tR": 0.24,
+        "aH": 0.24,
+        "xH": -0.42,
+        "epsilon": 1.1,
+        "kappa": 0.62,
+        "lR": -0.85,
+        "gammaR": 0.54
+      }
+    },
+    {
+      "y": 1.85,
+      "propeller": {
+        "diameter": 1.78,
+        "maxRpm": 282,
+        "rpmRate": 48,
+        "kt": [0.72, -0.86, -0.44],
+        "wakeFraction": 0.22,
+        "thrustDeduction": 0.08,
+        "asternFactor": 0.68
+      },
+      "rudder": {
+        "area": 1.45,
+        "span": 1.65,
+        "aspectRatio": 1.88,
+        "maxAngleDeg": 45,
+        "rateDegPerSec": 12.0,
+        "xR": -0.46,
+        "tR": 0.24,
+        "aH": 0.24,
+        "xH": -0.42,
+        "epsilon": 1.1,
+        "kappa": 0.62,
+        "lR": -0.85,
+        "gammaR": 0.54
+      }
+    }
+  ],
+  "structural": {
+    "designBendingMomentMNm": 45,
+    "fatigueLimit": 300
+  },
+  "windage": {
+    "frontalArea": 24,
+    "lateralArea": 68
+  },
+  "visual": {
+    "style": "tug-minnesota",
+    "hullColor": "#246246",
+    "bottomColor": "#8f241c",
+    "deckColor": "#828b92",
+    "houseColor": "#c42a35",
+    "stackColor": "#c42a35",
+    "trimColor": "#eef2f0",
+    "stackBandColor": "#c8d0d6"
+  }
+}

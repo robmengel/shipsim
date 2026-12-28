@@ -45,7 +45,7 @@ export const DEFAULT_MP_TIME_SCALE = 2;
 const MAX_CATCHUP_STEPS = 4;
 const MAX_BUFFERED_INTENTS_PER_ACTOR = 32;
 const BATHY_STREAM_MOVE_THRESHOLD_SQ_M = 500 * 500; // Re-stream tiles every 500 m of travel (~31 km window)
-const DEFAULT_SERVER_NPC_VESSEL_IDS = ['huron-carrier', 'clair-runner', 'edmund-fitzgerald'] as const;
+const DEFAULT_SERVER_NPC_VESSEL_IDS = ['edmund-fitzgerald', 'wilfred-sykes', 'ss-badger'] as const;
 
 export interface ShardCatalogChangeDelta {
   upserts: CatalogEntryWireRecord[];

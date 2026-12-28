@@ -50,7 +50,7 @@ export const CHICAGO_LOCK_SPEC: LockChamberSpec = {
   sillDepthM: 6.7, // 22.0 ft at river level; ~25 ft at Lake Michigan level
   tCenterM: 0,
   stopMarginM: 12, // 183 m (600 ft) usable stop box
-  maxVesselLengthM: 182.0, // 597 ft (fits Hurons, Clair Runner, Tug+Barge; excludes 729+ ft bulkers)
+  maxVesselLengthM: 182.0, // 597 ft (fits SS Badger, USS Silversides, Tug+Barge, Mark V; excludes 678+ ft bulkers)
   maxVesselBeamM: 23.5, // 77 ft
 };
 

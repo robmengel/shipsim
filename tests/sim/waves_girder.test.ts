@@ -23,11 +23,11 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { World } from '@shipsim/sim-core/sim/World';
 import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const tugDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),
 );
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
@@ -35,8 +35,8 @@ const fitzDef: VesselDefinition = JSON.parse(
 
 const DT = 1 / 60;
 
-describe('Froude hull speed & 500-ft MV Huron Carrier', () => {
-  it('MV Huron Carrier (500 ft) reaches faster calm-water full-ahead speed (13.5-16.5 kn) than 200-ft Clair Runner', () => {
+describe('Froude hull speed & 678-ft SS Wilfred Sykes', () => {
+  it('SS Wilfred Sykes (678 ft) reaches faster calm-water full-ahead speed than 125-ft Great Lakes Tug', () => {
     const runSteady = (def: VesselDefinition) => {
       const v = new Vessel('s', def, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
       v.setInput({ throttle: 1, rudder: 0, thruster: 0 });
@@ -44,19 +44,19 @@ describe('Froude hull speed & 500-ft MV Huron Carrier', () => {
       return v.state.u / KNOT;
     };
 
-    const huronKn = runSteady(huronDef);
-    const clairKn = runSteady(clairDef);
+    const sykesKn = runSteady(sykesDef);
+    const tugKn = runSteady(tugDef);
     const fitzKn = runSteady(fitzDef);
     console.log(
-      `[waves_girder] steady speeds: fitz=${fitzKn.toFixed(2)} kn, huron=${huronKn.toFixed(2)} kn, clair=${clairKn.toFixed(2)} kn`,
+      `[waves_girder] steady speeds: fitz=${fitzKn.toFixed(2)} kn, sykes=${sykesKn.toFixed(2)} kn, tug=${tugKn.toFixed(2)} kn`,
     );
-    expect(clairKn).toBeGreaterThan(8);
-    expect(clairKn).toBeLessThan(12);
-    expect(huronKn).toBeGreaterThan(13.5);
-    expect(huronKn).toBeLessThan(16.5);
+    expect(tugKn).toBeGreaterThan(8);
+    expect(tugKn).toBeLessThan(13.5);
+    expect(sykesKn).toBeGreaterThan(13.5);
+    expect(sykesKn).toBeLessThan(16.5);
     expect(fitzKn).toBeGreaterThan(13.5);
     expect(fitzKn).toBeLessThan(15.5);
-    expect(huronKn).toBeGreaterThan(clairKn + 3.5);
+    expect(sykesKn).toBeGreaterThan(tugKn + 1.5);
   });
 });
 
@@ -98,7 +98,7 @@ describe('seakeeping & hull-girder breakup', () => {
   it('produces stronger roll in beam seas and stronger pitch in head seas', () => {
     const measureRms = (headingDeg: number) => {
       const env = new Environment('storm', 777);
-      const v = new Vessel('sea', huronDef, {
+      const v = new Vessel('sea', sykesDef, {
         east: 0,
         north: 0,
         psi: headingDeg * DEG,
@@ -136,10 +136,10 @@ describe('seakeeping & hull-girder breakup', () => {
     expect(head.rmsPitch).toBeGreaterThan(beam.rmsPitch * 1.3);
   });
 
-  it('full ahead into extreme storm breaks the 500-ft hull in two, while slowing & quartering limits stress', () => {
+  it('full ahead into extreme storm breaks the 678-ft hull in two, while slowing & quartering limits stress', () => {
     const envFull = new Environment('storm', 909);
     // Storm windFromDeg = 295 -> heading 295 is straight into head seas.
-    const vFull = new Vessel('storm-full', huronDef, {
+    const vFull = new Vessel('storm-full', sykesDef, {
       east: 0,
       north: 0,
       psi: 295 * DEG,
@@ -155,7 +155,7 @@ describe('seakeeping & hull-girder breakup', () => {
     }
 
     const envSlow = new Environment('storm', 909);
-    const vSlow = new Vessel('storm-slow', huronDef, {
+    const vSlow = new Vessel('storm-slow', sykesDef, {
       east: 0,
       north: 0,
       psi: (295 + 45) * DEG, // 45 deg quartering course
@@ -181,7 +181,7 @@ describe('seakeeping & hull-girder breakup', () => {
     expect(vSlow.damage.isBroken).toBe(false);
   });
 
-  it('500-ft MV Huron Carrier is steady in 3.6-ft Moderate Chop and rolls far less than 200-ft Clair Runner', () => {
+  it('678-ft SS Wilfred Sykes is steady in 3.6-ft Moderate Chop and rolls far less than 125-ft Great Lakes Tug', () => {
     const measureModerate = (def: VesselDefinition, headingDeg: number) => {
       const env = new Environment('moderate', 404);
       const v = new Vessel('chop', def, {
@@ -209,24 +209,24 @@ describe('seakeeping & hull-girder breakup', () => {
       return { rmsRollDeg: Math.sqrt(r2 / count) / DEG, rmsPitchDeg: Math.sqrt(p2 / count) / DEG };
     };
 
-    const huronChannel = measureModerate(huronDef, 42);
-    const huronBeam = measureModerate(huronDef, 135);
-    const clairBeam = measureModerate(clairDef, 135);
+    const sykesChannel = measureModerate(sykesDef, 42);
+    const sykesBeam = measureModerate(sykesDef, 135);
+    const tugBeam = measureModerate(tugDef, 135);
     console.log(
-      `[waves_girder] moderate 3.6ft chop: huron@42° roll=${huronChannel.rmsRollDeg.toFixed(2)}° pitch=${huronChannel.rmsPitchDeg.toFixed(2)}° | ` +
-        `huron@135° roll=${huronBeam.rmsRollDeg.toFixed(2)}° | clair@135° roll=${clairBeam.rmsRollDeg.toFixed(2)}°`,
+      `[waves_girder] moderate 3.6ft chop: sykes@42° roll=${sykesChannel.rmsRollDeg.toFixed(2)}° pitch=${sykesChannel.rmsPitchDeg.toFixed(2)}° | ` +
+        `sykes@135° roll=${sykesBeam.rmsRollDeg.toFixed(2)}° | tug@135° roll=${tugBeam.rmsRollDeg.toFixed(2)}°`,
     );
-    expect(huronChannel.rmsRollDeg).toBeLessThan(0.35);
-    expect(huronChannel.rmsPitchDeg).toBeLessThan(0.4);
-    expect(huronBeam.rmsRollDeg).toBeLessThan(0.8);
-    expect(clairBeam.rmsRollDeg).toBeGreaterThan(huronBeam.rmsRollDeg * 2);
+    expect(sykesChannel.rmsRollDeg).toBeLessThan(0.35);
+    expect(sykesChannel.rmsPitchDeg).toBeLessThan(0.4);
+    expect(sykesBeam.rmsRollDeg).toBeLessThan(0.8);
+    expect(tugBeam.rmsRollDeg).toBeGreaterThan(sykesBeam.rmsRollDeg * 2);
   });
 
-  it('200-ft MV Clair Runner rides full ahead into Moderate (3.6 ft) and Rough (8 ft) head seas without breaking up or sinking', () => {
+  it('125-ft Great Lakes Tug rides full ahead into Moderate (3.6 ft) and Rough (8 ft) head seas without breaking up or sinking', () => {
     const runHeadSeas = (weatherId: 'moderate' | 'rough', vesselDef: VesselDefinition) => {
       const env = new Environment(weatherId, 515);
       const headDeg = env.preset.windFromDeg;
-      const v = new Vessel(`clair-${weatherId}`, vesselDef, {
+      const v = new Vessel(`tug-${weatherId}`, vesselDef, {
         east: 0,
         north: 0,
         psi: headDeg * DEG,
@@ -249,9 +249,9 @@ describe('seakeeping & hull-girder breakup', () => {
       };
     };
 
-    const modLoaded = runHeadSeas('moderate', clairDef);
-    const modBallast = runHeadSeas('moderate', applyLoadCondition(clairDef, 'ballast'));
-    const roughLoaded = runHeadSeas('rough', clairDef);
+    const modLoaded = runHeadSeas('moderate', tugDef);
+    const modBallast = runHeadSeas('moderate', applyLoadCondition(tugDef, 'ballast'));
+    const roughLoaded = runHeadSeas('rough', tugDef);
 
     for (const res of [modLoaded, modBallast, roughLoaded]) {
       expect(res.isBroken).toBe(false);
@@ -350,7 +350,7 @@ describe('smart lake weather & breakwall/river sheltering', () => {
     expect(openErie).toBeCloseTo(openHs, 4);
 
     // Spawn player inside Cleveland Harbor behind breakwall: HUD hsM and physical sampleWave must be sheltered.
-    world.spawnVessel('player', huronDef, { lat: 41.508, lon: -81.708, headingDeg: 0 });
+    world.spawnVessel('player', sykesDef, { lat: 41.508, lon: -81.708, headingDeg: 0 });
     const snapIn = world.snapshot(1, false);
     expect(snapIn.hsM).toBeLessThanOrEqual(SHELTERED_MAX_HS_M + 1e-6);
 
@@ -385,7 +385,7 @@ describe('smart lake weather & breakwall/river sheltering', () => {
 
 describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () => {
   it('generates Kelvin V-arm wakes, transverse stern waves, and prop wash when underway and zero wake at rest', () => {
-    const restSrc = computeVesselWakeSource('rest', 'rest', huronDef, 0, 0, 0, 0, 0, [0], 0, 20);
+    const restSrc = computeVesselWakeSource('rest', 'rest', sykesDef, 0, 0, 0, 0, 0, [0], 0, 20);
     expect(restSrc.waveAmpM).toBe(0);
     expect(restSrc.propWashSpeedMs).toBe(0);
     expect(restSrc.thrusterJetVelMs).toBe(0);
@@ -398,41 +398,41 @@ describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () =
     const movingSrc = computeVesselWakeSource(
       'huron',
       'huron',
-      huronDef,
+      sykesDef,
       0,
       0,
       0,
       u,
       0,
-      [huronDef.driveUnits[0]!.propeller.maxRpm],
+      [sykesDef.driveUnits[0]!.propeller.maxRpm],
       0,
       300,
     );
     expect(movingSrc.waveAmpM).toBeGreaterThan(0.15);
     expect(movingSrc.wakeAngleRad / DEG).toBeCloseTo(19.47, 0);
-    const shoalSrc = computeVesselWakeSource('huron-shoal', 'huron-shoal', huronDef, 0, 0, 0, u, 0, [0], 0, 11);
+    const shoalSrc = computeVesselWakeSource('huron-shoal', 'huron-shoal', sykesDef, 0, 0, 0, u, 0, [0], 0, 11);
     expect(shoalSrc.wakeAngleRad / DEG).toBeGreaterThan(23);
     expect(movingSrc.transverseRatio).toBeGreaterThan(0.9);
     expect(movingSrc.propWashSpeedMs).toBeGreaterThan(4.0);
 
     // Sample on the starboard Kelvin cusp line ~150 m astern of the bow (y ≈ y0 + s*tan(alpha)).
     const sBow = 150;
-    const northArm = 0.48 * huronDef.dimensions.length - sBow;
-    const eastArm = 0.36 * huronDef.dimensions.beam + sBow * Math.tan(movingSrc.wakeAngleRad);
+    const northArm = 0.48 * sykesDef.dimensions.length - sBow;
+    const eastArm = 0.36 * sykesDef.dimensions.beam + sBow * Math.tan(movingSrc.wakeAngleRad);
     const armSample = sampleSingleWake(movingSrc, eastArm, northArm, 10);
     expect(Math.abs(armSample.eta) + Math.abs(armSample.slopeEast)).toBeGreaterThan(0.05);
     expect(armSample.foam).toBeGreaterThan(0.1);
 
     // Propeller slipstream directly astern pushes water southward (-north when heading 0).
-    const propSample = sampleSingleWake(movingSrc, 0, -0.55 * huronDef.dimensions.length - 15, 10);
+    const propSample = sampleSingleWake(movingSrc, 0, -0.55 * sykesDef.dimensions.length - 15, 10);
     expect(propSample.jetNorthMs).toBeLessThan(-1.0);
     expect(propSample.foam).toBeGreaterThan(0.3);
   });
 
   it('generates Newton-3rd-law bow thruster lateral jet wakes, wave rings, and pushes nearby vessels', () => {
     // Pushing bow to starboard (thrusterCmd = +1) ejects jet out the PORT (-east at heading 0) side.
-    const btX = huronDef.bowThruster!.x;
-    const srcPortJet = computeVesselWakeSource('bt', 'bt', huronDef, 0, 0, 0, 0, 0, [0], 1.0, 20);
+    const btX = sykesDef.bowThruster!.x;
+    const srcPortJet = computeVesselWakeSource('bt', 'bt', sykesDef, 0, 0, 0, 0, 0, [0], 1.0, 20);
     expect(srcPortJet.thrusterJetVelMs).toBeLessThan(-2.0);
 
     const onPort = sampleSingleWake(srcPortJet, -18, btX, 4.0);
@@ -443,16 +443,16 @@ describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () =
     expect(Math.abs(onStbd.jetEastMs)).toBeLessThan(0.05);
 
     // Opposite thruster command (-1 -> push bow port) ejects jet to STARBOARD (+east).
-    const srcStbdJet = computeVesselWakeSource('bt2', 'bt2', huronDef, 0, 0, 0, 0, 0, [0], -1.0, 20);
+    const srcStbdJet = computeVesselWakeSource('bt2', 'bt2', sykesDef, 0, 0, 0, 0, 0, [0], -1.0, 20);
     expect(srcStbdJet.thrusterJetVelMs).toBeGreaterThan(2.0);
     const onStbdOpposite = sampleSingleWake(srcStbdJet, 18, btX, 4.0);
     expect(onStbdOpposite.jetEastMs).toBeGreaterThan(1.0);
 
     // A small craft positioned off the port bow feels a lateral westward (-X / -east) push from the jet.
     const forces = computeWakeInteractionForces(
-      clairDef.dimensions.length,
-      clairDef.dimensions.beam,
-      clairDef.dimensions.draft,
+      tugDef.dimensions.length,
+      tugDef.dimensions.beam,
+      tugDef.dimensions.draft,
       1_200_000,
       -20,
       btX,
@@ -479,9 +479,9 @@ describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () =
     big.setInput({ throttle: 1, rudder: 0, thruster: 0 });
     big.act.rpm[0] = fitzDef.driveUnits[0]!.propeller.maxRpm;
 
-    // Place small Clair Runner nearby in the starboard aft Kelvin wedge of Fitzgerald (~130 m astern, ~48 m stbd).
+    // Place small Great Lakes Tug nearby in the starboard aft Kelvin wedge of Fitzgerald (~130 m astern, ~48 m stbd).
     const smallLatLon = world.geo.toLatLon(big.state.east + 48, big.state.north - 130);
-    const small = world.spawnNpcVessel('npc:wake-target', clairDef, {
+    const small = world.spawnNpcVessel('npc:wake-target', tugDef, {
       lat: smallLatLon.lat,
       lon: smallLatLon.lon,
       headingDeg: 0,
@@ -505,7 +505,7 @@ describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () =
 
   it('transitions planing hulls onto plane with lift, bow-up trim, reduced drag, narrowed Mach wake, and suppressed transverse waves', () => {
     const planingRunabout: VesselDefinition = {
-      ...clairDef,
+      ...tugDef,
       id: 'planing-runabout',
       name: 'Fast Patrol Planing Craft',
       hullType: 'planing',
@@ -539,7 +539,7 @@ describe('vessel wakes, bow thruster jet wakes, and planing hull dynamics', () =
             thrustDeduction: 0.08,
             asternFactor: 0.65,
           },
-          rudder: clairDef.driveUnits[0]!.rudder,
+          rudder: tugDef.driveUnits[0]!.rudder,
         },
       ],
     };

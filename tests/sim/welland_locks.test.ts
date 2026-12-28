@@ -23,8 +23,8 @@ const tregurthaDef: VesselDefinition = JSON.parse(
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
 );
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
 
 function loadWellandDepthField(): DepthField {
@@ -79,8 +79,8 @@ describe('Welland Canal Locks (Locks 1–8) & Entrance ENC Data', () => {
     for (const id of WELLAND_LOCK_IDS) {
       // Edmund Fitzgerald (729 x 75 ft) fits all 11 Welland chambers with tight Seawaymax clearance
       expect(ls.vesselFits(id, fitzDef.dimensions.length, fitzDef.dimensions.beam).fits, `${id} fitz`).toBe(true);
-      // Huron Carrier (500 x 56 ft) fits all 11 chambers
-      expect(ls.vesselFits(id, huronDef.dimensions.length, huronDef.dimensions.beam).fits, `${id} huron`).toBe(true);
+      // Wilfred Sykes (678 x 70 ft) fits all 11 chambers
+      expect(ls.vesselFits(id, sykesDef.dimensions.length, sykesDef.dimensions.beam).fits, `${id} sykes`).toBe(true);
       // 1,000-footer Paul R. Tregurtha (1,013.5 x 105 ft) is barred from Welland
       expect(ls.vesselFits(id, tregurthaDef.dimensions.length, tregurthaDef.dimensions.beam).fits, `${id} tregurtha`).toBe(false);
     }
@@ -150,14 +150,14 @@ describe('Welland Canal Locks (Locks 1–8) & Entrance ENC Data', () => {
     const sp4w = WELLAND_LOCK_SPECS['welland-4w'];
     const [e4, n4] = lockToWorldWithFrame(0, sp4w.tCenterM, sp4w.frame!);
     const ll4 = world.geo.toLatLon(e4, n4);
-    const vessel = world.spawnVessel('player', huronDef, {
+    const vessel = world.spawnVessel('player', sykesDef, {
       lat: ll4.lat,
       lon: ll4.lon,
       headingDeg: (sp4w.frame!.headingDeg + 180) % 360,
       speedKn: 0,
     });
     world.handleLockAction('select', 'welland-4w');
-    world.lockSystem!.requestLock('welland-4w', e4, n4, huronDef.dimensions.length, huronDef.dimensions.beam, vessel.state.psi);
+    world.lockSystem!.requestLock('welland-4w', e4, n4, sykesDef.dimensions.length, sykesDef.dimensions.beam, vessel.state.psi);
     for (let i = 0; i < Math.round(18 / DT); i++) world.step(DT);
 
     world.handleLockAction('toggleMoor');

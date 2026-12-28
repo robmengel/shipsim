@@ -16,8 +16,8 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { Gateway } from '../../packages/server/src/Gateway';
 import { ShardWorker } from '../../packages/server/src/ShardWorker';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
@@ -27,9 +27,6 @@ const tregurthaDef: VesselDefinition = JSON.parse(
 );
 const bargeDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/great-lakes-barge.json', import.meta.url), 'utf8'),
-);
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
 );
 const markVDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/mark-v-soc.json', import.meta.url), 'utf8'),
@@ -85,7 +82,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
 
   it('generates deterministic LOA-valid and berth-compatible contracts for every fleet vessel', () => {
     const berthById = new Map(DEFAULT_BERTHS.map((b) => [b.id, b]));
-    for (const def of [tregurthaDef, fitzDef, huronDef, bargeDef, clairDef]) {
+    for (const def of [tregurthaDef, fitzDef, sykesDef, bargeDef]) {
       const a = generateContractBoard(20261204, def.id, def.dimensions.length);
       const b = generateContractBoard(20261204, def.id, def.dimensions.length);
       expect(a).toEqual(b);
@@ -114,10 +111,10 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     const events: SimEvent[] = [];
     world.onSimEvent = (ev) => events.push(ev);
 
-    const dispatch = computeContractDispatchSpawn('cleveland-cuyahoga-bulk', huronDef.dimensions.beam)!;
+    const dispatch = computeContractDispatchSpawn('cleveland-cuyahoga-bulk', sykesDef.dimensions.beam)!;
     expect(dispatch.lake).toBe('erie');
 
-    const v = world.spawnVessel('player', huronDef, dispatch.spawn);
+    const v = world.spawnVessel('player', sykesDef, dispatch.spawn);
     const board = world.snapshot(1, false, 'player').contracts?.board ?? [];
     const shuttle = board.find((c) => c.id === 'erie-salt-shuttle')!;
     expect(shuttle).toBeDefined();
@@ -130,7 +127,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     const origBerth = world.berthSystem.getBerth('cleveland-cuyahoga-bulk')!;
     const [oe, on] = lockToWorldWithFrame(
       0,
-      origBerth.spec.waterNormalSide * (huronDef.dimensions.beam * 0.5 + 3.0),
+      origBerth.spec.waterNormalSide * (sykesDef.dimensions.beam * 0.5 + 3.0),
       origBerth.frame,
     );
     v.state.east = oe;
@@ -141,7 +138,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
 
     world.handleBerthAction('toggleMoor', 'cleveland-cuyahoga-bulk', 'player');
     expect(world.handleCargoAction('startLoad', undefined, 'player').ok).toBe(true);
-    for (let i = 0; i < 60 * 20; i++) world.step(1 / 60);
+    for (let i = 0; i < 60 * 26; i++) world.step(1 / 60);
     expect(world.snapshot(1, false, 'player').contracts?.active?.status).toBe('loading');
 
     // Cast off -> transitions to in_transit.
@@ -153,7 +150,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     const destBerth = world.berthSystem.getBerth('toledo-csx-coal')!;
     const [de, dn] = lockToWorldWithFrame(
       0,
-      destBerth.spec.waterNormalSide * (huronDef.dimensions.beam * 0.5 + 3.0),
+      destBerth.spec.waterNormalSide * (sykesDef.dimensions.beam * 0.5 + 3.0),
       destBerth.frame,
     );
     v.state.east = de;
@@ -164,7 +161,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
 
     world.handleBerthAction('toggleMoor', 'toledo-csx-coal', 'player');
     expect(world.handleCargoAction('startUnload', undefined, 'player').ok).toBe(true);
-    for (let i = 0; i < 60 * 25; i++) world.step(1 / 60);
+    for (let i = 0; i < 60 * 28; i++) world.step(1 / 60);
 
     const completedEv = events.find((e) => e.type === 'contract_completed');
     expect(completedEv).toBeDefined();
@@ -223,11 +220,11 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     const berth = supWorld.berthSystem.getBerth('duluth-cn-ore-dock')!;
     const [e, n] = lockToWorldWithFrame(
       0,
-      berth.spec.waterNormalSide * (huronDef.dimensions.beam * 0.5 + 3.0),
+      berth.spec.waterNormalSide * (sykesDef.dimensions.beam * 0.5 + 3.0),
       berth.frame,
     );
     const ll = supWorld.geo.toLatLon(e, n);
-    supWorld.spawnVessel('player', huronDef, {
+    supWorld.spawnVessel('player', sykesDef, {
       lat: ll.lat,
       lon: ll.lon,
       headingDeg: berth.spec.headingDeg,
@@ -239,7 +236,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     supWorld.handleContractAction('accept', heavyOre.id, 'player');
     supWorld.handleBerthAction('toggleMoor', 'duluth-cn-ore-dock', 'player');
     supWorld.handleCargoAction('startLoad', 'taconite', 'player');
-    for (let i = 0; i < 60 * 9; i++) supWorld.step(1 / 60);
+    for (let i = 0; i < 60 * 12; i++) supWorld.step(1 / 60);
 
     const beforeDraft = supWorld.vessels.get('player')!.def.dimensions.draft;
     const saved = supWorld.extractActorSavedState('player');
@@ -252,7 +249,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     expect(reprojected.activeContract?.spec.id).toBe(heavyOre.id);
 
     const sooWorld = new World('soo', null, 'calm', 20261204, 0, 'ballast');
-    sooWorld.spawnVessel('player', huronDef, { lat: 46.5, lon: -84.45, headingDeg: 95 });
+    sooWorld.spawnVessel('player', sykesDef, { lat: 46.5, lon: -84.45, headingDeg: 95 });
     sooWorld.restoreActorState('player', reprojected);
 
     expect(sooWorld.vessels.get('player')!.def.dimensions.draft).toBeCloseTo(beforeDraft, 3);
@@ -286,7 +283,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
       JSON.stringify({
         type: 'join',
         lake: 'stclair',
-        defId: 'huron-carrier',
+        defId: 'wilfred-sykes',
         loadId: 'ballast',
         username: 'LakesCaptain',
       }),
@@ -313,7 +310,7 @@ describe('Milestone 3: Cargo Contracts & Inter-Lake Handoffs', () => {
     actorVessel.state.north = pn;
     actorVessel.state.psi = 3.14;
     actorVessel.damage.hullIntegrity = 93;
-    const [baseDef] = [huronDef];
+    const [baseDef] = [sykesDef];
     stClairShard.world.cargoSystem.restoreActorCargo(joined1.actorId, actorVessel, baseDef, {
       commodityId: 'salt',
       fillFrac: 0.65,

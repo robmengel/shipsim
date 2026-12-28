@@ -199,9 +199,9 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
         },
         {
           netId: 10,
-          vesselId: 'npc:huron-carrier',
+          vesselId: 'npc:wilfred-sykes',
           ownerActorId: '',
-          defId: 'huron-carrier',
+          defId: 'wilfred-sykes',
           lengthM: 190.5,
           beamM: 20.7,
           draftM: 7.6,
@@ -238,10 +238,10 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
 
     const npc = decoded.upserts[1]!;
     expect(npc.netId).toBe(10);
-    expect(npc.vesselId).toBe('npc:huron-carrier');
+    expect(npc.vesselId).toBe('npc:wilfred-sykes');
     expect(npc.ownerActorId).toBe('');
     expect(npc.ownerName).toBeUndefined();
-    expect(npc.defId).toBe('huron-carrier');
+    expect(npc.defId).toBe('wilfred-sykes');
     expect(npc.isNpc).toBe(true);
     expect(npc.loadId).toBe('half');
   });
@@ -249,7 +249,7 @@ describe('binary wire protocol codec & SnapshotBuffer (PR #4)', () => {
   it('SnapshotBuffer interpolates smoothly with Cubic Hermite and handles heading wrap-around', () => {
     const makeVessel = (east: number, north: number, heading: number, u: number): VesselSnapshot => ({
       id: 'player',
-      defId: 'clair-runner',
+      defId: 'ss-badger',
       lengthM: 61,
       beamM: 12.8,
       east,

@@ -15,11 +15,11 @@ import {
 import type { ControlInput } from '@shipsim/sim-core/shared/types';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const fitzDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
 );
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const badgerDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/ss-badger.json', import.meta.url), 'utf8'),
 );
 
 function connectClient(url: string): Promise<WebSocket> {
@@ -132,7 +132,7 @@ describe('multiplayer server integration', () => {
       JSON.stringify({
         type: 'join',
         lake: 'erie',
-        vessel: huronDef,
+        vessel: fitzDef,
         spawn: { x: 0, z: 0, heading: 0 },
       }),
     );
@@ -140,7 +140,7 @@ describe('multiplayer server integration', () => {
       JSON.stringify({
         type: 'join',
         lake: 'erie',
-        vessel: clairDef,
+        vessel: badgerDef,
         spawn: { x: 200, z: 0, heading: 0 },
       }),
     );
@@ -263,8 +263,8 @@ describe('multiplayer server integration', () => {
       lake: 'stclair',
       spawnNpcs: true,
       npcFleet: [
-        { choiceId: 'huron-carrier', vessel: huronDef },
-        { choiceId: 'clair-runner', vessel: clairDef },
+        { choiceId: 'edmund-fitzgerald', vessel: fitzDef },
+        { choiceId: 'ss-badger', vessel: badgerDef },
       ],
     });
     shard.ensureNpcFleetSpawned();

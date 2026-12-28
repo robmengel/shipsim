@@ -10,7 +10,7 @@ import {
   type ContractSettlementReceipt,
   type ContractsSnapshot,
 } from '@shipsim/sim-core';
-import { LAKE_LABELS } from '../app/config';
+import { CONFIG, LAKE_LABELS } from '../app/config';
 import { mToFt, msToKn } from '@shipsim/sim-core/shared/units';
 
 const MODAL_CSS = `
@@ -86,7 +86,7 @@ export class ContractsModal {
   private isOpen = false;
   private lastSig = '';
   private lastShownReceiptId: string | null = null;
-  private currentVesselDefId = 'huron-carrier';
+  private currentVesselDefId: string = CONFIG.defaultVesselId;
 
   constructor(
     parent: HTMLElement,

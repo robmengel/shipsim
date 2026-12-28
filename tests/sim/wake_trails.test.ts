@@ -10,11 +10,11 @@ import {
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 import { WakeTrailTracker } from '../../packages/client/src/render/water/WakeField';
 
-const huronDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/huron-carrier.json', import.meta.url), 'utf8'),
+const sykesDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/wilfred-sykes.json', import.meta.url), 'utf8'),
 );
-const clairDef: VesselDefinition = JSON.parse(
-  readFileSync(new URL('../../public/data/vessels/clair-runner.json', import.meta.url), 'utf8'),
+const badgerDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/ss-badger.json', import.meta.url), 'utf8'),
 );
 
 function makeMovingSource(
@@ -24,7 +24,7 @@ function makeMovingSource(
   headingDeg: number,
   speedKn: number,
   rRadS = 0,
-  def: VesselDefinition = huronDef,
+  def: VesselDefinition = sykesDef,
   suppressBowWave = false,
 ): VesselWakeSource {
   const u = speedKn * KNOT;
@@ -55,7 +55,7 @@ describe('WakeTrailTracker (curved persistent wakes)', () => {
     expect(trail!.active).toBe(true);
     expect(trail!.nodes.length).toBeGreaterThanOrEqual(20);
     // Head sits at bow (+0.48*L north), tail trails astern southward.
-    expect(trail!.nodes[0]!.north).toBeCloseTo(0.48 * huronDef.dimensions.length, 1);
+    expect(trail!.nodes[0]!.north).toBeCloseTo(0.48 * sykesDef.dimensions.length, 1);
     expect(trail!.nodes[trail!.nodes.length - 1]!.north).toBeLessThan(0);
   });
 
@@ -101,13 +101,13 @@ describe('WakeTrailTracker (curved persistent wakes)', () => {
   it('resets trails on teleport, backward clock jump, and keeps multiple vessels independent', () => {
     const tracker = new WakeTrailTracker();
     const a = makeMovingSource('a', 0, 0, 0, 12);
-    const b = makeMovingSource('b', 300, 100, 90, 10, 0, clairDef);
+    const b = makeMovingSource('b', 300, 100, 90, 10, 0, badgerDef);
     tracker.update([a, b], 10);
     expect(tracker.getTrails()).toHaveLength(2);
 
     // Teleport ship 'a' > 150 m while keeping ship 'b' continuous.
     const aTele = makeMovingSource('a', 1000, 1000, 45, 12);
-    const bNext = makeMovingSource('b', 305, 100, 90, 10, 0, clairDef);
+    const bNext = makeMovingSource('b', 305, 100, 90, 10, 0, badgerDef);
     tracker.update([aTele, bNext], 11);
     const trailA = tracker.getTrail('a')!;
     const trailB = tracker.getTrail('b')!;
@@ -125,10 +125,10 @@ describe('WakePhysics feathered Kelvin echelons, bow pressure wave, and breaking
   it('oscillates along the Kelvin cusp line with feathered echelon wavelets', () => {
     const src = makeMovingSource('echelon', 0, 0, 0, 14.5);
     const tanA = Math.tan(src.wakeAngleRad);
-    const y0 = 0.36 * huronDef.dimensions.beam;
+    const y0 = 0.36 * sykesDef.dimensions.beam;
     const etas: number[] = [];
     for (let s = 40; s <= 180; s += 5) {
-      const north = 0.48 * huronDef.dimensions.length - s;
+      const north = 0.48 * sykesDef.dimensions.length - s;
       const east = y0 + s * tanA;
       etas.push(sampleSingleWake(src, east, north, 5).eta);
     }
@@ -139,11 +139,11 @@ describe('WakePhysics feathered Kelvin echelons, bow pressure wave, and breaking
   });
 
   it('produces bow shoulder pressure wave and respects suppressBowWave', () => {
-    const normal = makeMovingSource('bow-on', 0, 0, 0, 14, 0, huronDef, false);
-    const suppressed = makeMovingSource('bow-off', 0, 0, 0, 14, 0, huronDef, true);
+    const normal = makeMovingSource('bow-on', 0, 0, 0, 14, 0, sykesDef, false);
+    const suppressed = makeMovingSource('bow-off', 0, 0, 0, 14, 0, sykesDef, true);
     // Just off the starboard bow shoulder (s = 0.08 * L behind bow, y ≈ 0.49 * B).
-    const e = 0.49 * huronDef.dimensions.beam;
-    const n = 0.4 * huronDef.dimensions.length;
+    const e = 0.49 * sykesDef.dimensions.beam;
+    const n = 0.4 * sykesDef.dimensions.length;
     const sOn = sampleSingleWake(normal, e, n, 2);
     const sOff = sampleSingleWake(suppressed, e, n, 2);
     expect(sOn.eta).toBeGreaterThan(sOff.eta + 0.05);
@@ -155,12 +155,12 @@ describe('WakePhysics feathered Kelvin echelons, bow pressure wave, and breaking
     const s2 = makeMovingSource('w2', 0, 0, 0, 14.5);
     // Find a high-crest point on s1's cusp line.
     const tanA = Math.tan(s1.wakeAngleRad);
-    const y0 = 0.36 * huronDef.dimensions.beam;
+    const y0 = 0.36 * sykesDef.dimensions.beam;
     let bestE = 0;
     let bestN = 0;
     let bestEta = -Infinity;
     for (let s = 30; s <= 120; s += 2) {
-      const n = 0.48 * huronDef.dimensions.length - s;
+      const n = 0.48 * sykesDef.dimensions.length - s;
       const e = y0 + s * tanA;
       const v = sampleSingleWake(s1, e, n, 5).eta;
       if (v > bestEta) {
