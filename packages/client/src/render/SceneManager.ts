@@ -41,6 +41,7 @@ import {
   chicagoMainStemTerrainCap,
   isInChicagoMainStemShoreWallMask,
 } from './landmarks/ChicagoRiverVisuals';
+import { buildDetroitRiverLight, isDetroitRiverLightMarker } from './landmarks/DetroitRiverLight';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
 import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
@@ -149,6 +150,7 @@ export class SceneManager {
   private readonly chicagoRiverNightUniform = { value: 0 };
   private belleIsleGroup: THREE.Group | null = null;
   private readonly belleIsleNightUniform = { value: 0 };
+  private detroitRiverLightGroup: THREE.Group | null = null;
   private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
@@ -249,6 +251,9 @@ export class SceneManager {
     if (this.belleIsleGroup) {
       this.belleIsleGroup.position.y = -waterLevelM;
     }
+    if (this.detroitRiverLightGroup) {
+      this.detroitRiverLightGroup.position.y = -waterLevelM;
+    }
     this.rebuildBathymetryVisuals();
   }
 
@@ -332,6 +337,9 @@ export class SceneManager {
     }
     if (this.belleIsleGroup) {
       this.belleIsleGroup.position.y = -waterLevelM;
+    }
+    if (this.detroitRiverLightGroup) {
+      this.detroitRiverLightGroup.position.y = -waterLevelM;
     }
     this.rebuildBathymetryVisuals();
   }
@@ -454,6 +462,20 @@ export class SceneManager {
         this.belleIsleGroup = buildBelleIsleVisuals(lakeGeo, this.belleIsleNightUniform);
         this.belleIsleGroup.position.y = -this.waterLevelM;
         this.scene.add(this.belleIsleGroup);
+      }
+      if (this.detroitRiverLightGroup) {
+        this.scene.remove(this.detroitRiverLightGroup);
+        this.disposeGroupResources(this.detroitRiverLightGroup);
+        this.detroitRiverLightGroup = null;
+      }
+      if (lake === 'stclair' || lake === 'erie') {
+        this.detroitRiverLightGroup = buildDetroitRiverLight(
+          lakeGeo,
+          this.beaconUniforms.uNavClockS,
+          this.beaconUniforms.uNavLightFactor,
+        );
+        this.detroitRiverLightGroup.position.y = -this.waterLevelM;
+        this.scene.add(this.detroitRiverLightGroup);
       }
       this.bridgesBuiltForLake = lake;
     }
@@ -685,6 +707,13 @@ export class SceneManager {
       };
 
       for (const m of this.encMarkers) {
+        if (
+          (this.lake === 'stclair' || this.lake === 'erie') &&
+          m.kind === 'beacon' &&
+          isDetroitRiverLightMarker(m.lat, m.lon)
+        ) {
+          continue;
+        }
         const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
         let poolLift = 0;
         if (this.lake === 'soo') {

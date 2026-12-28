@@ -733,3 +733,247 @@ export function createPatinaCopperMaterial(opts: CopperMaterialOptions): THREE.M
   };
   return mat;
 }
+
+export interface LighthouseIronMaterialOptions {
+  color: THREE.ColorRepresentation;
+  roughness?: number;
+  metalness?: number;
+  rustAmount?: number;
+  chipAmount?: number;
+  primerColor?: THREE.ColorRepresentation;
+  seamPitchY?: number;
+  waterlineY?: number;
+}
+
+/** Cast-iron bolted plate lighthouse shell with blistering paint, exposed primer rims, and rust streaks. */
+export function createWeatheredLighthouseIronMaterial(opts: LighthouseIronMaterialOptions): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: opts.color,
+    roughness: opts.roughness ?? 0.72,
+    metalness: opts.metalness ?? 0.24,
+  });
+  const primer = new THREE.Color(opts.primerColor ?? '#8b4a2b');
+  const uRustAmount = { value: opts.rustAmount ?? 0.85 };
+  const uChipAmount = { value: opts.chipAmount ?? 0.70 };
+  const uSeamPitchY = { value: opts.seamPitchY ?? 1.6 };
+  const uWaterlineY = { value: opts.waterlineY ?? -999.0 };
+  const uPrimerColor = { value: new THREE.Vector3(primer.r, primer.g, primer.b) };
+
+  mat.customProgramCacheKey = () => 'shipsim-struct-lh-iron-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRustAmount = uRustAmount;
+    shader.uniforms.uChipAmount = uChipAmount;
+    shader.uniforms.uSeamPitchY = uSeamPitchY;
+    shader.uniforms.uWaterlineY = uWaterlineY;
+    shader.uniforms.uPrimerColor = uPrimerColor;
+    shader.vertexShader = injectTriplanarVertex(shader.vertexShader);
+    shader.fragmentShader = injectFragmentCommon(
+      shader.fragmentShader,
+      `uniform float uRustAmount;
+      uniform float uChipAmount;
+      uniform float uSeamPitchY;
+      uniform float uWaterlineY;
+      uniform vec3 uPrimerColor;`,
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      vec3 stWn = normalize(vStructWorldNorm);
+      vec3 stW = stTriWeights(stWn);
+      vec3 stLp = mod(vStructWorldPos, 64.0);
+      vec3 stNp = mod(vStructWorldPos, 512.0);
+      float stFw = length(fwidth(vStructWorldPos));
+      float stDetail = 1.0 - smoothstep(0.08, 0.85, stFw);
+      float stFine = 1.0 - smoothstep(0.035, 0.32, stFw);
+      float stVertMask = 1.0 - abs(stWn.y);
+
+      float stRoughFactor = roughness;
+      float stMetalFactor = metalness;
+      vec3 stBumpW = vec3(0.0);
+
+      // Horizontal bolted cast-iron plate courses (default 1.6 m, exact divisor of 64.0 m) + vertical seams.
+      float seamPitch = max(uSeamPitchY, 0.25);
+      float sideCoord = stW.x > stW.z ? stLp.z : stLp.x;
+      vec2 lhUv = vec2(sideCoord / 1.6, stLp.y / seamPitch);
+      vec2 lhCell = floor(lhUv);
+      vec2 lhF = fract(lhUv);
+      float lhTopSeam = max(stEdgeBand(fract(stLp.x / 1.6), 0.006, 0.024), stEdgeBand(fract(stLp.z / 1.6), 0.006, 0.024));
+      float lhHSeam = stEdgeBand(lhF.y, 0.008, 0.032);
+      float lhVSeam = stEdgeBand(lhF.x, 0.006, 0.024);
+      float lhSeam = mix(max(lhHSeam, lhVSeam), lhTopSeam, stW.y) * stDetail;
+      float seamProx = mix(max(stEdgeBand(lhF.y, 0.0, 0.14), stEdgeBand(lhF.x, 0.0, 0.09)), 0.0, stW.y);
+
+      // Dome flange bolts along horizontal seams (0.20 m pitch).
+      vec2 boltUv = vec2(sideCoord / 0.20, (stLp.y / seamPitch));
+      vec2 boltF = fract(vec2(boltUv.x, lhF.y * 5.0)) - 0.5;
+      float onFlange = stEdgeBand(lhF.y, 0.0, 0.16) * stVertMask;
+      float bolt = (1.0 - smoothstep(0.18, 0.30, length(boltF))) * onFlange * stFine;
+
+      // Spray-whipped lower-zone bias + multi-stage paint blistering/peeling.
+      float wlActive = step(-500.0, uWaterlineY);
+      float hWater = vStructWorldPos.y - uWaterlineY;
+      float sprayBias = (1.0 - smoothstep(4.0, 10.5, hWater)) * wlActive * 0.22;
+      float plateHash = gbHash12(lhCell + vec2(stWn.x * 7.0 + stWn.z * 11.0, 3.0));
+      float warp = (stTriNoise(stNp + vec3(3.1, -5.2, 8.7), stW, 1.9) - 0.5) * 0.24;
+      float chipNoise = stTriFbm(stNp + vec3(warp * 1.4), stW, 0.85) * 0.60
+                      + stTriNoise(stNp + vec3(-7.3, 4.1, 2.9), stW, 3.8) * 0.40;
+      float chipScore = chipNoise + seamProx * 0.28 + bolt * 0.20 + sprayBias;
+      float chipThresh = 1.0 - clamp(uChipAmount, 0.0, 1.0) * 0.56;
+      float chipMask = smoothstep(chipThresh, chipThresh + 0.055, chipScore);
+      float primerRim = smoothstep(chipThresh - 0.070, chipThresh - 0.012, chipScore) * (1.0 - chipMask);
+      float oxideHalo = smoothstep(chipThresh - 0.20, chipThresh - 0.03, chipScore) * (1.0 - chipMask) * uRustAmount;
+
+      // Prominent gravity-driven vertical rust bleed streaks dripping below horizontal flanges.
+      float streakAxis = stW.x > stW.z ? stNp.z : stNp.x;
+      float streakN = gbRotFbm(vec2(streakAxis * 2.2 + 3.4, stNp.y * 0.18));
+      float streakDetail = gbNoise(vec2(streakAxis * 5.8 - 1.7, stNp.y * 0.55));
+      float drip = smoothstep(0.98, 0.08, lhF.y) * smoothstep(0.36, 0.78, streakN * 0.72 + streakDetail * 0.28);
+      float rustStreak = drip * stVertMask * uRustAmount;
+
+      // Sun-chalked marine paint base with uneven patch fading.
+      float chalk = stTriFbm(vStructWorldPos, stW, 0.18);
+      vec3 paintCol = diffuseColor.rgb * (0.86 + 0.18 * chalk + (plateHash - 0.5) * 0.10);
+      paintCol = mix(paintCol, paintCol * 1.06 + vec3(0.02), smoothstep(0.55, 0.90, chalk) * 0.30);
+      paintCol *= 1.0 - 0.36 * lhSeam + 0.10 * bolt;
+
+      // Linearized bare iron (#282c30) & layered hematite / burnt-sienna / rust-orange oxidation.
+      vec3 bareIron = vec3(0.021, 0.025, 0.030);
+      vec3 hematite = vec3(0.068, 0.014, 0.005);
+      vec3 burntSienna = vec3(0.320, 0.053, 0.009);
+      vec3 rustOrange = vec3(0.550, 0.122, 0.018);
+      vec3 rustOchre = vec3(0.420, 0.145, 0.028);
+
+      float pitN = stTriNoise(stNp + vec3(15.2, -3.4, 7.1), stW, 5.6);
+      float rustFill = smoothstep(0.18, 0.68, pitN * 0.50 + uRustAmount * 0.62);
+      vec3 rustMix = mix(hematite, burntSienna, smoothstep(0.24, 0.72, pitN));
+      rustMix = mix(rustMix, rustOrange, smoothstep(0.58, 0.90, stTriNoise(stNp + vec3(-4.1, 8.2, -9.3), stW, 3.6)));
+      vec3 chipInterior = mix(bareIron, rustMix, rustFill);
+
+      vec3 iCol = mix(paintCol, rustOchre, oxideHalo * 0.34);
+      iCol = mix(iCol, uPrimerColor * (0.84 + 0.28 * pitN), primerRim * 0.90);
+      iCol = mix(iCol, chipInterior, chipMask);
+      iCol = mix(iCol, mix(burntSienna, rustOrange, 0.35), rustStreak * 0.62);
+      diffuseColor.rgb = iCol;
+
+      // Relief normals for plate seams, flange bolts, curling paint rim, and pitted rust.
+      float dH = (smoothstep(0.95, 0.996, lhF.y) - (1.0 - smoothstep(0.004, 0.05, lhF.y))) * 0.34 * stDetail;
+      float dV = (smoothstep(0.96, 0.996, lhF.x) - (1.0 - smoothstep(0.004, 0.04, lhF.x))) * 0.28 * stDetail;
+      float chipEdge = primerRim * (chipScore - (chipThresh - 0.04));
+      float pitG = (stTriNoise(stNp + vec3(0.05, 0.0, 0.0), stW, 5.6) - stTriNoise(stNp - vec3(0.05, 0.0, 0.0), stW, 5.6)) * 0.28 * chipMask * stFine;
+      vec3 tangU = stW.x > max(stW.y, stW.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+      vec3 tangV = stW.y > max(stW.x, stW.z) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+      stBumpW = tangU * (dV - boltF.x * bolt * 1.6 + chipEdge * 3.2 + pitG)
+              + tangV * (dH - boltF.y * bolt * 1.6 + chipEdge * 2.6);
+
+      float intRough = mix(0.45, 0.93, rustFill);
+      float intMetal = mix(0.62, 0.05, rustFill);
+      stRoughFactor = mix(0.72 + 0.10 * chalk, 0.84, primerRim * 0.85);
+      stRoughFactor = mix(stRoughFactor, intRough, chipMask);
+      stRoughFactor = mix(stRoughFactor, 0.91, rustStreak * 0.55);
+
+      stMetalFactor = mix(metalness, 0.10, primerRim * 0.85);
+      stMetalFactor = mix(stMetalFactor, intMetal, chipMask);
+      stMetalFactor = mix(stMetalFactor, 0.06, rustStreak * 0.55);`,
+    );
+    shader.fragmentShader = injectStandardFooter(shader.fragmentShader);
+  };
+  return mat;
+}
+
+export interface GraniteCribMaterialOptions {
+  color: THREE.ColorRepresentation;
+  roughness?: number;
+  waterlineY?: number;
+}
+
+/** Cyclopean cut-granite lighthouse crib pier with algae line, ice scour, efflorescence, and iron runoff. */
+export function createWeatheredGraniteCribMaterial(opts: GraniteCribMaterialOptions): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: opts.color,
+    roughness: opts.roughness ?? 0.88,
+    metalness: 0.02,
+  });
+  const uWaterlineY = { value: opts.waterlineY ?? 0.0 };
+
+  mat.customProgramCacheKey = () => 'shipsim-struct-granite-crib-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaterlineY = uWaterlineY;
+    shader.vertexShader = injectTriplanarVertex(shader.vertexShader);
+    shader.fragmentShader = injectFragmentCommon(shader.fragmentShader, `uniform float uWaterlineY;`);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      vec3 stWn = normalize(vStructWorldNorm);
+      vec3 stW = stTriWeights(stWn);
+      vec3 stLp = mod(vStructWorldPos, 64.0);
+      vec3 stNp = mod(vStructWorldPos, 512.0);
+      float stFw = length(fwidth(vStructWorldPos));
+      float stDetail = 1.0 - smoothstep(0.08, 0.85, stFw);
+      float stFine = 1.0 - smoothstep(0.035, 0.32, stFw);
+      float stVertMask = 1.0 - stW.y;
+
+      float stRoughFactor = roughness;
+      float stMetalFactor = metalness;
+      vec3 stBumpW = vec3(0.0);
+
+      // Running-bond cyclopean granite blocks (1.6 m x 0.64 m sides, 1.0 x 1.0 m top — divisors of 64.0 m).
+      float vU = stW.x > stW.z ? stLp.z : stLp.x;
+      float rowIdx = floor(stLp.y / 0.64);
+      float rowOff = fract(rowIdx * 0.5) * 0.8;
+      vec2 vGrid = vec2((vU + rowOff) / 1.6, stLp.y / 0.64);
+      vec2 hGrid = stLp.xz / 1.0;
+      vec2 gUv = stW.y > max(stW.x, stW.z) ? hGrid : vGrid;
+      vec2 gCell = floor(gUv);
+      vec2 gF = fract(gUv);
+
+      float blkHash = gbHash12(gCell + vec2(stWn.x * 9.0 + stWn.z * 5.0, stWn.y * 3.0));
+      vec3 gWarm = vec3(0.32, 0.25, 0.21);
+      vec3 gMid = vec3(0.26, 0.25, 0.23);
+      vec3 gDark = vec3(0.14, 0.14, 0.13);
+      vec3 blkTint = blkHash < 0.45
+        ? mix(gDark, gMid, blkHash / 0.45)
+        : mix(gMid, gWarm, (blkHash - 0.45) / 0.55);
+
+      float spallNoise = (stTriNoise(stNp + vec3(2.3, 6.7, -4.1), stW, 3.2) - 0.5) * 0.04;
+      float mortarU = stEdgeBand(gF.x + spallNoise, 0.008, 0.042);
+      float mortarV = stEdgeBand(gF.y + spallNoise, 0.016, 0.068);
+      float mortar = max(mortarU, mortarV) * stDetail;
+
+      float speckle = stTriNoise(stNp, stW, 6.5) * 0.55 + stTriNoise(stNp + vec3(7.1, -3.9, 5.2), stW, 12.0) * 0.45;
+      float macro = stTriFbm(vStructWorldPos, stW, 0.11);
+
+      vec3 gCol = mix(diffuseColor.rgb * 0.85, blkTint, 0.52) * (0.88 + 0.24 * macro);
+      gCol *= 0.88 + 0.24 * speckle * stFine;
+      gCol = mix(gCol, vec3(0.12, 0.11, 0.095), mortar * 0.78);
+
+      // Live Lake Erie waterline weathering zones.
+      float hWater = vStructWorldPos.y - uWaterlineY;
+      float algae = (1.0 - smoothstep(0.18, 0.48, hWater)) * stVertMask;
+      float splash = (1.0 - smoothstep(0.45, 2.20, hWater)) * (0.68 + 0.32 * gbNoise(vec2(vU * 0.75, hWater * 1.9))) * stVertMask;
+      float efflor = smoothstep(2.55, 3.15, vStructWorldPos.y)
+                   * smoothstep(0.55, 0.86, gbRotFbm(vec2(vU * 1.4, stNp.y * 0.6)))
+                   * stVertMask;
+      float ironRunoff = smoothstep(1.95, 3.95, vStructWorldPos.y)
+                       * smoothstep(0.48, 0.82, gbRotFbm(vec2(vU * 1.9 + 5.1, stNp.y * 0.24)))
+                       * stVertMask;
+
+      gCol = mix(gCol, gCol * vec3(0.42, 0.52, 0.30), algae * 0.85);
+      gCol = mix(gCol, gCol * vec3(0.56, 0.54, 0.50), splash * 0.58 * (1.0 - algae * 0.4));
+      gCol = mix(gCol, vec3(0.76, 0.74, 0.68), efflor * 0.34 * stDetail);
+      gCol = mix(gCol, vec3(0.36, 0.12, 0.03), ironRunoff * 0.45);
+      diffuseColor.rgb = gCol;
+
+      float bU = (smoothstep(0.93, 0.992, gF.x) - (1.0 - smoothstep(0.008, 0.07, gF.x))) * 0.35 * stDetail;
+      float bV = (smoothstep(0.92, 0.990, gF.y) - (1.0 - smoothstep(0.010, 0.08, gF.y))) * 0.35 * stDetail;
+      vec3 tangU = stW.x > max(stW.y, stW.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+      vec3 tangV = stW.y > max(stW.x, stW.z) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+      stBumpW = tangU * bU + tangV * bV;
+
+      stRoughFactor = clamp(0.84 + 0.10 * macro + 0.08 * mortar, 0.74, 0.98);
+      stRoughFactor = mix(stRoughFactor, 0.54, splash * 0.72);
+      stRoughFactor = mix(stRoughFactor, 0.30, algae * 0.92);`,
+    );
+    shader.fragmentShader = injectStandardFooter(shader.fragmentShader);
+  };
+  return mat;
+}
