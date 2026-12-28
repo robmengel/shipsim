@@ -8,12 +8,33 @@ import type {
   VesselSnapshot,
 } from '@shipsim/sim-core/shared/types';
 import { mToFt, msToKn } from '@shipsim/sim-core/shared/units';
+import { bindSwipeUpDismiss } from './swipeDismiss';
 
 const LOCK_HUD_CSS = `
-.lock-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:296px;z-index:11;pointer-events:auto;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7;background:rgba(8,18,28,.82);border:1px solid rgba(160,200,230,.24);border-radius:8px;padding:8px 10px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
-.lock-hud .lh-top{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:5px}
-.lock-hud .lh-title{font-size:11px;font-weight:700;letter-spacing:.08em;color:#9fc3dc;text-transform:uppercase}
-.lock-hud .lh-irl{font-size:10px;color:#8fb0c6}
+.lock-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:296px;z-index:11;pointer-events:none;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7}
+.lock-hud.dismissed{width:auto}
+.lock-hud .lh-card{pointer-events:auto;background:rgba(8,18,28,.84);border:1px solid rgba(160,200,230,.24);border-radius:8px;padding:8px 10px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);touch-action:none}
+.lock-hud.dismissed .lh-card{display:none}
+.lock-hud .lh-top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px;margin-bottom:5px;touch-action:none}
+.lock-hud .lh-head-meta{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.lock-hud .lh-title{font-size:11px;font-weight:700;letter-spacing:.08em;color:#9fc3dc;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lock-hud .lh-irl{font-size:9.5px;line-height:1.15;color:#8fb0c6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lock-hud .lh-dismiss{background:rgba(16,34,50,.82);color:#9fc3dc;border:1px solid rgba(160,200,230,.28);border-radius:5px;min-width:24px;height:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;font:inherit;font-size:11px;font-weight:700;line-height:1;cursor:pointer;flex-shrink:0;touch-action:manipulation}
+.lock-hud .lh-dismiss:hover,.lock-hud .lh-dismiss:active{background:rgba(48,100,138,.48);border-color:rgba(160,215,245,.65);color:#fff}
+.lock-hud .lh-handle{display:none;width:32px;height:3px;border-radius:999px;background:rgba(160,200,230,.34);margin:6px auto 0;touch-action:none}
+.lock-hud .lh-pill{display:none;pointer-events:auto;align-items:center;gap:6px;max-width:260px;padding:6px 10px;border-radius:999px;border:1px solid rgba(160,200,230,.34);background:rgba(8,18,28,.86);color:#e8f1f7;font:11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;letter-spacing:.04em;cursor:pointer;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);box-shadow:0 4px 14px rgba(0,0,0,.35);touch-action:manipulation}
+.lock-hud.dismissed .lh-pill{display:inline-flex}
+.lock-hud .lh-pill.tone-ready{background:rgba(20,76,46,.92);border-color:rgba(120,245,165,.78);color:#fff}
+.lock-hud .lh-pill.tone-ok{border-color:rgba(94,224,138,.55)}
+.lock-hud .lh-pill.tone-warn{border-color:rgba(255,210,87,.65)}
+.lock-hud .lh-pill.tone-bad{border-color:rgba(255,107,99,.75)}
+.lock-hud .lh-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:#3fa7e0}
+.lock-hud .lh-pill.tone-ready .lh-dot,.lock-hud .lh-pill.tone-ok .lh-dot{background:#5ee08a}
+.lock-hud .lh-pill.tone-warn .lh-dot{background:#ffd257}
+.lock-hud .lh-pill.tone-bad .lh-dot{background:#ff6b63}
+.lock-hud .lh-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.lock-hud .lh-pill-chev{color:#9fc3dc;flex-shrink:0}
+.lock-hud .lh-pill.tone-ready .lh-pill-chev{color:#d9ffe7}
 .lock-hud .lh-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px}
 .lock-hud .lh-tab{background:rgba(16,34,50,.85);color:#b7cde0;border:1px solid rgba(160,200,230,.22);border-radius:4px;padding:4px 5px;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;text-align:center}
 .lock-hud .lh-tab.active{background:rgba(48,125,180,.42);border-color:rgba(140,210,250,.7);color:#fff}
@@ -33,15 +54,102 @@ const LOCK_HUD_CSS = `
 .lock-hud .lh-btn.ready:hover{background:rgba(44,160,88,.95)}
 .lock-hud .lh-btn:disabled{opacity:.6;cursor:default}
 
+@media (max-width:940px),(pointer:coarse){
+  .lock-hud .lh-handle{display:block}
+}
+
 @media (max-width:940px){
-  .lock-hud{top:max(58px,calc(env(safe-area-inset-top) + 50px));width:min(280px,calc(100vw - 24px));padding:6px 8px}
+  .lock-hud:not(.dismissed){top:max(58px,calc(env(safe-area-inset-top) + 50px));width:min(280px,calc(100vw - 24px))}
+  .lock-hud .lh-card{padding:6px 8px}
   .lock-hud .lh-diag{height:54px}
+}
+
+@media (max-width:680px),(max-height:500px){
+  .lock-hud .lh-top{align-items:center}
+  .lock-hud .lh-irl{display:none}
+  .lock-hud .lh-dismiss{min-width:30px;height:26px;font-size:12px}
+  .lock-hud.dismissed{top:max(66px,calc(env(safe-area-inset-top) + 58px));left:max(8px,env(safe-area-inset-left));transform:none;max-width:calc(100vw - 194px)}
+  .lock-hud .lh-pill{max-width:100%;padding:6px 9px;font-size:10.5px}
+}
+
+@media (max-width:680px) and (min-height:501px){
+  .lock-hud:not(.dismissed){top:max(176px,calc(env(safe-area-inset-top) + 168px))}
+}
+
+@media (max-height:500px){
+  .lock-hud:not(.dismissed){top:max(8px,env(safe-area-inset-top))}
+  .lock-hud .lh-card{max-height:calc(100dvh - 16px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+  .lock-hud .lh-diag{height:44px}
+}
+
+@media (min-width:741px) and (max-height:500px){
+  .lock-hud:not(.dismissed){left:calc(50% + 52px);width:min(280px,calc(100vw - 488px))}
+}
+
+@media (max-width:740px) and (max-height:500px){
+  .lock-hud:not(.dismissed){top:max(62px,calc(env(safe-area-inset-top) + 54px))}
+  .lock-hud .lh-card{max-height:calc(100dvh - 70px)}
+}
+
+@media (max-width:680px){
+  .hud:has(.ch-hud.active) .lock-hud.dismissed{top:max(130px,calc(env(safe-area-inset-top) + 122px))}
 }
 `;
 
 export type LockHudAction = (action: 'request' | 'toggleMoor' | 'select', lockId?: LockId) => void;
+export type HudPillTone = 'idle' | 'ok' | 'ready' | 'warn' | 'bad';
+export interface HudPillState {
+  text: string;
+  tone: HudPillTone;
+}
 
 const fmtFt = (m: number) => `${mToFt(m).toFixed(1)}ft`;
+
+function shortLockName(ch: LockChamberSnapshot): string {
+  if (ch.id === 'poe') return 'POE';
+  if (ch.id === 'macarthur') return 'MAC';
+  if (ch.id === 'chicago') return 'CHI LOCK';
+  if (ch.id.startsWith('welland-')) return `LOCK ${ch.id.slice('welland-'.length).toUpperCase()}`;
+  return ch.name.replace(/\s*\([^)]*\)/g, '').trim().toUpperCase();
+}
+
+export function formatLockPill(ch: LockChamberSnapshot, clr: LockClearanceSnapshot | null): HudPillState {
+  const tag = shortLockName(ch);
+  if (clr?.gateStrike) return { text: `${tag} · GATE STRIKE`, tone: 'bad' };
+  if (clr && !clr.fits) return { text: `${tag} · TOO LARGE`, tone: 'bad' };
+  if (clr?.canCastOff && ch.moored) return { text: `${tag} · CAST OFF`, tone: 'ready' };
+  if (ch.moored) {
+    return {
+      text: ch.remainingS > 0.2 ? `${tag} · ${Math.ceil(ch.remainingS)}s` : `${tag} · LOCKING`,
+      tone: 'warn',
+    };
+  }
+  if (clr?.canMoor) return { text: `${tag} · TIE LINES`, tone: 'ready' };
+  if (ch.phase === 'ready_enter') {
+    return clr?.insideStopBox
+      ? { text: `${tag} · SLOW TO TIE`, tone: 'warn' }
+      : { text: `${tag} · ENTER`, tone: 'ok' };
+  }
+  if (ch.phase === 'ready_exit') return { text: `${tag} · DEPART`, tone: 'ok' };
+  if (
+    ch.phase === 'equalizing_entry' ||
+    ch.phase === 'opening_entry' ||
+    ch.phase === 'closing_entry' ||
+    ch.phase === 'transferring' ||
+    ch.phase === 'opening_exit'
+  ) {
+    return {
+      text: ch.remainingS > 0.2 ? `${tag} · ${Math.ceil(ch.remainingS)}s` : `${tag} · BUSY`,
+      tone: 'warn',
+    };
+  }
+  if (clr && Number.isFinite(clr.distToLockM) && clr.distToLockM < 10_000) {
+    const dist =
+      clr.distToLockM >= 1000 ? `${(clr.distToLockM / 1000).toFixed(1)}km` : `${Math.round(clr.distToLockM)}m`;
+    return { text: `${tag} · ${dist}`, tone: 'idle' };
+  }
+  return { text: `LOCK · ${tag}`, tone: 'idle' };
+}
 
 function clrClass(m: number, okThresh = 0.45): string {
   if (m < 0.08) return 'bad';
@@ -51,6 +159,10 @@ function clrClass(m: number, okThresh = 0.45): string {
 
 export class LockHud {
   readonly root: HTMLElement;
+  private readonly cardEl: HTMLElement;
+  private readonly pillBtn: HTMLButtonElement;
+  private readonly pillTxtEl: HTMLSpanElement;
+  private readonly dismissBtn: HTMLButtonElement;
   private readonly titleEl: HTMLElement;
   private readonly irlEl: HTMLElement;
   private readonly tabsEl: HTMLElement;
@@ -64,60 +176,85 @@ export class LockHud {
   private readonly gridEl: HTMLElement;
   private readonly actionBtn: HTMLButtonElement;
   private activeSnap: LockComplexSnapshot | undefined;
+  private activeVessel: VesselSnapshot | undefined;
+  private dismissed = false;
+  private lastPillText = '';
+  private lastPillTone: HudPillTone | '' = '';
   private lastPhaseHtml = '';
   private lastGridHtml = '';
 
   constructor(parent: HTMLElement, private readonly onAction: LockHudAction) {
-    const style = document.createElement('style');
-    style.textContent = LOCK_HUD_CSS;
-    document.head.appendChild(style);
+    if (!document.getElementById('lock-hud-style')) {
+      const style = document.createElement('style');
+      style.id = 'lock-hud-style';
+      style.textContent = LOCK_HUD_CSS;
+      document.head.appendChild(style);
+    }
 
     this.root = document.createElement('div');
     this.root.className = 'lock-hud';
     this.root.style.display = 'none';
 
+    this.cardEl = document.createElement('div');
+    this.cardEl.className = 'lh-card';
+
     const top = document.createElement('div');
     top.className = 'lh-top';
+    const headMeta = document.createElement('div');
+    headMeta.className = 'lh-head-meta';
     this.titleEl = document.createElement('span');
     this.titleEl.className = 'lh-title';
     this.titleEl.textContent = 'Lock Control';
     this.irlEl = document.createElement('span');
     this.irlEl.className = 'lh-irl';
-    top.append(this.titleEl, this.irlEl);
-    this.root.appendChild(top);
+    headMeta.append(this.titleEl, this.irlEl);
+
+    this.dismissBtn = document.createElement('button');
+    this.dismissBtn.type = 'button';
+    this.dismissBtn.className = 'lh-dismiss';
+    this.dismissBtn.textContent = '✕';
+    this.dismissBtn.setAttribute('aria-label', 'Dismiss lock card');
+    this.dismissBtn.title = 'Dismiss lock card';
+    this.dismissBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.dismissBtn.addEventListener('click', () => {
+      this.dismissBtn.blur();
+      this.setDismissed(true);
+    });
+    top.append(headMeta, this.dismissBtn);
+    this.cardEl.appendChild(top);
 
     this.tabsEl = document.createElement('div');
     this.tabsEl.className = 'lh-tabs';
     this.tabPoe = this.makeTab('POE · 1200×110', () => this.onAction('select', 'poe'));
     this.tabMac = this.makeTab('MAC · 800×80', () => this.onAction('select', 'macarthur'));
     this.tabsEl.append(this.tabPoe, this.tabMac);
-    this.root.appendChild(this.tabsEl);
+    this.cardEl.appendChild(this.tabsEl);
 
     const ph = document.createElement('div');
     ph.className = 'lh-phase';
     this.phaseTxt = document.createElement('span');
     this.lvlTxt = document.createElement('span');
     ph.append(this.phaseTxt, this.lvlTxt);
-    this.root.appendChild(ph);
+    this.cardEl.appendChild(ph);
 
     const bar = document.createElement('div');
     bar.className = 'lh-bar';
     this.progFill = document.createElement('div');
     bar.appendChild(this.progFill);
-    this.root.appendChild(bar);
+    this.cardEl.appendChild(bar);
 
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'lh-diag';
     this.canvas.width = 276;
     this.canvas.height = 68;
-    this.root.appendChild(this.canvas);
+    this.cardEl.appendChild(this.canvas);
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('2D context unavailable for LockHud');
     this.ctx = ctx;
 
     this.gridEl = document.createElement('div');
     this.gridEl.className = 'lh-grid';
-    this.root.appendChild(this.gridEl);
+    this.cardEl.appendChild(this.gridEl);
 
     this.actionBtn = document.createElement('button');
     this.actionBtn.type = 'button';
@@ -127,9 +264,53 @@ export class LockHud {
       this.actionBtn.blur();
       this.handlePrimaryClick();
     });
-    this.root.appendChild(this.actionBtn);
+    this.cardEl.appendChild(this.actionBtn);
 
+    const handle = document.createElement('div');
+    handle.className = 'lh-handle';
+    handle.setAttribute('aria-hidden', 'true');
+    this.cardEl.appendChild(handle);
+
+    bindSwipeUpDismiss(this.cardEl, () => this.setDismissed(true), {
+      alwaysDragEls: [top, handle],
+    });
+
+    this.pillBtn = document.createElement('button');
+    this.pillBtn.type = 'button';
+    this.pillBtn.className = 'lh-pill';
+    this.pillBtn.setAttribute('aria-label', 'Show lock card');
+    this.pillBtn.setAttribute('aria-expanded', 'true');
+    this.pillBtn.title = 'Show lock card';
+    const dot = document.createElement('span');
+    dot.className = 'lh-dot';
+    this.pillTxtEl = document.createElement('span');
+    this.pillTxtEl.className = 'lh-pill-txt';
+    const chev = document.createElement('span');
+    chev.className = 'lh-pill-chev';
+    chev.textContent = '▾';
+    this.pillBtn.append(dot, this.pillTxtEl, chev);
+    this.pillBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.pillBtn.addEventListener('click', () => {
+      this.pillBtn.blur();
+      this.setDismissed(false);
+    });
+
+    this.root.append(this.cardEl, this.pillBtn);
     parent.appendChild(this.root);
+  }
+
+  isDismissed(): boolean {
+    return this.dismissed;
+  }
+
+  setDismissed(dismissed: boolean): void {
+    if (this.dismissed === dismissed) return;
+    this.dismissed = dismissed;
+    this.root.classList.toggle('dismissed', dismissed);
+    this.pillBtn.setAttribute('aria-expanded', String(!dismissed));
+    if (this.activeSnap && this.activeVessel) {
+      this.update(this.activeSnap, this.activeVessel);
+    }
   }
 
   private makeTab(label: string, onClick: () => void): HTMLButtonElement {
@@ -159,17 +340,31 @@ export class LockHud {
 
   update(snap: LockComplexSnapshot | undefined, vessel: VesselSnapshot | undefined): void {
     this.activeSnap = snap;
+    this.activeVessel = vessel;
     if (!snap || !vessel || (snap.clearance && snap.clearance.distToLockM > snap.hudRevealDistM)) {
       this.root.style.display = 'none';
       return;
     }
     this.root.style.display = '';
 
-    this.titleEl.textContent = snap.title;
-    this.irlEl.textContent = snap.irlNote;
-
     const ch = snap.locks.find((l) => l.id === snap.activeLockId) ?? snap.locks[0]!;
     const clr = snap.clearance;
+
+    if (this.dismissed) {
+      const pill = formatLockPill(ch, clr);
+      if (pill.text !== this.lastPillText) {
+        this.lastPillText = pill.text;
+        this.pillTxtEl.textContent = pill.text;
+      }
+      if (pill.tone !== this.lastPillTone) {
+        this.lastPillTone = pill.tone;
+        this.pillBtn.className = `lh-pill tone-${pill.tone}`;
+      }
+      return;
+    }
+
+    this.titleEl.textContent = snap.title;
+    this.irlEl.textContent = snap.irlNote;
 
     if (snap.complexId === 'welland') {
       const groupIds = ch.parallelGroupIds;

@@ -10,12 +10,34 @@ import type {
 } from '@shipsim/sim-core/shared/types';
 import { DEG, FOOT, mToFt, msToKn } from '@shipsim/sim-core/shared/units';
 import type { CommodityId } from '@shipsim/sim-core/sim/world/Ports';
+import type { HudPillState, HudPillTone } from './LockHud';
+import { bindSwipeUpDismiss } from './swipeDismiss';
 
 const DOCKING_HUD_CSS = `
-.dock-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:296px;z-index:11;pointer-events:auto;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7;background:rgba(8,18,28,.84);border:1px solid rgba(160,200,230,.24);border-radius:8px;padding:8px 10px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
-.dock-hud .dh-top{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:5px}
-.dock-hud .dh-title{font-size:11px;font-weight:700;letter-spacing:.07em;color:#9fc3dc;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dock-hud .dh-port{font-size:10px;color:#8fb0c6;white-space:nowrap}
+.dock-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:296px;z-index:11;pointer-events:none;font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e8f1f7}
+.dock-hud.dismissed{width:auto}
+.dock-hud .dh-card{pointer-events:auto;background:rgba(8,18,28,.84);border:1px solid rgba(160,200,230,.24);border-radius:8px;padding:8px 10px;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);touch-action:none}
+.dock-hud.dismissed .dh-card{display:none}
+.dock-hud .dh-top{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;touch-action:none}
+.dock-hud .dh-title{flex:1;min-width:0;font-size:11px;font-weight:700;letter-spacing:.07em;color:#9fc3dc;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dock-hud .dh-port{flex-shrink:0;max-width:96px;font-size:10px;color:#8fb0c6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dock-hud .dh-port.moored{color:#5ee08a;font-weight:600}
+.dock-hud .dh-dismiss{background:rgba(16,34,50,.82);color:#9fc3dc;border:1px solid rgba(160,200,230,.28);border-radius:5px;min-width:24px;height:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;font:inherit;font-size:11px;font-weight:700;line-height:1;cursor:pointer;flex-shrink:0;touch-action:manipulation}
+.dock-hud .dh-dismiss:hover,.dock-hud .dh-dismiss:active{background:rgba(48,100,138,.48);border-color:rgba(160,215,245,.65);color:#fff}
+.dock-hud .dh-handle{display:none;width:32px;height:3px;border-radius:999px;background:rgba(160,200,230,.34);margin:6px auto 0;touch-action:none}
+.dock-hud .dh-pill{display:none;pointer-events:auto;align-items:center;gap:6px;max-width:260px;padding:6px 10px;border-radius:999px;border:1px solid rgba(160,200,230,.34);background:rgba(8,18,28,.86);color:#e8f1f7;font:11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;letter-spacing:.04em;cursor:pointer;backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);box-shadow:0 4px 14px rgba(0,0,0,.35);touch-action:manipulation}
+.dock-hud.dismissed .dh-pill{display:inline-flex}
+.dock-hud .dh-pill.tone-ready{background:rgba(20,76,46,.92);border-color:rgba(120,245,165,.78);color:#fff}
+.dock-hud .dh-pill.tone-ok{border-color:rgba(94,224,138,.55)}
+.dock-hud .dh-pill.tone-warn{border-color:rgba(255,210,87,.65)}
+.dock-hud .dh-pill.tone-bad{border-color:rgba(255,107,99,.75)}
+.dock-hud .dh-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:#3fa7e0}
+.dock-hud .dh-pill.tone-ready .dh-dot,.dock-hud .dh-pill.tone-ok .dh-dot{background:#5ee08a}
+.dock-hud .dh-pill.tone-warn .dh-dot{background:#ffd257}
+.dock-hud .dh-pill.tone-bad .dh-dot{background:#ff6b63}
+.dock-hud .dh-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dock-hud .dh-pill-chev{color:#9fc3dc;flex-shrink:0}
+.dock-hud .dh-pill.tone-ready .dh-pill-chev{color:#d9ffe7}
 .dock-hud .dh-diag{display:block;width:100%;height:66px;background:#0a1824;border:1px solid rgba(160,200,230,.18);border-radius:4px;margin-bottom:6px}
 .dock-hud .dh-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:11px;margin-bottom:6px}
 .dock-hud .dh-row{display:flex;justify-content:space-between;gap:4px}
@@ -37,14 +59,75 @@ const DOCKING_HUD_CSS = `
 .dock-hud .dh-c-sel{flex:1 1 auto;min-width:0;padding:4px 6px;border-radius:4px;border:1px solid rgba(160,200,230,.32);background:#0c1e2c;color:#e8f1f7;font:inherit;font-size:11px}
 .dock-hud .dh-c-ctrl .dh-btn{flex:1 1 0;padding:5px 6px;font-size:11px}
 
+@media (max-width:940px),(pointer:coarse){
+  .dock-hud .dh-handle{display:block}
+}
+
 @media (max-width:940px){
-  .dock-hud{top:max(58px,calc(env(safe-area-inset-top) + 50px));width:min(284px,calc(100vw - 24px));padding:6px 8px}
+  .dock-hud:not(.dismissed){top:max(58px,calc(env(safe-area-inset-top) + 50px));width:min(284px,calc(100vw - 24px))}
+  .dock-hud .dh-card{padding:6px 8px}
   .dock-hud .dh-diag{height:54px}
+}
+
+@media (max-width:680px),(max-height:500px){
+  .dock-hud .dh-dismiss{min-width:30px;height:26px;font-size:12px}
+  .dock-hud.dismissed{top:max(66px,calc(env(safe-area-inset-top) + 58px));left:max(8px,env(safe-area-inset-left));transform:none;max-width:calc(100vw - 194px)}
+  .dock-hud .dh-pill{max-width:100%;padding:6px 9px;font-size:10.5px}
+}
+
+@media (max-width:680px) and (min-height:501px){
+  .dock-hud:not(.dismissed){top:max(176px,calc(env(safe-area-inset-top) + 168px))}
+}
+
+@media (max-height:500px){
+  .dock-hud:not(.dismissed){top:max(8px,env(safe-area-inset-top))}
+  .dock-hud .dh-card{max-height:calc(100dvh - 16px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+  .dock-hud .dh-diag{height:44px}
+}
+
+@media (min-width:741px) and (max-height:500px){
+  .dock-hud:not(.dismissed){left:calc(50% + 52px);width:min(284px,calc(100vw - 488px))}
+}
+
+@media (max-width:740px) and (max-height:500px){
+  .dock-hud:not(.dismissed){top:max(62px,calc(env(safe-area-inset-top) + 54px))}
+  .dock-hud .dh-card{max-height:calc(100dvh - 70px)}
+}
+
+@media (max-width:680px){
+  .hud:has(.ch-hud.active) .dock-hud.dismissed{top:max(130px,calc(env(safe-area-inset-top) + 122px))}
 }
 `;
 
 export type DockingHudAction = (action: 'toggleMoor' | 'select', berthId?: string) => void;
 export type DockingHudCargoAction = (action: CargoActionKind, commodityId?: CommodityId) => void;
+
+export function formatDockingPill(
+  clr: BerthClearanceSnapshot,
+  cargo?: CargoHoldSnapshot,
+): HudPillState {
+  if (clr.occupiedByName) return { text: 'BERTH · OCCUPIED', tone: 'bad' };
+  if (!clr.fits) return { text: 'BERTH · TOO LONG', tone: 'bad' };
+  if (clr.isMoored) {
+    if (cargo?.transferMode === 'loading') {
+      return {
+        text: `LOAD · ${Math.round(cargo.fillFrac * 100)}%`,
+        tone: cargo.pausedReason ? 'warn' : 'ok',
+      };
+    }
+    if (cargo?.transferMode === 'unloading') {
+      return { text: `UNLOAD · ${Math.round(cargo.fillFrac * 100)}%`, tone: 'ok' };
+    }
+    if (clr.maxLineLoadRatio >= 0.85) {
+      return { text: `MOORED · LINE ${Math.round(clr.maxLineLoadRatio * 100)}%`, tone: 'bad' };
+    }
+    if (clr.canCastOff) return { text: 'MOORED · CAST OFF', tone: 'ready' };
+    return { text: 'MOORED', tone: 'ok' };
+  }
+  if (clr.canMoor) return { text: 'MOOR READY', tone: 'ready' };
+  if (clr.insideBerthBox) return { text: 'BERTH · ALIGN', tone: 'warn' };
+  return { text: `DOCK · ${Math.round(clr.distToBerthM)}m`, tone: 'idle' };
+}
 
 const fmtFt = (m: number) => `${mToFt(m).toFixed(1)}ft`;
 
@@ -57,6 +140,10 @@ function closingClass(closingMs: number): string {
 
 export class DockingHud {
   readonly root: HTMLElement;
+  private readonly cardEl: HTMLElement;
+  private readonly pillBtn: HTMLButtonElement;
+  private readonly pillTxtEl: HTMLSpanElement;
+  private readonly dismissBtn: HTMLButtonElement;
   private readonly titleEl: HTMLElement;
   private readonly portEl: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -76,19 +163,34 @@ export class DockingHud {
   private lastCargoMetaHtml = '';
   private latestClearance: BerthClearanceSnapshot | null = null;
   private showing = false;
+  private dismissed = false;
+  private lastPillText = '';
+  private lastPillTone: HudPillTone | '' = '';
+  private lastUpdateArgs: {
+    harbor: HarborStateSnapshot | undefined;
+    lockHudActive: boolean;
+    cargo?: CargoHoldSnapshot;
+    activeContract?: ActiveContractState | null;
+  } | null = null;
 
   constructor(
     parent: HTMLElement,
     onAction: DockingHudAction,
     private readonly onCargoAction?: DockingHudCargoAction,
   ) {
-    const style = document.createElement('style');
-    style.textContent = DOCKING_HUD_CSS;
-    document.head.appendChild(style);
+    if (!document.getElementById('dock-hud-style')) {
+      const style = document.createElement('style');
+      style.id = 'dock-hud-style';
+      style.textContent = DOCKING_HUD_CSS;
+      document.head.appendChild(style);
+    }
 
     this.root = document.createElement('div');
     this.root.className = 'dock-hud';
     this.root.style.display = 'none';
+
+    this.cardEl = document.createElement('div');
+    this.cardEl.className = 'dh-card';
 
     const top = document.createElement('div');
     top.className = 'dh-top';
@@ -96,21 +198,32 @@ export class DockingHud {
     this.titleEl.className = 'dh-title';
     this.portEl = document.createElement('div');
     this.portEl.className = 'dh-port';
-    top.append(this.titleEl, this.portEl);
-    this.root.appendChild(top);
+    this.dismissBtn = document.createElement('button');
+    this.dismissBtn.type = 'button';
+    this.dismissBtn.className = 'dh-dismiss';
+    this.dismissBtn.textContent = '✕';
+    this.dismissBtn.setAttribute('aria-label', 'Dismiss mooring card');
+    this.dismissBtn.title = 'Dismiss mooring card';
+    this.dismissBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.dismissBtn.addEventListener('click', () => {
+      this.dismissBtn.blur();
+      this.setDismissed(true);
+    });
+    top.append(this.titleEl, this.portEl, this.dismissBtn);
+    this.cardEl.appendChild(top);
 
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'dh-diag';
     this.canvas.width = 276;
     this.canvas.height = 66;
-    this.root.appendChild(this.canvas);
+    this.cardEl.appendChild(this.canvas);
     const ctx = this.canvas.getContext('2d');
     if (!ctx) throw new Error('2D context unavailable');
     this.ctx = ctx;
 
     this.gridEl = document.createElement('div');
     this.gridEl.className = 'dh-grid';
-    this.root.appendChild(this.gridEl);
+    this.cardEl.appendChild(this.gridEl);
 
     this.actionBtn = document.createElement('button');
     this.actionBtn.type = 'button';
@@ -120,7 +233,7 @@ export class DockingHud {
       this.actionBtn.blur();
       onAction('toggleMoor', this.latestClearance?.berthId);
     });
-    this.root.appendChild(this.actionBtn);
+    this.cardEl.appendChild(this.actionBtn);
 
     this.cargoWrapEl = document.createElement('div');
     this.cargoWrapEl.className = 'dh-cargo';
@@ -179,9 +292,54 @@ export class DockingHud {
 
     ctrlRow.append(this.commoditySelectEl, this.loadBtn, this.unloadBtn, this.stopBtn);
     this.cargoWrapEl.appendChild(ctrlRow);
-    this.root.appendChild(this.cargoWrapEl);
+    this.cardEl.appendChild(this.cargoWrapEl);
 
+    const handle = document.createElement('div');
+    handle.className = 'dh-handle';
+    handle.setAttribute('aria-hidden', 'true');
+    this.cardEl.appendChild(handle);
+
+    bindSwipeUpDismiss(this.cardEl, () => this.setDismissed(true), {
+      alwaysDragEls: [top, handle],
+    });
+
+    this.pillBtn = document.createElement('button');
+    this.pillBtn.type = 'button';
+    this.pillBtn.className = 'dh-pill';
+    this.pillBtn.setAttribute('aria-label', 'Show mooring card');
+    this.pillBtn.setAttribute('aria-expanded', 'true');
+    this.pillBtn.title = 'Show mooring card';
+    const dot = document.createElement('span');
+    dot.className = 'dh-dot';
+    this.pillTxtEl = document.createElement('span');
+    this.pillTxtEl.className = 'dh-pill-txt';
+    const chev = document.createElement('span');
+    chev.className = 'dh-pill-chev';
+    chev.textContent = '▾';
+    this.pillBtn.append(dot, this.pillTxtEl, chev);
+    this.pillBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.pillBtn.addEventListener('click', () => {
+      this.pillBtn.blur();
+      this.setDismissed(false);
+    });
+
+    this.root.append(this.cardEl, this.pillBtn);
     parent.appendChild(this.root);
+  }
+
+  isDismissed(): boolean {
+    return this.dismissed;
+  }
+
+  setDismissed(dismissed: boolean): void {
+    if (this.dismissed === dismissed) return;
+    this.dismissed = dismissed;
+    this.root.classList.toggle('dismissed', dismissed);
+    this.pillBtn.setAttribute('aria-expanded', String(!dismissed));
+    if (this.lastUpdateArgs) {
+      const { harbor, lockHudActive, cargo, activeContract } = this.lastUpdateArgs;
+      this.update(harbor, lockHudActive, cargo, activeContract);
+    }
   }
 
   isVisible(): boolean {
@@ -198,6 +356,7 @@ export class DockingHud {
     cargo?: CargoHoldSnapshot,
     activeContract?: ActiveContractState | null,
   ): void {
+    this.lastUpdateArgs = { harbor, lockHudActive, cargo, activeContract };
     const clr = harbor?.clearance ?? null;
     this.latestClearance = clr;
     if (!clr || lockHudActive) {
@@ -208,8 +367,22 @@ export class DockingHud {
     this.root.style.display = 'block';
     this.showing = true;
 
+    if (this.dismissed) {
+      const pill = formatDockingPill(clr, cargo);
+      if (pill.text !== this.lastPillText) {
+        this.lastPillText = pill.text;
+        this.pillTxtEl.textContent = pill.text;
+      }
+      if (pill.tone !== this.lastPillTone) {
+        this.lastPillTone = pill.tone;
+        this.pillBtn.className = `dh-pill tone-${pill.tone}`;
+      }
+      return;
+    }
+
     this.titleEl.textContent = clr.berthName;
     this.portEl.textContent = clr.isMoored ? 'MOORED' : `${clr.portName}`;
+    this.portEl.classList.toggle('moored', clr.isMoored);
 
     const closingKn = msToKn(clr.lateralClosingMs);
     const closingFps = clr.lateralClosingMs / FOOT;
