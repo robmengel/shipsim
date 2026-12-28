@@ -60,7 +60,10 @@ const MAX_SPOTLIGHTS = 3;
 /** Lat/lon boxes (inside a loaded harbor inset) where the terrain grid is subdivided. */
 const TERRAIN_REFINE_BOXES: Partial<Record<LakeId, readonly { insetId: string; south: number; north: number; west: number; east: number }[]>> = {
   // Chicago River Main Stem + lower branches (Lake Shore Dr -> Orleans/Halsted): 60 m-wide river.
-  michigan: [{ insetId: 'chicago-river', south: 41.870, north: 41.900, west: -87.650, east: -87.608 }],
+  michigan: [
+    { insetId: 'chicago-river', south: 41.870, north: 41.900, west: -87.650, east: -87.608 },
+    { insetId: 'ludington-harbor', south: 43.934, north: 43.959, west: -86.475, east: -86.435 },
+  ],
 };
 
 /** Reversed Chicago River pool sits 0.9 m below Lake Michigan; only the bed follows it. */

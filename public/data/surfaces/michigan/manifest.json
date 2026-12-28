@@ -1,12 +1,12 @@
 {
   "lake": "michigan",
   "version": 1,
-  "source": "Overture Maps 2026-11-18.0",
+  "source": "Overture Maps 2026-11-18.0, 2026-12-16.0",
   "chunkLatDeg": 0.025,
   "chunkLonDeg": 0.035,
   "minLat": 41.62,
   "minLon": -87.95,
-  "totalPolygons": 24257,
+  "totalPolygons": 24471,
   "classes": {
     "urban": 2134,
     "residential": 3465,
@@ -16,11 +16,11 @@
     "railway": 429,
     "wetland": 107,
     "park": 5213,
-    "forest": 2444,
-    "beach": 117,
-    "pitch": 902,
-    "plaza": 547,
-    "parking": 4754
+    "forest": 2547,
+    "beach": 122,
+    "pitch": 926,
+    "plaza": 548,
+    "parking": 4835
   },
   "chunks": [
     {
@@ -561,6 +561,41 @@
       "lon": -87.862503,
       "count": 3,
       "bytes": 220
+    },
+    {
+      "key": "92_42",
+      "lat": 43.932499,
+      "lon": -86.462502,
+      "count": 12,
+      "bytes": 1234
+    },
+    {
+      "key": "92_43",
+      "lat": 43.932499,
+      "lon": -86.427498,
+      "count": 43,
+      "bytes": 3206
+    },
+    {
+      "key": "93_42",
+      "lat": 43.9575,
+      "lon": -86.462502,
+      "count": 100,
+      "bytes": 9548
+    },
+    {
+      "key": "93_43",
+      "lat": 43.9575,
+      "lon": -86.427498,
+      "count": 43,
+      "bytes": 5032
+    },
+    {
+      "key": "94_42",
+      "lat": 43.982498,
+      "lon": -86.462502,
+      "count": 16,
+      "bytes": 866
     },
     {
       "key": "164_89",

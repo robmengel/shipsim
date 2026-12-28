@@ -163,7 +163,7 @@ def _extract_enc_box(lake: str, spec: dict[str, object]) -> dict[str, object]:
         path = ENC_ROOT / cell / f"{cell}.000"
         if not path.exists():
             raise FileNotFoundError(f"Missing NOAA ENC {path}. Run fetch_bathymetry.py --lake {lake} first.")
-        is_us5 = cell.startswith("US5")
+        is_us5 = cell.startswith(("US5", "CA5", "US6", "CA6"))
         lnd_dst = us5_lnd if is_us5 else us4_lnd
         dep_dst = us5_dep if is_us5 else us4_dep
         drg_dst = us5_drg if is_us5 else us4_drg
@@ -654,7 +654,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
     # US5 coverage masks out overlapping coarse US4 features to prevent duplicates.
     us5_cov_polys: list[object] = []
     for cell in cells:
-        if not cell.startswith(("US5", "CA5")):
+        if not cell.startswith(("US5", "CA5", "US6", "CA6")):
             continue
         path = ENC_ROOT / cell / f"{cell}.000"
         if not path.exists():
@@ -704,8 +704,8 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
         consumed.add(best_idx)
         return light_pts[best_idx][2]
 
-    # Process US5/CA5 (authoritative) + US4/CA4 outside US5/CA5 first.
-    for scale in (("US5", "CA5"), ("US4", "CA4")):
+    # Process US6/CA6 and US5/CA5 (authoritative) + US4/CA4 outside higher-scale coverage first.
+    for scale in (("US6", "CA6"), ("US5", "CA5"), ("US4", "CA4")):
         for cell in cells:
             if not cell.startswith(scale):
                 continue
@@ -764,7 +764,7 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
         markers.append(entry)
 
     nav_layers = ("BOYLAT", "BCNLAT", "BOYSAW", "BOYCAR", "BOYISD", "BCNSPP", "BOYSPP")
-    for scale in (("US5", "CA5"), ("US4", "CA4")):
+    for scale in (("US6", "CA6"), ("US5", "CA5"), ("US4", "CA4")):
         for cell in cells:
             if not cell.startswith(scale):
                 continue

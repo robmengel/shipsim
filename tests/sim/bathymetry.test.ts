@@ -538,6 +538,23 @@ describe('All Great Lakes NOAA bathymetry & ports', () => {
       const geo = new Geo(LAKE_ORIGINS[s.lake]);
       const [e0, n0] = geo.toLocal({ lat: s.lat, lon: s.lon });
       const hdgRad = s.headingDeg * DEG;
+      if (s.id === 'michigan-ludington-badger-dock') {
+        const ahead250 = geo.toLatLon(e0 + 250 * Math.sin(hdgRad), n0 + 250 * Math.cos(hdgRad));
+        const ahead250Depth = df.sampleDepth(ahead250.lat, ahead250.lon);
+        expect(ahead250Depth, s.id).not.toBeNull();
+        expect(ahead250Depth!, s.id).toBeGreaterThanOrEqual(7.5);
+        for (const [lat, lon, minDepth] of [
+          [43.95163, -86.45531, 6.0],
+          [43.95201, -86.46000, 6.0],
+          [43.95284, -86.46936, 6.0],
+          [43.95357, -86.47650, 8.0],
+        ] as const) {
+          const wpDepth = df.sampleDepth(lat, lon);
+          expect(wpDepth, `${s.id} (${lat}, ${lon})`).not.toBeNull();
+          expect(wpDepth!, `${s.id} (${lat}, ${lon})`).toBeGreaterThanOrEqual(minDepth);
+        }
+        continue;
+      }
       const ahead = geo.toLatLon(e0 + 1000 * Math.sin(hdgRad), n0 + 1000 * Math.cos(hdgRad));
       const aheadDepth = df.sampleDepth(ahead.lat, ahead.lon);
       expect(aheadDepth, s.id).not.toBeNull();

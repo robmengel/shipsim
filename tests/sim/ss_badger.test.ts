@@ -7,6 +7,7 @@ import {
   type SsBadgerParts,
 } from '../../packages/client/src/render/vessels/VesselMesh';
 import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
+import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import { getVesselCargoSpec } from '@shipsim/sim-core/sim/cargo/Commodities';
 import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
 import { CHICAGO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
@@ -15,7 +16,9 @@ import { SOO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
 import { WELLAND_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
 import { Vessel } from '@shipsim/sim-core/sim/vessel/Vessel';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
+import { World } from '@shipsim/sim-core/sim/World';
 import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
+import type { PortsFile } from '@shipsim/sim-core/sim/world/Ports';
 
 const badgerDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/ss-badger.json', import.meta.url), 'utf8'),
@@ -198,5 +201,65 @@ describe('SS Badger (1953 Christy Corp. Hull No. 370 · real-photo model)', () =
     runVessel(rough, 30, env, geo);
     expect(rough.damage.isBroken).toBe(false);
     expect(rough.damage.isSunk).toBe(false);
+  });
+
+  it('spawns afloat and departs cleanly from Ludington SS Badger Carferry Dock', () => {
+    const ports: PortsFile = JSON.parse(
+      readFileSync(new URL('../../public/data/ports/ports.json', import.meta.url), 'utf8'),
+    );
+    const spawn = ports.spawns.find((s) => s.id === 'michigan-ludington-badger-dock');
+    expect(spawn).toBeDefined();
+    expect(spawn!.lake).toBe('michigan');
+
+    const dir = new URL('../../public/data/bathymetry/michigan/', import.meta.url);
+    const manifest: BathymetryManifest = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+    const df = new DepthField(manifest);
+    const b = df.getWindowBounds(spawn!.lat, spawn!.lon, 0.08, 1);
+    for (let tr = Math.floor(b.r0 / manifest.tileSize); tr <= Math.floor(b.r1 / manifest.tileSize); tr++) {
+      for (let tc = Math.floor(b.c0 / manifest.tileSize); tc <= Math.floor(b.c1 / manifest.tileSize); tc++) {
+        if (df.isTileOmitted(tr, tc)) continue;
+        const buf = readFileSync(new URL(`t_${tr}_${tc}.bin`, dir));
+        df.setTile(tr, tc, new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)));
+      }
+    }
+    const ludInset = manifest.insets?.find((i) => i.id === 'ludington-harbor');
+    expect(ludInset).toBeDefined();
+    const insetBuf = readFileSync(new URL(ludInset!.file, dir));
+    df.setInset(
+      ludInset!,
+      new Int16Array(insetBuf.buffer.slice(insetBuf.byteOffset, insetBuf.byteOffset + insetBuf.byteLength)),
+    );
+
+    const world = new World('michigan', df, 'calm', 42);
+    const ship = world.spawnVessel('player', badgerDef, {
+      lat: spawn!.lat,
+      lon: spawn!.lon,
+      headingDeg: spawn!.headingDeg,
+      speedKn: 0,
+    });
+    world.step(DT);
+    expect(ship.damage.isGrounded).toBe(false);
+
+    // Must remain afloat even at -0.5 m low water
+    const lowWorld = new World('michigan', df, 'calm', 42, -0.5);
+    const lowShip = lowWorld.spawnVessel('player', badgerDef, {
+      lat: spawn!.lat,
+      lon: spawn!.lon,
+      headingDeg: spawn!.headingDeg,
+      speedKn: 0,
+    });
+    lowWorld.step(DT);
+    expect(lowShip.damage.isGrounded).toBe(false);
+
+    // Depart slip toward Pere Marquette Lake at moderate ahead throttle (20 s + 40 s -> stays afloat)
+    world.setControls('player', { throttle: 0.55, rudder: 0, thruster: 0 });
+    for (let i = 0; i < Math.round(20 / DT); i++) world.step(DT);
+    expect(ship.damage.isGrounded).toBe(false);
+    expect(ship.damage.hullIntegrity).toBe(100);
+    expect(ship.state.u).toBeGreaterThan(0.5);
+    for (let i = 0; i < Math.round(40 / DT); i++) world.step(DT);
+    expect(ship.damage.isGrounded).toBe(false);
+    expect(ship.damage.hullIntegrity).toBe(100);
+    expect(ship.state.u).toBeGreaterThan(1.5);
   });
 });

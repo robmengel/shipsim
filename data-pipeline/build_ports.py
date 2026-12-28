@@ -612,6 +612,18 @@ def main() -> None:
                         },
                     ]
                 )
+            elif spec["id"] == "michigan-milwaukee":
+                spawns.append(
+                    {
+                        "id": "michigan-ludington-badger-dock",
+                        "name": "Ludington — SS Badger Carferry Dock (35 ft)",
+                        "lake": "michigan",
+                        "lat": 43.94929,
+                        "lon": -86.45218,
+                        "headingDeg": 300.4,
+                        "notes": "SS Badger Car Ferry Slip No. 2 on Pere Marquette Lake, Ludington, MI (~10.7 m / 35 ft), facing WNW toward Ludington Harbor Channel.",
+                    }
+                )
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(

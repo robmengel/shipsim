@@ -6,7 +6,8 @@ from pathlib import Path
 def _dedup_enc(cells: tuple[str, ...]) -> tuple[str, ...]:
     us4 = tuple(dict.fromkeys(c for c in cells if c.startswith(("US4", "CA4"))))
     us5 = tuple(dict.fromkeys(c for c in cells if c.startswith(("US5", "CA5"))))
-    return us4 + us5
+    us6 = tuple(dict.fromkeys(c for c in cells if c.startswith(("US6", "CA6"))))
+    return us4 + us5 + us6
 
 
 # Huron-to-Erie corridor (Port Huron -> St. Clair River -> Lake St. Clair -> Detroit River mouth).
@@ -195,6 +196,7 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US4MI1OE",
             "US4MI2NS",
             "US4MI2OS",
+            "US4MI2HN",
             "US5CHIFP",
             "US5CHIFR",
             "US5CHIGM",
@@ -219,6 +221,7 @@ LAKE_ENC_CELLS: dict[str, tuple[str, ...]] = {
             "US5MI51A",
             "US5MI51B",
             "US5MI51M",
+            "US6MI86M",
         )
     ),
     "soo": _dedup_enc(
@@ -331,6 +334,7 @@ PORT_SHORELINE_BOXES: dict[str, tuple[dict[str, object], ...]] = {
     "michigan": (
         {"id": "michigan-chicago-gary", "source": "enc", "west": -87.72, "south": 41.58, "east": -87.12, "north": 41.98},
         {"id": "michigan-milwaukee", "source": "enc", "west": -87.98, "south": 42.90, "east": -87.72, "north": 43.14},
+        {"id": "michigan-ludington", "source": "enc", "west": -86.50, "south": 43.91, "east": -86.41, "north": 43.99},
         {"id": "michigan-straits-west", "source": "enc", "west": -85.08, "south": 45.68, "east": -84.30, "north": 45.96},
     ),
     "soo": (

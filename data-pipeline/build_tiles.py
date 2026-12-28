@@ -178,6 +178,14 @@ LAKE_INSETS: dict[str, tuple[dict[str, object], ...]] = {
             "east": -87.875,
             "factor": 6,
         },
+        {
+            "id": "ludington-harbor",
+            "south": 43.928,
+            "north": 43.962,
+            "west": -86.480,
+            "east": -86.430,
+            "factor": 6,
+        },
     ),
     "superior": (
         {
@@ -1400,9 +1408,9 @@ def apply_enc_chart_data(
         lat_grid = g_ul_lat - np.arange(r0, r1 + 1, dtype=np.float64)[:, None] * g_ydim
         return r0, r1, c0, c1, contains_xy(geometry, lon_grid, lat_grid)
 
-    # Process coarse US4/CA4 cells completely before detailed US5/CA5 harbor cells so coarse LNDARE
+    # Process coarse US4/CA4 cells completely before detailed US5/CA5 and US6/CA6 harbor cells so coarse LNDARE
     # cannot overwrite narrow harbor canals/coves while LNDARE stays authoritative within each scale.
-    for scale_prefixes in (("US4", "CA4"), ("US5", "CA5")):
+    for scale_prefixes in (("US4", "CA4"), ("US5", "CA5"), ("US6", "CA6")):
         layers: dict[str, list[tuple[str, object, dict[str, object]]]] = {
             "DEPARE": [],
             "LNDARE": [],
@@ -1453,7 +1461,11 @@ def apply_enc_chart_data(
                     sr0, sr1, sc0, sc1, smask = sub_cells
                     sub_state[sr0 : sr1 + 1, sc0 : sc1 + 1][smask] = 1
 
-        reach_max_depths = _compute_us5_reach_max_depths(layers["DRGARE"]) if "US5" in scale_prefixes else {}
+        reach_max_depths = (
+            _compute_us5_reach_max_depths(layers["DRGARE"])
+            if any(p in scale_prefixes for p in ("US5", "US6"))
+            else {}
+        )
         for cell, geometry, properties in layers["DRGARE"]:
             depth = properties.get("DRVAL1")
             if depth is None or not math.isfinite(float(depth)):

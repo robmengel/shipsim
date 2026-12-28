@@ -71,6 +71,7 @@ LAKE_CORRIDORS: dict[str, list[dict[str, object]]] = {
     "michigan": [
         {"id": "michigan-chicago-gary", "south": 41.62, "north": 41.97, "west": -87.68, "east": -87.26},
         {"id": "michigan-milwaukee", "south": 42.94, "north": 43.10, "west": -87.95, "east": -87.84},
+        {"id": "michigan-ludington", "south": 43.92, "north": 43.98, "west": -86.49, "east": -86.42},
         {"id": "straits", "south": 45.74, "north": 45.92, "west": -84.82, "east": -84.55},
     ],
     "superior": [

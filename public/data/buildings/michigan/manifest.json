@@ -1,12 +1,12 @@
 {
   "lake": "michigan",
   "version": 1,
-  "source": "Overture Maps 2026-11-18.0",
+  "source": "Overture Maps 2026-11-18.0, 2026-12-16.0",
   "chunkLatDeg": 0.025,
   "chunkLonDeg": 0.035,
   "minLat": 41.62,
   "minLon": -87.95,
-  "totalBuildings": 120096,
+  "totalBuildings": 123925,
   "chunks": [
     {
       "key": "0_9",
@@ -497,6 +497,41 @@
       "lon": -87.862503,
       "count": 91,
       "bytes": 4006
+    },
+    {
+      "key": "92_42",
+      "lat": 43.932499,
+      "lon": -86.462502,
+      "count": 132,
+      "bytes": 3964
+    },
+    {
+      "key": "92_43",
+      "lat": 43.932499,
+      "lon": -86.427498,
+      "count": 431,
+      "bytes": 11786
+    },
+    {
+      "key": "93_42",
+      "lat": 43.9575,
+      "lon": -86.462502,
+      "count": 1620,
+      "bytes": 46160
+    },
+    {
+      "key": "93_43",
+      "lat": 43.9575,
+      "lon": -86.427498,
+      "count": 1481,
+      "bytes": 40322
+    },
+    {
+      "key": "94_42",
+      "lat": 43.982498,
+      "lon": -86.462502,
+      "count": 165,
+      "bytes": 4830
     },
     {
       "key": "164_93",
