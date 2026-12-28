@@ -115,6 +115,32 @@ describe('SS Badger (1953 Christy Corp. Hull No. 370 · real-photo model)', () =
     expect(normalMappedCount).toBeGreaterThan(50);
     expect(roughMappedCount).toBeGreaterThan(50);
 
+    // Every topside weathered shader mesh must carry finite canonical aShipPos/aShipNorm attributes and a cache key:
+    let topsideShaderMeshCount = 0;
+    ship.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const shaderMat = mats.find((mt) => mt && mt.userData?.badgerTopsideShader === true);
+      if (!shaderMat) return;
+      topsideShaderMeshCount++;
+      expect(typeof shaderMat.customProgramCacheKey).toBe('function');
+      expect(shaderMat.customProgramCacheKey()).toBeTruthy();
+
+      const pos = mesh.geometry.getAttribute('position');
+      const shipPos = mesh.geometry.getAttribute('aShipPos');
+      const shipNorm = mesh.geometry.getAttribute('aShipNorm');
+      expect(shipPos).toBeDefined();
+      expect(shipNorm).toBeDefined();
+      expect(shipPos.count).toBe(pos.count);
+      expect(shipNorm.count).toBe(pos.count);
+      for (let i = 0; i < shipPos.count; i++) {
+        expect(Number.isFinite(shipPos.getX(i)) && Number.isFinite(shipPos.getY(i)) && Number.isFinite(shipPos.getZ(i))).toBe(true);
+        expect(Number.isFinite(shipNorm.getX(i)) && Number.isFinite(shipNorm.getY(i)) && Number.isFinite(shipNorm.getZ(i))).toBe(true);
+      }
+    });
+    expect(topsideShaderMeshCount).toBeGreaterThan(40);
+
     const box = new THREE.Box3().setFromObject(ship);
     const size = box.getSize(new THREE.Vector3());
     expect(size.x).toBeGreaterThan(18.0);

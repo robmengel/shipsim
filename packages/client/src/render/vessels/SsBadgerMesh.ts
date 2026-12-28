@@ -1883,6 +1883,343 @@ function buildLiferaftBank(
 }
 
 // -----------------------------------------------------------------------------
+// Ship-Local Triplanar PBR Topside Weathering Shader
+// -----------------------------------------------------------------------------
+
+type BadgerTopsideVariant = 'white' | 'lifeboat' | 'fascia' | 'red';
+
+interface BadgerTopsideShaderOptions {
+  variant: BadgerTopsideVariant;
+  weathering: number;
+  sootStrength: number;
+  rustStrength: number;
+  grimeStrength: number;
+  enamelVariation: number;
+}
+
+const GLSL_BADGER_NOISE_HELPERS = /* glsl */ `
+float bgHash21(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float bgValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = bgHash21(i);
+  float b = bgHash21(i + vec2(1.0, 0.0));
+  float c = bgHash21(i + vec2(0.0, 1.0));
+  float d = bgHash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float bgFbm3(vec2 p) {
+  const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  float sum = 0.0;
+  float amp = 0.52;
+  for (int i = 0; i < 3; i++) {
+    sum += amp * bgValueNoise(p);
+    p = rot * p * 2.03 + vec2(11.7, -7.3);
+    amp *= 0.48;
+  }
+  return sum;
+}
+
+vec3 bgTriWeights(vec3 n) {
+  vec3 aw = pow(max(abs(n), vec3(1e-4)), vec3(4.0));
+  return aw / max(aw.x + aw.y + aw.z, 1e-4);
+}
+
+float bgTriNoise(vec3 p, vec3 w, float freq) {
+  return bgValueNoise(p.zy * freq) * w.x
+       + bgValueNoise(p.xz * freq + vec2(17.3, -9.1)) * w.y
+       + bgValueNoise(p.xy * freq + vec2(-11.7, 23.4)) * w.z;
+}
+
+float bgTriFbm(vec3 p, vec3 w, float freq) {
+  return bgFbm3(p.zy * freq) * w.x
+       + bgFbm3(p.xz * freq + vec2(13.1, -7.7)) * w.y
+       + bgFbm3(p.xy * freq + vec2(-5.9, 19.2)) * w.z;
+}
+`;
+
+function applyBadgerTopsideShader(
+  mat: THREE.MeshStandardMaterial,
+  opts: BadgerTopsideShaderOptions,
+): THREE.MeshStandardMaterial {
+  const uniforms = {
+    uWeathering: { value: opts.weathering },
+    uSootStrength: { value: opts.sootStrength },
+    uRustStrength: { value: opts.rustStrength },
+    uGrimeStrength: { value: opts.grimeStrength },
+    uEnamelVar: { value: opts.enamelVariation },
+    uIsLifeboat: { value: opts.variant === 'lifeboat' ? 1.0 : 0.0 },
+    uIsRed: { value: opts.variant === 'red' ? 1.0 : 0.0 },
+    uIsFascia: { value: opts.variant === 'fascia' ? 1.0 : 0.0 },
+  };
+
+  mat.userData.badgerTopsideShader = true;
+  mat.customProgramCacheKey = () => `shipsim-badger-topside-${opts.variant}-v1`;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec3 aShipPos;
+        attribute vec3 aShipNorm;
+        varying vec3 vShipPos;
+        varying vec3 vShipNorm;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vShipPos = aShipPos;
+        vShipNorm = aShipNorm;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vShipPos;
+        varying vec3 vShipNorm;
+        uniform float uWeathering;
+        uniform float uSootStrength;
+        uniform float uRustStrength;
+        uniform float uGrimeStrength;
+        uniform float uEnamelVar;
+        uniform float uIsLifeboat;
+        uniform float uIsRed;
+        uniform float uIsFascia;
+        ${GLSL_BADGER_NOISE_HELPERS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float badgerRoughMod = 0.0;
+        float badgerBumpH = 0.0;
+        float badgerDetail = 0.0;
+
+        vec3 bnRaw = vShipNorm;
+        float bnLen = length(bnRaw);
+        vec3 bn = bnLen > 1e-4 ? bnRaw / bnLen : vec3(0.0, 1.0, 0.0);
+        if (uIsLifeboat > 0.5 && !gl_FrontFacing) {
+          bn = -bn;
+        }
+
+        vec3 bw = bgTriWeights(bn);
+        float bgFw = length(fwidth(vShipPos));
+        badgerDetail = 1.0 - smoothstep(0.14, 1.35, bgFw);
+        float bgFine = 1.0 - smoothstep(0.04, 0.42, bgFw);
+        float vertMask = 1.0 - abs(bn.y);
+        float topMask = smoothstep(0.35, 0.85, bn.y);
+
+        // Exact canonical SS Badger sheer & deck heights (m):
+        float bowU = clamp(-vShipPos.z / 62.56, 0.0, 1.0);
+        float sternU = clamp(vShipPos.z / 58.0, 0.0, 1.0);
+        float cabinY = 9.08 + (vShipPos.z < 0.0 ? 0.96 * pow(bowU, 1.85) : 0.22 * pow(sternU, 1.9));
+        float whiteH = 1.72 + 0.24 * smoothstep(0.0, 1.0, (-vShipPos.z - 42.0) / 18.0);
+        float redTopY = cabinY + whiteH + 0.34;
+        float boatY = redTopY + 0.62;
+
+        // 1. Non-repeating marine-enamel paint mottling, chalking & subtle welded-steel oil-canning:
+        float enamelMacro = bgTriFbm(vShipPos, bw, 0.22);
+        float enamelMid = bgTriFbm(vShipPos + vec3(4.2, -1.7, 9.5), bw, 1.15);
+        float enamelMicro = bgTriNoise(vShipPos + vec3(-3.1, 6.4, 2.8), bw, 4.5);
+        float paintVar = (enamelMacro - 0.5) * 0.22 + (enamelMid - 0.5) * 0.14 + (enamelMicro - 0.5) * 0.06 * bgFine;
+        vec3 baseCol = diffuseColor.rgb * (1.0 + paintVar * uEnamelVar);
+
+        // Slight warm/cool marine repaint patching (fresh enamel patches look cooler & slightly glossier):
+        float patchMask = smoothstep(0.54, 0.78, enamelMacro);
+        vec3 warmTint = mix(vec3(1.03, 1.005, 0.945), vec3(0.955, 0.985, 1.025), patchMask);
+        baseCol *= mix(vec3(1.0), warmTint, uEnamelVar * (uIsRed > 0.5 ? 0.55 : 0.95));
+
+        // Subtle oil-canning undulation along hull-attached vertical bands & cabin sides:
+        float oilWave = sin(vShipPos.z * 3.8 + enamelMid * 2.2) * (0.45 + 0.55 * bgTriNoise(vShipPos, bw, 0.65));
+        float oilMask = vertMask * badgerDetail * (1.0 - 0.5 * uIsLifeboat) * uWeathering;
+        baseCol *= 1.0 + oilWave * 0.052 * oilMask;
+        badgerBumpH += oilWave * 0.0085 * oilMask + (enamelMid - 0.5) * 0.0042 * badgerDetail + (enamelMicro - 0.5) * 0.0018 * bgFine;
+
+        // 2. Sculptural ambient occlusion: undersides/soffits, deck-base splash grime, and under-eave brows:
+        float underAo = smoothstep(-0.08, -0.72, bn.y);
+        float underStrength = mix(0.36, 0.44, uIsLifeboat) * uGrimeStrength;
+        baseCol *= 1.0 - underAo * underStrength;
+
+        // Horizontal deck-cove splash grime (just above Cabin, Boat, and Pilothouse decks):
+        float coveCabin = (1.0 - smoothstep(0.0, 0.42, vShipPos.y - cabinY)) * step(-0.08, vShipPos.y - cabinY);
+        float coveBoat = (1.0 - smoothstep(0.0, 0.62, vShipPos.y - boatY)) * step(-0.08, vShipPos.y - boatY);
+        float phZone = step(vShipPos.z, -28.0);
+        float covePh = (1.0 - smoothstep(0.0, 0.46, vShipPos.y - 15.22)) * step(-0.08, vShipPos.y - 15.22) * phZone;
+        float coveNoise = 0.65 + 0.60 * bgTriFbm(vShipPos + vec3(2.0, 0.0, -5.0), bw, 1.35);
+        float deckCove = max(coveCabin, max(coveBoat, covePh)) * (0.42 + 0.58 * vertMask) * coveNoise;
+
+        // Under-eave brow shadows beneath structural overhangs & window sills:
+        float eaveProm = (1.0 - smoothstep(0.0, 0.34, (cabinY + whiteH) - vShipPos.y)) * step(0.0, (cabinY + whiteH) - vShipPos.y);
+        float balcZone = smoothstep(-42.0, -40.5, vShipPos.z) * (1.0 - smoothstep(-30.2, -28.8, vShipPos.z));
+        float eaveBalc = (1.0 - smoothstep(0.0, 0.78, 15.08 - vShipPos.y)) * step(-0.05, 15.08 - vShipPos.y) * balcZone;
+        float phRoofZone = smoothstep(-41.2, -39.8, vShipPos.z) * (1.0 - smoothstep(-29.8, -28.4, vShipPos.z));
+        float eavePhRoof = (1.0 - smoothstep(0.0, 0.36, 17.87 - vShipPos.y)) * step(-0.02, 17.87 - vShipPos.y) * phRoofZone;
+        float eavePhSill = (1.0 - smoothstep(0.0, 0.38, 16.27 - vShipPos.y)) * step(-0.02, 16.27 - vShipPos.y) * phRoofZone;
+        float bdZone = smoothstep(-21.8, -20.2, vShipPos.z) * (1.0 - smoothstep(29.8, 31.6, vShipPos.z));
+        float eaveBd = (1.0 - smoothstep(0.0, 0.42, (boatY + 2.71) - vShipPos.y)) * step(-0.02, (boatY + 2.71) - vShipPos.y) * bdZone;
+        float aftShZone = smoothstep(37.5, 38.8, vShipPos.z);
+        float eaveAftSh = (1.0 - smoothstep(0.0, 0.36, (boatY + 2.53) - vShipPos.y)) * step(-0.02, (boatY + 2.53) - vShipPos.y) * aftShZone;
+        float eaveShadow = max(
+          max(eaveProm * 0.78, eaveBalc * 1.0),
+          max(max(eavePhRoof * 0.68, eavePhSill * 0.46), max(eaveBd * 0.72, eaveAftSh * 0.66))
+        ) * vertMask;
+
+        float grimeAmt = clamp((deckCove * 0.28 + eaveShadow * 0.34) * uGrimeStrength, 0.0, 0.56);
+        baseCol = mix(baseCol, baseCol * vec3(0.46, 0.44, 0.39), grimeAmt);
+
+        // 3. Gravity-driven rainwater runnels & sparse muted rust-blush weeping (maintained NHL steamer look):
+        float streakCoord = bw.x > bw.z ? vShipPos.z : vShipPos.x;
+        float runnelA = bgValueNoise(vec2(streakCoord * 1.9, vShipPos.y * 0.28 + 3.1));
+        float runnelB = bgValueNoise(vec2(streakCoord * 5.2 + 17.4, vShipPos.y * 0.55));
+        float runnelMask = smoothstep(0.46, 0.80, runnelA * 0.62 + runnelB * 0.38) * vertMask * badgerDetail;
+        // Stronger just below eaves, rails, window sills, and horizontal bands:
+        float runnelBias = clamp(0.46 + eaveShadow * 1.0 + coveBoat * 0.38 + topMask * 0.15, 0.0, 1.0);
+        float runnelAmt = runnelMask * runnelBias * 0.30 * uGrimeStrength;
+        baseCol = mix(baseCol, baseCol * vec3(0.54, 0.52, 0.46), runnelAmt);
+        badgerBumpH -= runnelAmt * 0.0028;
+
+        // Sparse muted rust blush near drip edges, deck coves & fascia seams:
+        float rustNoise = bgValueNoise(vec2(streakCoord * 3.1 + 7.2, vShipPos.y * 0.42 - 1.9)) * bgTriFbm(vShipPos + vec3(-6.0, 2.3, 4.1), bw, 0.85);
+        float rustBias = clamp(deckCove * 0.90 + eaveProm * 0.72 + eaveBalc * 0.55 + uIsFascia * 0.32 + 0.14, 0.0, 1.0);
+        float rustMask = smoothstep(0.30, 0.60, rustNoise) * rustBias * vertMask * badgerDetail * uRustStrength;
+        vec3 rustBlush = vec3(0.56, 0.31, 0.16);
+        float rustBlend = clamp(rustMask * (0.24 + 0.18 * runnelA), 0.0, 0.42);
+        baseCol = mix(baseCol, rustBlush, rustBlend);
+
+        // 4. Coal-fired LMC funnel soot / fly-ash patina drifting aft of funnel (z > -2.0):
+        float aftDrift = smoothstep(-2.0, 6.0, vShipPos.z) * (1.0 - smoothstep(38.0, 56.0, vShipPos.z));
+        float sootHeight = smoothstep(boatY - 0.8, boatY + 2.2, vShipPos.y);
+        float sootNoise = 0.58 + 0.42 * bgTriFbm(vShipPos * vec3(1.0, 0.65, 0.35) + vec3(0.0, 5.1, -8.3), bw, 0.55);
+        float sootTopBias = mix(0.72, 1.08, topMask);
+        float sootAmt = clamp(aftDrift * sootHeight * sootNoise * sootTopBias * 0.28 * uSootStrength * uWeathering, 0.0, 0.38);
+        baseCol = mix(baseCol, baseCol * vec3(0.52, 0.49, 0.43), sootAmt);
+
+        // 5. Extra lifeboat hull/keel chalking & davit rub scuffing:
+        if (uIsLifeboat > 0.5) {
+          float lbChalk = smoothstep(0.22, 0.82, enamelMacro) * 0.15 * uWeathering;
+          float lbScuff = underAo * (0.45 + 0.55 * enamelMid) * 0.32 * uGrimeStrength;
+          baseCol = mix(baseCol, baseCol * vec3(0.70, 0.69, 0.65), lbScuff);
+          baseCol = mix(baseCol, mix(baseCol, vec3(0.78, 0.79, 0.78), 0.35), lbChalk * topMask);
+        }
+
+        diffuseColor.rgb = baseCol;
+
+        // Roughness modulation: fresh enamel patches slightly glossier; chalk/soot/rust/grime matte:
+        badgerRoughMod = -patchMask * 0.14 * uEnamelVar
+                       + (1.0 - patchMask) * 0.07 * uWeathering
+                       + sootAmt * 0.58
+                       + rustBlend * 0.50
+                       + grimeAmt * 0.30
+                       + runnelAmt * 0.26
+                       + uIsLifeboat * 0.06;`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + badgerRoughMod, 0.24, 0.96);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (badgerDetail > 0.01) {
+          vec3 vp = -vViewPosition;
+          vec3 dPdx = dFdx(vp);
+          vec3 dPdy = dFdy(vp);
+          vec3 r1 = cross(dPdy, normal);
+          vec3 r2 = cross(normal, dPdx);
+          float fDet = dot(dPdx, r1);
+          if (abs(fDet) > 1e-8) {
+            float dhdx = dFdx(badgerBumpH);
+            float dhdy = dFdy(badgerBumpH);
+            vec3 surfGrad = sign(fDet) * (dhdx * r1 + dhdy * r2) / max(abs(fDet), 1e-6);
+            float sgLen = length(surfGrad);
+            if (sgLen > 0.24) surfGrad *= 0.24 / sgLen;
+            normal = normalize(normal - surfGrad);
+          }
+        }`,
+      );
+  };
+  return mat;
+}
+
+/** Bake canonical ship-local position & normal attributes so topside shaders never swim. */
+function bakeBadgerShipSpaceAttributes(
+  root: THREE.Object3D,
+  hs: { sB: number; sD: number; sL: number },
+): void {
+  root.updateMatrixWorld(true);
+  const invRoot = root.matrixWorld.clone().invert();
+  const invSB = 1 / hs.sB;
+  const invSD = 1 / hs.sD;
+  const invSL = 1 / hs.sL;
+  const seenGeos = new Set<THREE.BufferGeometry>();
+  const rel = new THREE.Matrix4();
+  const normMat = new THREE.Matrix3();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (!mats.some((mt) => mt && mt.userData?.badgerTopsideShader === true)) return;
+
+    if (seenGeos.has(mesh.geometry)) {
+      mesh.geometry = mesh.geometry.clone();
+    }
+    seenGeos.add(mesh.geometry);
+
+    const geo = mesh.geometry;
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr) return;
+    if (!geo.getAttribute('normal')) {
+      geo.computeVertexNormals();
+    }
+    const normAttr = geo.getAttribute('normal');
+
+    rel.multiplyMatrices(invRoot, mesh.matrixWorld);
+    normMat.getNormalMatrix(rel);
+
+    const count = posAttr.count;
+    const shipPos = new Float32Array(count * 3);
+    const shipNorm = new Float32Array(count * 3);
+
+    for (let i = 0; i < count; i++) {
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(rel);
+      shipPos[i * 3] = v.x * invSB;
+      shipPos[i * 3 + 1] = v.y * invSD;
+      shipPos[i * 3 + 2] = v.z * invSL;
+
+      if (normAttr) {
+        n.fromBufferAttribute(normAttr, i).applyMatrix3(normMat);
+        n.x *= hs.sB;
+        n.y *= hs.sD;
+        n.z *= hs.sL;
+        if (n.lengthSq() > 1e-10) n.normalize();
+        else n.set(0, 1, 0);
+      } else {
+        n.set(0, 1, 0);
+      }
+      shipNorm[i * 3] = n.x;
+      shipNorm[i * 3 + 1] = n.y;
+      shipNorm[i * 3 + 2] = n.z;
+    }
+
+    geo.setAttribute('aShipPos', new THREE.BufferAttribute(shipPos, 3));
+    geo.setAttribute('aShipNorm', new THREE.BufferAttribute(shipNorm, 3));
+  });
+}
+
+// -----------------------------------------------------------------------------
 // Main Procedural Model Builder: createSsBadger
 // -----------------------------------------------------------------------------
 
@@ -1921,10 +2258,38 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
     hullBlack: stdPbr(pal.hullBlack, 0.26, pbr.hull, 0.62),
     matteBlack: stdPbr('#1a1e23', 0.20, pbr.stack, 0.34),
     bottomOxide: stdPbr(pal.bottomOxide, 0.14, pbr.hull, 0.38),
-    superWhite: stdPbr(pal.superWhite, 0.08, pbr.cabin, 0.15),
-    lifeboatWhite: stdPbr(pal.superWhite, 0.08, pbr.lifeboat, 0.38, THREE.DoubleSide),
-    stripeRed: stdPbr(pal.stripeRed, 0.10, pbr.cabin, 0.14),
-    fasciaGray: stdPbr(pal.fasciaGray, 0.14, pbr.cabin, 0.18),
+    superWhite: applyBadgerTopsideShader(stdPbr(pal.superWhite, 0.08, pbr.cabin, 0.15), {
+      variant: 'white',
+      weathering: 1.0,
+      sootStrength: 0.90,
+      rustStrength: 0.70,
+      grimeStrength: 0.90,
+      enamelVariation: 1.0,
+    }),
+    lifeboatWhite: applyBadgerTopsideShader(stdPbr(pal.superWhite, 0.08, pbr.lifeboat, 0.38, THREE.DoubleSide), {
+      variant: 'lifeboat',
+      weathering: 1.15,
+      sootStrength: 0.95,
+      rustStrength: 0.55,
+      grimeStrength: 1.0,
+      enamelVariation: 1.0,
+    }),
+    stripeRed: applyBadgerTopsideShader(stdPbr(pal.stripeRed, 0.10, pbr.cabin, 0.14), {
+      variant: 'red',
+      weathering: 0.85,
+      sootStrength: 0.65,
+      rustStrength: 0.35,
+      grimeStrength: 0.65,
+      enamelVariation: 0.80,
+    }),
+    fasciaGray: applyBadgerTopsideShader(stdPbr(pal.fasciaGray, 0.14, pbr.cabin, 0.18), {
+      variant: 'fascia',
+      weathering: 0.95,
+      sootStrength: 0.85,
+      rustStrength: 0.75,
+      grimeStrength: 0.85,
+      enamelVariation: 0.85,
+    }),
     deckCharcoal: stdPbr(pal.deckCharcoal, 0.08, pbr.deck, 0.48),
     carDeckSteel: stdPbr('#4f5760', 0.36, pbr.carDeck, 0.55),
     steelGray: stdPbr(pal.steelGray, 0.32, pbr.stack, 0.32),
@@ -3275,6 +3640,8 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       obj.receiveShadow = receiveShadow;
     }
   });
+
+  bakeBadgerShipSpaceAttributes(root, hs);
 
   // Commanding bridge eye centered directly in front of the curved 17-pane pilothouse windows:
   const bridgeEye = new THREE.Vector3(0, phY + 1.62 * sD, phApexZ - 0.55 * sL);
