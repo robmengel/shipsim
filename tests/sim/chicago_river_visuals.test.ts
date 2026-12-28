@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { buildLakeBridges } from '../../packages/client/src/render/landmarks/Bridges';
 import {
   buildChicagoRiverVisuals,
   CHICAGO_MAIN_STEM_BRIDGES,
@@ -21,6 +22,15 @@ import {
   parseRoadChunk,
   ROAD_FLAG_ELEVATED_DECK,
 } from '../../packages/client/src/render/landmarks/ShorelineRoads';
+import {
+  createLimestoneMasonryMaterial,
+  createMarineTimberMaterial,
+  createPatinaCopperMaterial,
+  createRiverwalkPaverMaterial,
+  createWeatheredAsphaltMaterial,
+  createWeatheredBridgeSteelMaterial,
+  createWeatheredConcreteMaterial,
+} from '../../packages/client/src/render/landmarks/StructureMaterials';
 import { buildShorelineClip } from '../../packages/client/src/render/terrain/ShorelineClip';
 import type { ShorelineData } from '../../packages/client/src/render/terrain/ShorelineMesh';
 import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
@@ -287,5 +297,146 @@ describe('Chicago River Main Stem handcrafted visuals & raised bascule bridges',
     expect(isInChicagoMainStemGrassMask(41.8884, -87.6064)).toBe(false);
     expect(isInChicagoMainStemRoadMask(41.8884, -87.6064, false)).toBe(false);
     expect(chicagoMainStemTerrainCap(41.8884, -87.6064)).toBeNull();
+  });
+
+  it('compiles all weathered concrete, limestone, and chipping-paint bridge steel GLSL hooks cleanly', () => {
+    const compileMockStandard = (mat: THREE.MeshStandardMaterial) => {
+      const shader = {
+        shaderID: 'standard',
+        shaderName: 'MeshStandardMaterial',
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+        uniforms: THREE.UniformsUtils.clone(THREE.ShaderLib.standard.uniforms),
+        defines: {},
+      } as THREE.WebGLProgramParametersWithUniforms;
+      mat.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+      return shader;
+    };
+
+    const assertBalancedBraces = (src: string, label: string) => {
+      let depth = 0;
+      for (const ch of src) {
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        expect(depth, `${label} brace depth`).toBeGreaterThanOrEqual(0);
+      }
+      expect(depth, `${label} balanced braces`).toBe(0);
+    };
+
+    const cases: Array<{ label: string; mat: THREE.MeshStandardMaterial; tokens: string[] }> = [
+      {
+        label: 'marine concrete',
+        mat: createWeatheredConcreteMaterial({ color: '#63676a', variant: 'marine', waterlineY: -0.9 }),
+        tokens: ['tieHole', 'uWaterlineY', 'pourJoint', 'efflor'],
+      },
+      {
+        label: 'architectural concrete',
+        mat: createWeatheredConcreteMaterial({ color: '#dce1de', variant: 'architectural', waterlineY: 0 }),
+        tokens: ['tieHole', 'uWaterlineY', 'runoff'],
+      },
+      {
+        label: 'sidewalk concrete',
+        mat: createWeatheredConcreteMaterial({ color: '#b8b6ae', variant: 'sidewalk' }),
+        tokens: ['swJoint', 'swBroom', 'swSalt'],
+      },
+      {
+        label: 'limestone masonry',
+        mat: createLimestoneMasonryMaterial({ color: '#c8c1b1', waterlineY: -0.9, sootAmount: 0.78 }),
+        tokens: ['blockTone', 'mortar', 'sootDrip'],
+      },
+      {
+        label: 'riverwalk paver',
+        mat: createRiverwalkPaverMaterial({ color: '#9c9689' }),
+        tokens: ['grout', 'centerWear'],
+      },
+      {
+        label: 'bridge steel',
+        mat: createWeatheredBridgeSteelMaterial({ color: '#4d5e6c', rustAmount: 0.72, chipAmount: 0.68, waterlineY: -0.9 }),
+        tokens: ['rivet', 'chipMask', 'primerRim', 'rustStreak', 'uRustAmount', 'uChipAmount'],
+      },
+      {
+        label: 'asphalt',
+        mat: createWeatheredAsphaltMaterial({ color: '#34383d' }),
+        tokens: ['crack', 'aAgg'],
+      },
+      {
+        label: 'marine timber',
+        mat: createMarineTimberMaterial({ color: '#6b4f36', waterlineY: -0.9 }),
+        tokens: ['plank', 'fiber', 'uWaterlineY'],
+      },
+      {
+        label: 'patina copper',
+        mat: createPatinaCopperMaterial({ color: '#56786b' }),
+        tokens: ['seam', 'verdigris'],
+      },
+    ];
+
+    for (const c of cases) {
+      expect(c.mat.customProgramCacheKey(), `${c.label} cache key`).toMatch(/^shipsim-struct-/);
+      const shader = compileMockStandard(c.mat);
+      expect(shader.vertexShader).toContain('vStructWorldPos');
+      expect(shader.vertexShader).toContain('vStructWorldNorm');
+      expect(shader.vertexShader).toContain('vStructViewX');
+      expect(shader.fragmentShader).toContain('stBumpW');
+      expect(shader.fragmentShader).toContain('normal = normalize(normal - stBumpV)');
+      for (const tok of c.tokens) {
+        expect(shader.fragmentShader, `${c.label} token ${tok}`).toContain(tok);
+      }
+      assertBalancedBraces(shader.vertexShader, `${c.label} VS`);
+      assertBalancedBraces(shader.fragmentShader, `${c.label} FS`);
+      c.mat.dispose();
+    }
+
+    // All bridge steel colors/rust levels share a single compiled WebGL program key.
+    const steelA = createWeatheredBridgeSteelMaterial({ color: '#4d5e6c', rustAmount: 0.7 });
+    const steelB = createWeatheredBridgeSteelMaterial({ color: '#6b3932', rustAmount: 0.3 });
+    expect(steelA.customProgramCacheKey()).toBe(steelB.customProgramCacheKey());
+    steelA.dispose();
+    steelB.dispose();
+
+    // Integration: Chicago River Visuals attaches shipsim-struct-* materials to 11 meshes (<= 16 total).
+    const geo = new Geo(LAKE_ORIGINS.michigan);
+    const river = buildChicagoRiverVisuals(geo, { value: 0 });
+    let riverMeshes = 0;
+    let riverStructMats = 0;
+    const seenKeys = new Set<string>();
+    river.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      riverMeshes++;
+      const mat = m.material as THREE.Material;
+      const key = mat.customProgramCacheKey();
+      if (key.startsWith('shipsim-struct-')) {
+        riverStructMats++;
+        seenKeys.add(key);
+      }
+      m.geometry.dispose();
+      mat.dispose();
+    });
+    expect(riverMeshes).toBeLessThanOrEqual(16);
+    expect(riverStructMats).toBe(11);
+    expect(seenKeys.has('shipsim-struct-concrete-marine-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-concrete-sidewalk-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-limestone-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-paver-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-steel-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-asphalt-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-timber-v1')).toBe(true);
+    expect(seenKeys.has('shipsim-struct-copper-v1')).toBe(true);
+
+    // Integration: Great Lakes bridges (Duluth, Mackinac) also carry shipsim-struct-* materials.
+    for (const lake of ['superior', 'michigan'] as const) {
+      const bridges = buildLakeBridges(lake, new Geo(LAKE_ORIGINS[lake]))!;
+      let structCount = 0;
+      bridges.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mat = m.material as THREE.Material;
+        if (mat.customProgramCacheKey().startsWith('shipsim-struct-')) structCount++;
+        m.geometry.dispose();
+        mat.dispose();
+      });
+      expect(structCount, `${lake} bridge struct materials`).toBeGreaterThanOrEqual(3);
+    }
   });
 });

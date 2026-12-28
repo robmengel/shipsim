@@ -4,6 +4,12 @@ import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import bridgeData from './bridges.json';
 import { addPart, MeshBuf } from './MeshBuf';
+import {
+  createLimestoneMasonryMaterial,
+  createWeatheredAsphaltMaterial,
+  createWeatheredBridgeSteelMaterial,
+  createWeatheredConcreteMaterial,
+} from './StructureMaterials';
 
 type BridgeKind =
   | 'vertical-lift'
@@ -309,10 +315,21 @@ function buildDuluthAerialLift(spec: VerticalLiftBridgeSpec): THREE.Group {
     greenLights.addAxisBox(-0.6, 0.6, yDeckBot - 0.6, yDeckBot + 0.2, sz - 0.35, sz + 0.35);
   }
 
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: '#b4b8b2', roughness: 0.9 }));
-  addPart(group, steel, new THREE.MeshStandardMaterial({ color: '#6a7680', roughness: 0.58, metalness: 0.48 }));
+  addPart(group, concrete, createWeatheredConcreteMaterial({ color: '#b4b8b2', variant: 'marine', roughness: 0.9, waterlineY: 0 }));
+  addPart(
+    group,
+    steel,
+    createWeatheredBridgeSteelMaterial({
+      color: '#6a7680',
+      roughness: 0.58,
+      metalness: 0.48,
+      rustAmount: 0.62,
+      chipAmount: 0.58,
+      waterlineY: 0,
+    }),
+  );
   addPart(group, cables, new THREE.MeshStandardMaterial({ color: '#8d979f', roughness: 0.45, metalness: 0.65 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: '#3a3e44', roughness: 0.88 }));
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: '#3a3e44', roughness: 0.88 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
   return group;
@@ -513,11 +530,35 @@ function buildSuspensionBridge(spec: SuspensionBridgeSpec): THREE.Group {
     greenLights.addAxisBox(-1.4, 1.4, spec.clearanceM - 0.6, spec.clearanceM + 0.6, sz - 0.5, sz + 0.5);
   }
 
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.9 }));
-  addPart(group, towers, new THREE.MeshStandardMaterial({ color: spec.towerColor, roughness: 0.55, metalness: 0.35 }));
-  addPart(group, truss, new THREE.MeshStandardMaterial({ color: spec.trussColor, roughness: 0.62, metalness: 0.35 }));
+  const suspRust = isMackinac ? 0.34 : 0.56;
+  const suspChip = isMackinac ? 0.28 : 0.50;
+  addPart(group, concrete, createWeatheredConcreteMaterial({ color: spec.concreteColor, variant: 'marine', roughness: 0.9, waterlineY: 0 }));
+  addPart(
+    group,
+    towers,
+    createWeatheredBridgeSteelMaterial({
+      color: spec.towerColor,
+      roughness: 0.55,
+      metalness: 0.35,
+      rustAmount: suspRust,
+      chipAmount: suspChip,
+      waterlineY: 0,
+    }),
+  );
+  addPart(
+    group,
+    truss,
+    createWeatheredBridgeSteelMaterial({
+      color: spec.trussColor,
+      roughness: 0.62,
+      metalness: 0.35,
+      rustAmount: suspRust,
+      chipAmount: suspChip,
+      waterlineY: 0,
+    }),
+  );
   addPart(group, cables, new THREE.MeshStandardMaterial({ color: spec.cableColor, roughness: 0.48, metalness: 0.5 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: spec.roadColor, roughness: 0.88 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
   return group;
@@ -604,9 +645,17 @@ function buildGordieHowe(spec: CableStayedBridgeSpec): THREE.Group {
     greenLights.addAxisBox(-1.5, 1.5, spec.clearanceM - 0.8, spec.clearanceM + 0.5, sz - 0.5, sz + 0.5);
   }
 
-  addPart(group, pylonConcrete, new THREE.MeshStandardMaterial({ color: '#dce1de', roughness: 0.78 }));
-  addPart(group, deckGirder, new THREE.MeshStandardMaterial({ color: '#b7beb9', roughness: 0.72 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: '#3a3f44', roughness: 0.88 }));
+  addPart(
+    group,
+    pylonConcrete,
+    createWeatheredConcreteMaterial({ color: '#dce1de', variant: 'architectural', roughness: 0.78, waterlineY: 0, weathering: 0.55 }),
+  );
+  addPart(
+    group,
+    deckGirder,
+    createWeatheredConcreteMaterial({ color: '#b7beb9', variant: 'architectural', roughness: 0.72, waterlineY: 0, weathering: 0.55 }),
+  );
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: '#3a3f44', roughness: 0.88 }));
   addPart(group, stays, new THREE.MeshStandardMaterial({ color: '#e8eef2', roughness: 0.4, metalness: 0.45 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
@@ -676,8 +725,8 @@ function buildBelleIsleBridge(spec: ConcreteArchBridgeSpec): THREE.Group {
     }
   }
 
-  addPart(group, limestone, new THREE.MeshStandardMaterial({ color: '#cbc4b4', roughness: 0.88 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: '#45484c', roughness: 0.9 }));
+  addPart(group, limestone, createLimestoneMasonryMaterial({ color: '#cbc4b4', roughness: 0.88, waterlineY: 0, sootAmount: 0.55 }));
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: '#45484c', roughness: 0.9 }));
   addPart(group, lamps, new THREE.MeshBasicMaterial({ color: '#ffe4a8' }));
   return group;
 }
@@ -791,9 +840,20 @@ function buildCantileverTrussBridge(spec: CantileverTrussBridgeSpec): THREE.Grou
     greenLights.addAxisBox(-1.4, 1.4, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
   }
 
-  addPart(group, steel, new THREE.MeshStandardMaterial({ color: spec.steelColor, roughness: 0.56, metalness: 0.44 }));
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.82 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(
+    group,
+    steel,
+    createWeatheredBridgeSteelMaterial({
+      color: spec.steelColor,
+      roughness: 0.56,
+      metalness: 0.44,
+      rustAmount: 0.44,
+      chipAmount: 0.38,
+      waterlineY: 0,
+    }),
+  );
+  addPart(group, concrete, createWeatheredConcreteMaterial({ color: spec.concreteColor, variant: 'marine', roughness: 0.82, waterlineY: 0 }));
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: spec.roadColor, roughness: 0.88 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
   return group;
@@ -895,9 +955,24 @@ function buildTiedArchBridge(spec: TiedArchBridgeSpec): THREE.Group {
     greenLights.addAxisBox(-1.4, 1.4, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
   }
 
-  addPart(group, archSteel, new THREE.MeshStandardMaterial({ color: spec.archColor, roughness: 0.5, metalness: 0.45 }));
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.82 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(
+    group,
+    archSteel,
+    createWeatheredBridgeSteelMaterial({
+      color: spec.archColor,
+      roughness: 0.5,
+      metalness: 0.45,
+      rustAmount: 0.42,
+      chipAmount: 0.36,
+      waterlineY: 0,
+    }),
+  );
+  addPart(
+    group,
+    concrete,
+    createWeatheredConcreteMaterial({ color: spec.concreteColor, variant: 'architectural', roughness: 0.82, waterlineY: 0 }),
+  );
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: spec.roadColor, roughness: 0.88 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
   return group;
@@ -977,8 +1052,12 @@ function buildSinglePylonCableStayed(spec: SinglePylonStayedBridgeSpec): THREE.G
     greenLights.addAxisBox(77.5, 80.5, spec.clearanceM - 0.6, spec.clearanceM + 0.5, sz - 0.4, sz + 0.4);
   }
 
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.8 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(
+    group,
+    concrete,
+    createWeatheredConcreteMaterial({ color: spec.concreteColor, variant: 'architectural', roughness: 0.8, waterlineY: 0 }),
+  );
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: spec.roadColor, roughness: 0.88 }));
   addPart(group, stays, new THREE.MeshStandardMaterial({ color: spec.cableColor, roughness: 0.38, metalness: 0.5 }));
   addPart(
     group,
@@ -1096,9 +1175,20 @@ function buildBasculeBridge(spec: BasculeOpenBridgeSpec): THREE.Group {
     }
   }
 
-  addPart(group, steel, new THREE.MeshStandardMaterial({ color: spec.steelColor, roughness: 0.55, metalness: 0.45 }));
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: spec.concreteColor, roughness: 0.84 }));
-  addPart(group, road, new THREE.MeshStandardMaterial({ color: spec.roadColor, roughness: 0.88 }));
+  addPart(
+    group,
+    steel,
+    createWeatheredBridgeSteelMaterial({
+      color: spec.steelColor,
+      roughness: 0.55,
+      metalness: 0.45,
+      rustAmount: 0.68,
+      chipAmount: 0.62,
+      waterlineY: 0,
+    }),
+  );
+  addPart(group, concrete, createWeatheredConcreteMaterial({ color: spec.concreteColor, variant: 'marine', roughness: 0.84, waterlineY: 0 }));
+  addPart(group, road, createWeatheredAsphaltMaterial({ color: spec.roadColor, roughness: 0.88 }));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
   return group;

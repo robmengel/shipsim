@@ -31,6 +31,10 @@ import {
   WELLAND_LOCK_IDS,
   WELLAND_LOCK_SPECS,
 } from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
+import {
+  createWeatheredBridgeSteelMaterial,
+  createWeatheredConcreteMaterial,
+} from '../landmarks/StructureMaterials';
 
 export interface LockVisual {
   readonly group: THREE.Group;
@@ -93,13 +97,20 @@ export class SooLocksVisual implements LockVisual {
     this.structure.rotation.y = (90 - SOO_HEADING_DEG) * DEG;
     this.group.add(this.structure);
 
-    const concrete = new THREE.MeshStandardMaterial({ color: '#9ea3a6', roughness: 0.9, metalness: 0.02 });
-    const concreteDark = new THREE.MeshStandardMaterial({ color: '#6b7075', roughness: 0.92 });
-    const copingMat = new THREE.MeshStandardMaterial({ color: '#bfc4c6', roughness: 0.85 });
+    const concrete = createWeatheredConcreteMaterial({ color: '#9ea3a6', variant: 'marine', roughness: 0.9, metalness: 0.02, waterlineY: -999 });
+    const concreteDark = createWeatheredConcreteMaterial({ color: '#6b7075', variant: 'marine', roughness: 0.92, waterlineY: -999 });
+    const copingMat = createWeatheredConcreteMaterial({ color: '#bfc4c6', variant: 'sidewalk', roughness: 0.85 });
     const fenderMat = new THREE.MeshStandardMaterial({ color: '#26292d', roughness: 0.9 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.65 });
     const bollardMat = new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.4 });
-    const steelGateMat = new THREE.MeshStandardMaterial({ color: '#39434d', roughness: 0.55, metalness: 0.45 });
+    const steelGateMat = createWeatheredBridgeSteelMaterial({
+      color: '#39434d',
+      roughness: 0.55,
+      metalness: 0.45,
+      rustAmount: 0.68,
+      chipAmount: 0.58,
+      waterlineY: -999,
+    });
     const gateTrimMat = new THREE.MeshStandardMaterial({ color: '#78828a', roughness: 0.5, metalness: 0.5 });
 
     const poe = SOO_LOCK_SPECS.poe;
@@ -359,7 +370,14 @@ export class SooLocksVisual implements LockVisual {
     // 5. Full-Span International Highway Bridge at s = -380 (anchored on Michigan & Ontario shores)
     const bridgeS = -380;
     const bridgeDeckY = SOO_UPPER_POOL_M + 38.5; // 126 ft air-draft clearance above Upper Pool
-    const bridgeSteel = new THREE.MeshStandardMaterial({ color: '#586773', roughness: 0.5, metalness: 0.55 });
+    const bridgeSteel = createWeatheredBridgeSteelMaterial({
+      color: '#586773',
+      roughness: 0.5,
+      metalness: 0.55,
+      rustAmount: 0.58,
+      chipAmount: 0.52,
+      waterlineY: -999,
+    });
     const bridgeTMin = -520; // Ontario anchor
     const bridgeTMax = 210; // Michigan anchor
     const bridgeSpanT = bridgeTMax - bridgeTMin;
@@ -556,13 +574,20 @@ export class ChicagoLockVisual implements LockVisual {
     this.structure.rotation.y = (90 - CHICAGO_HEADING_DEG) * DEG;
     this.group.add(this.structure);
 
-    const concrete = new THREE.MeshStandardMaterial({ color: '#9ea3a6', roughness: 0.9, metalness: 0.02 });
-    const concreteDark = new THREE.MeshStandardMaterial({ color: '#6b7075', roughness: 0.92 });
-    const copingMat = new THREE.MeshStandardMaterial({ color: '#bfc4c6', roughness: 0.85 });
+    const concrete = createWeatheredConcreteMaterial({ color: '#9ea3a6', variant: 'marine', roughness: 0.9, metalness: 0.02, waterlineY: -0.45 });
+    const concreteDark = createWeatheredConcreteMaterial({ color: '#6b7075', variant: 'marine', roughness: 0.92, waterlineY: -0.45 });
+    const copingMat = createWeatheredConcreteMaterial({ color: '#bfc4c6', variant: 'sidewalk', roughness: 0.85 });
     const fenderMat = new THREE.MeshStandardMaterial({ color: '#26292d', roughness: 0.9 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.65 });
     const bollardMat = new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.4 });
-    const steelGateMat = new THREE.MeshStandardMaterial({ color: '#39434d', roughness: 0.55, metalness: 0.45 });
+    const steelGateMat = createWeatheredBridgeSteelMaterial({
+      color: '#39434d',
+      roughness: 0.55,
+      metalness: 0.45,
+      rustAmount: 0.68,
+      chipAmount: 0.58,
+      waterlineY: -0.45,
+    });
     const gateTrimMat = new THREE.MeshStandardMaterial({ color: '#78828a', roughness: 0.5, metalness: 0.5 });
     const cabGlassMat = new THREE.MeshStandardMaterial({ color: '#1d3242', roughness: 0.25, metalness: 0.5 });
 
@@ -902,13 +927,20 @@ export class WellandLocksVisual implements LockVisual {
 
   constructor() {
     const mats: ChamberSharedMats = {
-      concrete: new THREE.MeshStandardMaterial({ color: '#9ea3a6', roughness: 0.9, metalness: 0.02 }),
-      concreteDark: new THREE.MeshStandardMaterial({ color: '#6b7075', roughness: 0.92 }),
-      coping: new THREE.MeshStandardMaterial({ color: '#bfc4c6', roughness: 0.85 }),
+      concrete: createWeatheredConcreteMaterial({ color: '#9ea3a6', variant: 'marine', roughness: 0.9, metalness: 0.02, waterlineY: -999 }),
+      concreteDark: createWeatheredConcreteMaterial({ color: '#6b7075', variant: 'marine', roughness: 0.92, waterlineY: -999 }),
+      coping: createWeatheredConcreteMaterial({ color: '#bfc4c6', variant: 'sidewalk', roughness: 0.85 }),
       fender: new THREE.MeshStandardMaterial({ color: '#26292d', roughness: 0.9 }),
       stripe: new THREE.MeshStandardMaterial({ color: '#e6b822', roughness: 0.65 }),
       bollard: new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.4 }),
-      steelGate: new THREE.MeshStandardMaterial({ color: '#39434d', roughness: 0.55, metalness: 0.45 }),
+      steelGate: createWeatheredBridgeSteelMaterial({
+        color: '#39434d',
+        roughness: 0.55,
+        metalness: 0.45,
+        rustAmount: 0.68,
+        chipAmount: 0.58,
+        waterlineY: -999,
+      }),
       gateTrim: new THREE.MeshStandardMaterial({ color: '#78828a', roughness: 0.5, metalness: 0.5 }),
     };
     const glassMat = new THREE.MeshStandardMaterial({ color: '#1d3242', roughness: 0.25, metalness: 0.5 });

@@ -5,9 +5,18 @@
 // Coordinate mapping: sim ENU (east, north, up) -> Three (x = east, y = up, z = -north).
 
 import * as THREE from 'three';
+import { CHICAGO_RIVER_POOL_M } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
 import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
-import { applyOrganicGrain } from '../terrain/Terrain';
 import { addPart, MeshBuf } from './MeshBuf';
+import {
+  createLimestoneMasonryMaterial,
+  createMarineTimberMaterial,
+  createPatinaCopperMaterial,
+  createRiverwalkPaverMaterial,
+  createWeatheredAsphaltMaterial,
+  createWeatheredBridgeSteelMaterial,
+  createWeatheredConcreteMaterial,
+} from './StructureMaterials';
 
 export interface ChicagoBasculeSpec {
   id: string;
@@ -1352,21 +1361,105 @@ export function buildChicagoRiverVisuals(
   emitLsdSpan(4, 8); // North viaduct over Ogden Slip
 
   // ── 6. Assemble merged meshes (16 draw calls total) ──
-  addPart(group, graniteWall, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#56595c', roughness: 0.90 }), 0.08));
-  addPart(group, limestone, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#c8c1b1', roughness: 0.82 }), 0.07));
-  addPart(group, riverwalkPaver, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#9c9689', roughness: 0.86 }), 0.08));
-  addPart(group, timberDeck, new THREE.MeshStandardMaterial({ color: '#6b4f36', roughness: 0.88 }));
-  addPart(group, asphalt, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#34383d', roughness: 0.90 }), 0.06));
-  addPart(group, sidewalk, new THREE.MeshStandardMaterial({ color: '#b8b6ae', roughness: 0.86 }));
+  addPart(
+    group,
+    graniteWall,
+    createWeatheredConcreteMaterial({
+      color: '#63676a',
+      variant: 'marine',
+      roughness: 0.90,
+      waterlineY: CHICAGO_RIVER_POOL_M,
+      weathering: 1.05,
+    }),
+  );
+  addPart(
+    group,
+    limestone,
+    createLimestoneMasonryMaterial({
+      color: '#c8c1b1',
+      roughness: 0.84,
+      waterlineY: CHICAGO_RIVER_POOL_M,
+      sootAmount: 0.78,
+    }),
+  );
+  addPart(group, riverwalkPaver, createRiverwalkPaverMaterial({ color: '#9c9689', roughness: 0.84 }));
+  addPart(
+    group,
+    timberDeck,
+    createMarineTimberMaterial({
+      color: '#6b4f36',
+      roughness: 0.88,
+      waterlineY: CHICAGO_RIVER_POOL_M,
+    }),
+  );
+  addPart(group, asphalt, createWeatheredAsphaltMaterial({ color: '#34383d', roughness: 0.90 }));
+  addPart(
+    group,
+    sidewalk,
+    createWeatheredConcreteMaterial({
+      color: '#b8b6ae',
+      variant: 'sidewalk',
+      roughness: 0.86,
+      weathering: 0.85,
+    }),
+  );
   const laneMesh = laneMarks.toMesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }));
   if (laneMesh) group.add(laneMesh);
-  addPart(group, darkIron, new THREE.MeshStandardMaterial({ color: '#262b30', roughness: 0.58, metalness: 0.45 }));
-  addPart(group, copperRoof, new THREE.MeshStandardMaterial({ color: '#56786b', roughness: 0.54, metalness: 0.32 }));
+  addPart(
+    group,
+    darkIron,
+    createWeatheredBridgeSteelMaterial({
+      color: '#262b30',
+      roughness: 0.62,
+      metalness: 0.40,
+      rustAmount: 0.45,
+      chipAmount: 0.40,
+      primerColor: '#5c5347',
+      waterlineY: CHICAGO_RIVER_POOL_M,
+    }),
+  );
+  addPart(group, copperRoof, createPatinaCopperMaterial({ color: '#56786b', roughness: 0.56, metalness: 0.34 }));
   const treeMesh = trees.toMesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }));
   if (treeMesh) group.add(treeMesh);
-  addPart(group, steelSlate, new THREE.MeshStandardMaterial({ color: '#4d5e6c', roughness: 0.52, metalness: 0.48 }));
-  addPart(group, steelRed, new THREE.MeshStandardMaterial({ color: '#6b3932', roughness: 0.54, metalness: 0.44 }));
-  addPart(group, steelGreen, new THREE.MeshStandardMaterial({ color: '#475c55', roughness: 0.54, metalness: 0.44 }));
+  addPart(
+    group,
+    steelSlate,
+    createWeatheredBridgeSteelMaterial({
+      color: '#4d5e6c',
+      roughness: 0.58,
+      metalness: 0.36,
+      rustAmount: 0.72,
+      chipAmount: 0.68,
+      primerColor: '#9c8b70',
+      waterlineY: CHICAGO_RIVER_POOL_M,
+    }),
+  );
+  addPart(
+    group,
+    steelRed,
+    createWeatheredBridgeSteelMaterial({
+      color: '#6b3932',
+      roughness: 0.60,
+      metalness: 0.34,
+      rustAmount: 0.76,
+      chipAmount: 0.72,
+      primerColor: '#a89274',
+      waterlineY: CHICAGO_RIVER_POOL_M,
+    }),
+  );
+  addPart(
+    group,
+    steelGreen,
+    createWeatheredBridgeSteelMaterial({
+      color: '#475c55',
+      roughness: 0.60,
+      metalness: 0.34,
+      rustAmount: 0.74,
+      chipAmount: 0.70,
+      primerColor: '#99896c',
+      waterlineY: CHICAGO_RIVER_POOL_M,
+    }),
+  );
   addPart(group, warmGlow, createWarmGlowMaterial(nightFactorUniform));
   addPart(group, redLights, new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
   addPart(group, greenLights, new THREE.MeshBasicMaterial({ color: '#44ff77' }));
