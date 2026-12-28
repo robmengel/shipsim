@@ -18,7 +18,7 @@ import {
 import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
 import { buildShorelineClip } from '../../packages/client/src/render/terrain/ShorelineClip';
-import { buildShorelineGroup, type ShorelineData } from '../../packages/client/src/render/terrain/ShorelineMesh';
+import { buildShorelineGroup, DECK_TOP_M, type ShorelineData } from '../../packages/client/src/render/terrain/ShorelineMesh';
 
 function loadStClairShoreline(): ShorelineData {
   return JSON.parse(
@@ -203,11 +203,130 @@ describe('Belle Isle lagoons & handcrafted architectural landmarks', () => {
     });
 
     expect(meshCount).toBeGreaterThan(0);
-    expect(meshCount).toBeLessThanOrEqual(16);
+    expect(meshCount).toBeLessThanOrEqual(17);
     expect(hitLandmarks.size).toBe(BELLE_ISLE_LANDMARKS.length);
     expect(heights.get('whitcomb-conservatory') ?? 0).toBeGreaterThan(24);
     expect(heights.get('livingstone-lighthouse') ?? 0).toBeGreaterThan(20);
-    expect(heights.get('detroit-yacht-club') ?? 0).toBeGreaterThan(18);
+    expect(heights.get('detroit-yacht-club') ?? 0).toBeGreaterThan(16.5);
+    expect(heights.get('detroit-yacht-club') ?? 0).toBeLessThan(20.5);
+  });
+
+  it('keeps DYC geometry inside island[249] without overlapping real docks and renders stclair marina docks as timber', () => {
+    const shore = loadStClairShoreline();
+    const geo = new Geo(LAKE_ORIGINS.stclair);
+    const structures = shore.structures!;
+
+    // Universal classifier in stclair.json tags all 9 DYC (180..186) & Boat Club (150..151) docks as timber
+    const dockIndices = [150, 151, 180, 181, 182, 183, 184, 185, 186];
+    for (const idx of dockIndices) {
+      expect(structures[idx]!.kind, `struct[${idx}] classified as timber`).toBe('timber');
+    }
+    for (const concreteIdx of [149, 152, 168]) {
+      expect(structures[concreteIdx]!.kind, `struct[${concreteIdx}] stays concrete`).not.toBe('timber');
+    }
+
+    // All DYC clubhouse & harbor-patio vertices sit strictly inside island[249],
+    // and zero Belle Isle landmark vertices overlap the real DYC or Boat Club dock polygons.
+    const dycIsland = shore.islands![249]!.outer;
+    const dockPolys = dockIndices.map((idx) => structures[idx]!.outer);
+    const dycCenter = geo.toLocal({ lat: 42.34893, lon: -82.97360 });
+    const group = buildBelleIsleVisuals(geo, { value: 0 });
+    let dycVertsChecked = 0;
+
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const n = -pos.getZ(i);
+        const { lat, lon } = geo.toLatLon(x, n);
+        if (Math.hypot(x - dycCenter[0], n - dycCenter[1]) <= 75) {
+          dycVertsChecked++;
+          expect(pointInRing(lat, lon, dycIsland), `DYC vertex (${lat.toFixed(5)},${lon.toFixed(5)}) inside island[249]`).toBe(true);
+        }
+        for (let d = 0; d < dockPolys.length; d++) {
+          expect(
+            pointInRing(lat, lon, dockPolys[d]!),
+            `landmark vertex (${lat.toFixed(5)},${lon.toFixed(5)}) overlaps dock struct[${dockIndices[d]}]`,
+          ).toBe(false);
+        }
+      }
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    });
+    expect(dycVertsChecked).toBeGreaterThan(0);
+
+    // ShorelineMesh automatically renders kind === 'timber' structures as weathered wood deck + fascia + pilings
+    const augmented = augmentStClairShorelineForBelleIsle(shore);
+    const shGroup = buildShorelineGroup(augmented, geo, undefined, isInBelleIsleLagoonWallMask);
+    let timberDeck: THREE.Mesh | null = null;
+    let timberFascia: THREE.Mesh | null = null;
+    let timberPilings: THREE.Mesh | null = null;
+    let hasConcreteStructures = false;
+
+    shGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.name === 'shoreline-timber-deck') timberDeck = m;
+      else if (m.name === 'shoreline-timber-fascia') timberFascia = m;
+      else if (m.name === 'shoreline-timber-pilings') timberPilings = m;
+      else if (!m.geometry.getAttribute('aSeawallUV')) {
+        const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          if (pos.getY(i) > DECK_TOP_M + 0.02) {
+            hasConcreteStructures = true;
+            break;
+          }
+        }
+      }
+    });
+
+    expect(timberDeck).not.toBeNull();
+    expect(timberFascia).not.toBeNull();
+    expect(timberPilings).not.toBeNull();
+    expect(hasConcreteStructures).toBe(true);
+
+    const checkMeshAttrs = (mesh: THREE.Mesh, requiredAttrs: string[]) => {
+      const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const norm = mesh.geometry.getAttribute('normal') as THREE.BufferAttribute;
+      expect(pos.count).toBeGreaterThan(0);
+      expect(norm.count).toBe(pos.count);
+      for (const attrName of requiredAttrs) {
+        const attr = mesh.geometry.getAttribute(attrName) as THREE.BufferAttribute;
+        expect(attr, `${mesh.name} has ${attrName}`).toBeDefined();
+        expect(attr.count).toBe(pos.count);
+        for (let i = 0; i < attr.count; i++) {
+          expect(Number.isFinite(attr.getX(i)) && Number.isFinite(attr.getY(i))).toBe(true);
+        }
+      }
+      for (let i = 0; i < pos.count; i++) {
+        expect(Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i))).toBe(true);
+        const nLen = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+        expect(Number.isFinite(nLen) && nLen >= 0.95 && nLen <= 1.05).toBe(true);
+      }
+    };
+
+    checkMeshAttrs(timberDeck!, ['aTimberUV', 'aTimberDir']);
+    checkMeshAttrs(timberFascia!, ['aTimberWallUV']);
+    checkMeshAttrs(timberPilings!, []);
+
+    const tdPos = timberDeck!.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let tdMaxY = -Infinity;
+    for (let i = 0; i < tdPos.count; i++) {
+      tdMaxY = Math.max(tdMaxY, tdPos.getY(i));
+    }
+    expect(tdMaxY).toBeLessThan(DECK_TOP_M);
+    expect(tdMaxY).toBeGreaterThan(1.0);
+
+    shGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      if (m.material) {
+        if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+        else m.material.dispose();
+      }
+    });
   });
 
   it('masks lagoon surfaces/roads/grass and landmark boxes without touching Detroit mainland or river channel', () => {

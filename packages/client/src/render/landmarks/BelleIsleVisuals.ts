@@ -137,8 +137,8 @@ export const BELLE_ISLE_LAGOONS: readonly BelleIsleLagoonSpec[] = [
 ];
 
 export const BELLE_ISLE_LANDMARKS: readonly BelleIsleLandmarkSpec[] = [
-  { id: 'detroit-yacht-club', name: 'Detroit Yacht Club', lat: 42.34886, lon: -82.97362 },
-  { id: 'detroit-boat-club', name: 'Detroit Boat Club', lat: 42.34018, lon: -82.99382 },
+  { id: 'detroit-yacht-club', name: 'Detroit Yacht Club', lat: 42.34893, lon: -82.97360 },
+  { id: 'detroit-boat-club', name: 'Detroit Boat Club', lat: 42.34017, lon: -82.99374 },
   { id: 'scott-fountain', name: 'James Scott Memorial Fountain', lat: 42.33506, lon: -82.99931 },
   { id: 'belle-isle-casino', name: 'Belle Isle Casino', lat: 42.33457, lon: -82.99545 },
   { id: 'whitcomb-conservatory', name: 'Anna Scripps Whitcomb Conservatory', lat: 42.33726, lon: -82.98420 },
@@ -157,8 +157,8 @@ interface PadSpec {
 }
 
 const LANDMARK_PADS: readonly PadSpec[] = [
-  { lat: 42.34886, lon: -82.97362, halfE: 64, halfN: 46, capY: 2.65 }, // Detroit Yacht Club
-  { lat: 42.34018, lon: -82.99382, halfE: 42, halfN: 34, capY: 2.65 }, // Detroit Boat Club
+  { lat: 42.34893, lon: -82.97360, halfE: 66, halfN: 66, capY: 2.65 }, // Detroit Yacht Club
+  { lat: 42.34017, lon: -82.99374, halfE: 42, halfN: 34, capY: 2.65 }, // Detroit Boat Club
   { lat: 42.33506, lon: -82.99931, halfE: 62, halfN: 62, capY: 2.65 }, // Scott Fountain
   { lat: 42.33539, lon: -82.99633, halfE: 108, halfN: 34, capY: 2.65 }, // Reflecting Lagoon
   { lat: 42.33457, lon: -82.99545, halfE: 40, halfN: 28, capY: 2.65 }, // Belle Isle Casino
@@ -384,7 +384,7 @@ export function isInBelleIsleGrassMask(lat: number, lon: number): boolean {
 export function isInBelleIsleBuildingMask(lat: number, lon: number, _heightM: number): boolean {
   if (!inBelleIsleBox(lat, lon)) return false;
   // Detroit Yacht Club + annex
-  if (Math.abs(lat - 42.34872) <= 0.00080 && Math.abs(lon - -82.97380) <= 0.00105) return true;
+  if (Math.abs(lat - 42.34885) <= 0.00085 && Math.abs(lon - -82.97375) <= 0.00110) return true;
   // Detroit Boat Club + outbuildings
   if (Math.abs(lat - 42.34025) <= 0.00055 && Math.abs(lon - -82.99355) <= 0.00088) return true;
   // Belle Isle Casino
@@ -738,8 +738,9 @@ export function buildBelleIsleVisuals(
   const group = new THREE.Group();
   group.name = 'belle-isle-landmarks';
 
-  // Exactly 16 merged buffers -> <= 16 draw calls.
+  // Exactly 17 merged buffers -> <= 17 draw calls.
   const limestoneCream = new MeshBuf();
+  const brickRed = new MeshBuf();
   const marbleWhite = new MeshBuf();
   const concreteMarine = new MeshBuf();
   const terracottaRoof = new MeshBuf();
@@ -756,74 +757,79 @@ export function buildBelleIsleVisuals(
   const fountainSpray = new MeshBuf();
   const navLights = new VColMeshBuf();
 
-  // ── 1. Detroit Yacht Club (1923 Mediterranean Revival villa on Belle Isle's private island) ──
+  // ── 1. Detroit Yacht Club (1923 George D. Mason Mediterranean Revival villa on Belle Isle's private island) ──
+  // Docks are rendered from the accurately positioned stclair.json structures[180..186] as weathered timber.
   {
-    const f = makeFrame(geo, 42.34886, -82.97362, 24);
-    const padY = 3.0;
-    // Waterfront stone seawall terrace & balustrade
-    f.box(concreteMarine, -54, 54, -3.5, padY, -34, 34);
-    f.box(marbleWhite, -52, 52, padY, padY + 0.35, -32, 32);
-    f.box(marbleWhite, -52, 52, padY + 0.35, padY + 1.15, -32, -31.2);
+    const f = makeFrame(geo, 42.348932, -82.973603, 45);
+    const padY = 2.65;
 
-    // Main U-shaped Mediterranean Revival clubhouse (96 x 42 m footprint)
-    f.box(limestoneCream, -44, 44, padY, padY + 10.5, -16, 14);
-    f.hipRoof(terracottaRoof, -45.5, 45.5, padY + 10.5, padY + 15.2, -17.5, 15.5);
-    // Warm sunlit arched colonnade wings framing central courtyard
-    for (const sx of [-1, 1] as const) {
-      f.box(limestoneCream, sx * 30 - 14, sx * 30 + 14, padY, padY + 9.2, 14, 28);
-      f.hipRoof(terracottaRoof, sx * 30 - 15.2, sx * 30 + 15.2, padY + 9.2, padY + 13.4, 13, 29.2);
-      // Twin 4-story corner belvedere towers (19 m tall)
-      const tx = sx * 39;
-      f.box(limestoneCream, tx - 5.2, tx + 5.2, padY, padY + 15.6, -15, -5);
-      f.box(warmGlow, tx - 4.4, tx + 4.4, padY + 11.4, padY + 14.0, -14.3, -5.7);
-      f.hipRoof(terracottaRoof, tx - 6.0, tx + 6.0, padY + 15.6, padY + 19.2, -15.8, -4.2);
-    }
-    // Waterfront arched veranda glow bands & colonnade piers
-    f.box(warmGlow, -36, 36, padY + 1.6, padY + 4.6, -16.4, -15.4);
-    f.box(warmGlow, -36, 36, padY + 6.0, padY + 8.6, -16.4, -15.4);
-    for (let px = -38; px <= 38; px += 9.5) {
-      f.box(limestoneCream, px - 0.9, px + 0.9, padY, padY + 10.4, -19.2, -16.2);
-    }
-    // Waterfront flagpole
-    f.cyl(ironDark, 0, -28, padY, padY + 16.5, 0.24, 0.08, 6);
+    // Harbor Patio & low marble balustrade tucked strictly inside island[249] (7 m lawn margin to seawall)
+    f.box(marbleWhite, -58, 42, -0.5, padY + 0.15, -26, -18);
+    f.box(marbleWhite, -58, 42, padY + 0.15, padY + 0.95, -26, -25.3);
 
-    // 6 timber marina finger piers & moored yachts/sailboats inside DYC harbor basin
-    for (let i = 0; i < 6; i++) {
-      const mx = -48 + i * 19;
-      f.box(timberDeck, mx - 1.2, mx + 1.2, -0.5, 1.35, -72, -32);
-      // Mooring pilings
-      for (const pz of [-44, -58, -71]) {
-        f.cyl(timberDeck, mx - 1.5, pz, -3.5, 2.2, 0.22, 0.20, 6);
-        f.cyl(timberDeck, mx + 1.5, pz, -3.5, 2.2, 0.22, 0.20, 6);
-      }
-      // Stylized moored white yacht & sailboat mast in alternate slips
-      if (i < 5) {
-        const bx = mx + 7.5;
-        const bz = -48 - (i % 2) * 11;
-        f.box(whiteHull, bx - 2.3, bx + 2.3, 0.1, 1.85, bz - 6.8, bz + 6.8);
-        f.box(whiteHull, bx - 1.6, bx + 1.6, 1.85, 3.2, bz - 3.0, bz + 3.2);
-        f.box(glassDome, bx - 1.65, bx + 1.65, 2.2, 2.9, bz - 2.2, bz + 0.4);
-        if (i % 2 === 0) {
-          f.cyl(ironDark, bx, bz, 3.0, 14.5, 0.14, 0.06, 5);
-        }
-      }
+    // Main waterfront clubhouse spine (97 x 23.5 m; dark red brick lower story, cream stucco upper, ~11.2 m ridge)
+    f.box(brickRed, -58, 39, padY - 1.5, padY + 3.0, -18, 5.5);
+    f.box(limestoneCream, -58, 39, padY + 3.0, padY + 7.8, -18, 5.5);
+    f.hipRoof(terracottaRoof, -59.3, 40.3, padY + 7.8, padY + 11.2, -19.3, 6.8);
+
+    // Harbor-side arched loggia, covered veranda, & evening window glow bands
+    f.box(warmGlow, -54, 38, padY + 0.9, padY + 2.9, -18.3, -17.8);
+    f.box(warmGlow, -54, 38, padY + 4.1, padY + 6.5, -18.3, -17.8);
+    f.box(limestoneCream, -54, 38, padY + 7.2, padY + 7.8, -21.4, -18.0);
+    for (let px = -52; px <= 36; px += 8.0) {
+      f.box(brickRed, px - 0.65, px + 0.65, padY, padY + 3.0, -21.2, -18.0);
+      f.box(limestoneCream, px - 0.55, px + 0.55, padY + 3.0, padY + 7.6, -21.0, -18.0);
     }
 
-    // Curved stone DYC Bridge linking DYC island east to Belle Isle
-    const br = makeFrame(geo, 42.34830, -82.97180, 112);
-    br.box(concreteMarine, -38, -22, -3.5, 4.2, -6.5, 6.5);
-    br.box(concreteMarine, 22, 38, -3.5, 4.2, -6.5, 6.5);
-    br.box(limestoneCream, -28, 28, 3.8, 5.1, -5.8, 5.8);
-    br.box(marbleWhite, -28, 28, 5.1, 6.2, -5.8, -5.1);
-    br.box(marbleWhite, -28, 28, 5.1, 6.2, 5.1, 5.8);
-    br.cyl(ironDark, 0, -5.4, 6.2, 9.4, 0.12, 0.08, 6);
-    br.box(warmGlow, -0.35, 0.35, 9.4, 10.0, -5.75, -5.05);
+    // NE waterfront projection (matches Overture v[3]..v[5] bump-out)
+    f.box(brickRed, 17, 39, padY - 1.5, padY + 3.0, -22, -18);
+    f.box(limestoneCream, 17, 39, padY + 3.0, padY + 7.4, -22, -18);
+    f.box(warmGlow, 20, 36, padY + 4.0, padY + 6.4, -22.3, -21.8);
+    f.hipRoof(terracottaRoof, 16.0, 40.0, padY + 7.4, padY + 10.2, -23.0, -17.0);
+
+    // SW courtyard wing (Overture v[8]..v[14]) + entry porte-cochère pavilion
+    f.box(brickRed, -58, -20, padY - 1.5, padY + 2.8, 5.5, 16);
+    f.box(limestoneCream, -58, -20, padY + 2.8, padY + 6.8, 5.5, 16);
+    f.hipRoof(terracottaRoof, -59.0, -19.0, padY + 6.8, padY + 9.6, 4.5, 17.0);
+    f.box(brickRed, -47, -33, padY - 1.5, padY + 2.8, 16, 22);
+    f.box(limestoneCream, -47, -33, padY + 2.8, padY + 6.4, 16, 22);
+    f.hipRoof(terracottaRoof, -48.0, -32.0, padY + 6.4, padY + 8.8, 15.0, 23.0);
+
+    // NE ballroom / pool wing (Overture v[0]..v[2], v[15]..v[16])
+    f.box(brickRed, 8.5, 59, padY - 1.5, padY + 2.8, 3, 16.6);
+    f.box(limestoneCream, 8.5, 59, padY + 2.8, padY + 6.8, 3, 16.6);
+    f.hipRoof(terracottaRoof, 7.5, 60.0, padY + 6.8, padY + 9.8, 2.0, 17.6);
+
+    // Olympic outdoor swimming pool tucked inside sunny NE notch
+    f.box(marbleWhite, 41.5, 57.5, -0.5, padY + 0.16, -16, 1.5);
+    f.box(poolWater, 43, 56, padY + 0.10, padY + 0.22, -14.5, 0);
+
+    // Single central square hip-roofed belvedere tower (~1 story above main ridge)
+    f.box(limestoneCream, -11, 1, padY + 7.6, padY + 12.2, -12, 0);
+    f.box(warmGlow, -11.2, 1.2, padY + 9.2, padY + 11.4, -12.2, 0.2);
+    f.hipRoof(terracottaRoof, -11.9, 1.9, padY + 12.2, padY + 15.2, -12.9, 0.9);
+
+    // Waterfront flagpole on Harbor Patio
+    f.cyl(ironDark, -6, -24.5, padY, padY + 14.5, 0.22, 0.08, 6);
+
+    // DYC Access Bridge connecting island[249] SE shore to Belle Isle island[236]
+    const br = makeFrame(geo, 42.34824, -82.97264, 155);
+    br.box(concreteMarine, -36, -22, -3.5, 3.8, -6.5, 6.5);
+    br.box(concreteMarine, 22, 36, -3.5, 3.8, -6.5, 6.5);
+    br.box(limestoneCream, -26, 26, 3.5, 4.7, -5.8, 5.8);
+    br.box(marbleWhite, -26, 26, 4.7, 5.7, -5.8, -5.1);
+    br.box(marbleWhite, -26, 26, 4.7, 5.7, 5.1, 5.8);
+    br.cyl(ironDark, 0, -5.4, 5.7, 8.9, 0.12, 0.08, 6);
+    br.cyl(ironDark, 0, 5.4, 5.7, 8.9, 0.12, 0.08, 6);
+    br.box(warmGlow, -0.35, 0.35, 8.9, 9.5, -5.75, -5.05);
+    br.box(warmGlow, -0.35, 0.35, 8.9, 9.5, 5.05, 5.75);
   }
 
   // ── 2. Detroit Boat Club / Belle Isle Boathouse (1902 Beaux-Arts on river pilings) ──
+  // Rowing/marina docks are rendered from stclair.json structures[150..151] as weathered timber.
   {
-    const f = makeFrame(geo, 42.34018, -82.99382, 26);
-    const deckY = 3.2;
+    const f = makeFrame(geo, 42.34017, -82.99374, 68);
+    const deckY = 2.75;
     // Pile-supported concrete/timber platform extending over the Detroit River
     f.box(concreteMarine, -30, 30, -3.5, deckY, -18, 16);
     for (let px = -26; px <= 26; px += 8.6) {
@@ -832,7 +838,7 @@ export function buildBelleIsleVisuals(
     // Main cream stucco Beaux-Arts clubhouse (56 x 28 m)
     f.box(limestoneCream, -26, 26, deckY, deckY + 9.8, -13, 13);
     f.hipRoof(terracottaRoof, -27.6, 27.6, deckY + 9.8, deckY + 14.5, -14.6, 14.6);
-    // Central roof cupola / belvedere (y = ~20.4 m)
+    // Central roof cupola / belvedere (y = ~19.6 m)
     f.box(limestoneCream, -5.5, 5.5, deckY + 13.8, deckY + 17.0, -5.5, 5.5);
     f.box(warmGlow, -4.8, 4.8, deckY + 14.4, deckY + 16.4, -5.8, 5.8);
     f.hipRoof(copperPatina, -6.2, 6.2, deckY + 17.0, deckY + 19.6, -6.2, 6.2);
@@ -843,21 +849,15 @@ export function buildBelleIsleVisuals(
       f.box(marbleWhite, px - 0.55, px + 0.55, deckY, deckY + 9.6, -15.6, -13.2);
     }
     // Approach causeway bridge linking boathouse back to The Strand (south)
-    f.box(limestoneCream, -6.5, 6.5, -2.5, deckY, 16, 44);
-    f.box(marbleWhite, -6.5, -5.8, deckY, deckY + 1.1, 16, 44);
-    f.box(marbleWhite, 5.8, 6.5, deckY, deckY + 1.1, 16, 44);
-    // Low timber rowing / sculling docks & shells extending into north channel
-    f.box(timberDeck, -38, 38, -0.4, 1.1, -28, -19.5);
-    f.box(timberDeck, -3.5, 3.5, -0.4, 1.1, -48, -28);
-    for (let rx = -30; rx <= 30; rx += 15) {
-      f.box(whiteHull, rx - 0.45, rx + 0.45, 1.1, 1.45, -26.5, -21.0);
-    }
+    f.box(limestoneCream, -6.5, 6.5, -2.5, deckY, 15, 52);
+    f.box(marbleWhite, -6.5, -5.8, deckY, deckY + 1.1, 15, 52);
+    f.box(marbleWhite, 5.8, 6.5, deckY, deckY + 1.1, 15, 52);
   }
 
   // ── 3. James Scott Memorial Fountain & 200 m Beaux-Arts Reflecting Lagoon ──
   {
-    const f = makeFrame(geo, 42.33506, -82.99931, 84);
-    const padY = 2.85;
+    const f = makeFrame(geo, 42.33506, -82.99931, 75);
+    const padY = 2.65;
     // Stepped white Vermont marble plaza (108 m diameter) & octagonal lower basin (70 m)
     f.cyl(marbleWhite, 0, 0, -2.5, padY, 54, 53, 24);
     f.cyl(marbleWhite, 0, 0, padY, padY + 0.95, 36.5, 36.0, 20);
@@ -886,7 +886,7 @@ export function buildBelleIsleVisuals(
     }
 
     // 200 x 56 m Beaux-Arts Reflecting Lagoon stretching east toward the Casino
-    const lag = makeFrame(geo, 42.33539, -82.99633, 84);
+    const lag = makeFrame(geo, 42.33539, -82.99633, 75);
     lag.box(marbleWhite, -100, 100, -2.5, 3.08, -29.5, 29.5);
     lag.box(poolWater, -96.5, 96.5, 2.85, 3.16, -26.0, 26.0);
     // Low marble coping lip slightly raised above water
@@ -898,8 +898,8 @@ export function buildBelleIsleVisuals(
 
   // ── 4. Belle Isle Casino (Albert Kahn Italian Renaissance pavilion) ──
   {
-    const f = makeFrame(geo, 42.33457, -82.99545, 26);
-    const padY = 2.95;
+    const f = makeFrame(geo, 42.33460, -82.99549, 77);
+    const padY = 2.65;
     f.box(concreteMarine, -32, 32, -2.5, padY, -21, 21);
     f.box(limestoneCream, -28.5, 28.5, padY, padY + 9.6, -16, 16);
     f.hipRoof(terracottaRoof, -30.2, 30.2, padY + 9.6, padY + 14.4, -17.6, 17.6);
@@ -916,8 +916,8 @@ export function buildBelleIsleVisuals(
 
   // ── 5. Anna Scripps Whitcomb Conservatory, Aquarium & Nancy Brown Peace Carillon ──
   {
-    const f = makeFrame(geo, 42.33726, -82.98420, 24);
-    const padY = 2.95;
+    const f = makeFrame(geo, 42.33726, -82.98420, 67);
+    const padY = 2.65;
     // Conservatory stone plinth & formal front lily pond
     f.box(concreteMarine, -38, 38, -2.5, padY, -22, 22);
     f.box(marbleWhite, -26, 26, padY, padY + 0.45, -36, -24);
@@ -951,14 +951,14 @@ export function buildBelleIsleVisuals(
     }
 
     // Belle Isle Aquarium (immediately south of Conservatory)
-    const aq = makeFrame(geo, 42.33670, -82.98436, 24);
+    const aq = makeFrame(geo, 42.33670, -82.98436, 67);
     aq.box(limestoneCream, -22, 22, -2.5, padY + 7.6, -15, 15);
     aq.hipRoof(copperPatina, -23.5, 23.5, padY + 7.6, padY + 11.6, -16.5, 16.5);
     aq.box(marbleWhite, -6.5, 6.5, padY, padY + 6.8, -18.2, -14.8);
     aq.box(warmGlow, -3.5, 3.5, padY + 0.8, padY + 4.8, -18.5, -17.6);
 
     // Nancy Brown Peace Carillon (26 m fluted Art Deco limestone tower)
-    const pc = makeFrame(geo, 42.33883, -82.98529, 24);
+    const pc = makeFrame(geo, 42.33883, -82.98529, 67);
     pc.cyl(marbleWhite, 0, 0, -2.5, padY + 2.2, 5.2, 4.4, 8);
     pc.cyl(limestoneCream, 0, 0, padY + 2.2, padY + 21.0, 2.8, 2.1, 8);
     pc.cyl(bronze, 0, 0, padY + 21.0, padY + 24.4, 2.2, 2.0, 8);
@@ -968,8 +968,8 @@ export function buildBelleIsleVisuals(
 
   // ── 6. Dossin Great Lakes Museum & waterside SS William Clay Ford pilothouse ──
   {
-    const f = makeFrame(geo, 42.33486, -82.98326, 24);
-    const padY = 2.9;
+    const f = makeFrame(geo, 42.33486, -82.98325, 70);
+    const padY = 2.65;
     f.box(concreteMarine, -28, 28, -2.5, padY, -18, 20);
     f.box(limestoneCream, -22, 22, padY, padY + 7.2, -12, 12);
     f.box(glassDome, -18, 18, padY + 1.4, padY + 5.8, 11.8, 12.6);
@@ -989,7 +989,7 @@ export function buildBelleIsleVisuals(
   // ── 7. William Livingstone Memorial Lighthouse (only all-marble Art Deco lighthouse in the US) ──
   {
     const f = makeFrame(geo, 42.34702, -82.95430, 0);
-    const padY = 3.0;
+    const padY = 2.75;
     f.cyl(concreteMarine, 0, 0, -3.5, padY, 10.5, 9.8, 12);
     // Stepped octagonal white Georgia marble Art Deco plinth & fluted 58 ft shaft
     f.cyl(marbleWhite, 0, 0, padY, padY + 2.6, 5.8, 4.9, 8);
@@ -1007,9 +1007,9 @@ export function buildBelleIsleVisuals(
 
   // ── 8. U.S. Coast Guard Station Belle Isle (on north barrier peninsula island[250]) ──
   {
-    const f = makeFrame(geo, 42.35031, -82.96426, 8);
-    const padY = 2.8;
-    f.box(concreteMarine, -24, 24, -3.5, padY, -16, 16);
+    const f = makeFrame(geo, 42.35032, -82.96431, 92);
+    const padY = 2.65;
+    f.box(concreteMarine, -20, 20, -3.5, padY, -9, 9);
     // Signature white Coast Guard boathouse with bright red pitched roof
     f.box(marbleWhite, -19, 19, padY, padY + 7.2, -8, 8);
     f.gableRoof(redAccent, -20.2, 20.2, padY + 7.2, padY + 11.4, -9.2, 9.2);
@@ -1018,14 +1018,12 @@ export function buildBelleIsleVisuals(
     f.cyl(ironDark, 21, -8, padY, padY + 19.5, 0.55, 0.28, 6);
     f.box(marbleWhite, 19, 23, padY + 13.5, padY + 16.2, -10, -6);
     f.vBox(navLights, 21, -8, padY + 19.5, padY + 20.3, 0.45, RGB_NAV_RED);
-    // Rescue boat timber dock
-    f.box(timberDeck, -12, 12, -0.5, 1.35, -34, -16);
   }
 
   // ── 9. Belle Isle Beach Bathhouse & Scenic Lagoon Pedestrian Footbridges ──
   {
-    const bh = makeFrame(geo, 42.34432, -82.97873, 24);
-    const padY = 2.9;
+    const bh = makeFrame(geo, 42.34432, -82.97873, 83);
+    const padY = 2.65;
     bh.box(concreteMarine, -24, 24, -2.5, padY, -18, 18);
     bh.box(limestoneCream, -20, 20, padY, padY + 7.0, -11, 11);
     bh.hipRoof(terracottaRoof, -21.5, 21.5, padY + 7.0, padY + 10.6, -12.5, 12.5);
@@ -1051,11 +1049,16 @@ export function buildBelleIsleVisuals(
     }
   }
 
-  // ── Assemble merged meshes (16 draw calls total) ──
+  // ── Assemble merged meshes (17 draw calls total) ──
   addPart(
     group,
     limestoneCream,
     createLimestoneMasonryMaterial({ color: '#e6dcc8', roughness: 0.80, waterlineY: 0, sootAmount: 0.42 }),
+  );
+  addPart(
+    group,
+    brickRed,
+    createLimestoneMasonryMaterial({ color: '#7a3b2e', roughness: 0.86, waterlineY: 0, sootAmount: 0.36 }),
   );
   addPart(
     group,

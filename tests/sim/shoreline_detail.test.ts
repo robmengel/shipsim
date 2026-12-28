@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -37,11 +38,13 @@ import {
   buildShorelineGroup,
   createPierConcreteMaterial,
   createSeawallMaterial,
+  DECK_TOP_M,
   type ShorelineData,
 } from '../../packages/client/src/render/terrain/ShorelineMesh';
 import { applyOrganicGrain, buildTerrainMeshWithDraper } from '../../packages/client/src/render/terrain/Terrain';
 import { DepthField, type BathymetryManifest } from '@shipsim/sim-core/sim/bathymetry/DepthField';
-import { Geo, LAKE_ORIGINS } from '@shipsim/sim-core/sim/world/Geo';
+import { Geo, LAKE_ORIGINS, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { DEFAULT_BERTHS } from '@shipsim/sim-core/sim/world/Ports';
 
 function compileMockStandard(mat: THREE.MeshStandardMaterial): { vertexShader: string; fragmentShader: string } {
   const shader: THREE.WebGLProgramParametersWithUniforms = {
@@ -522,5 +525,89 @@ describe('Shoreline realism, waving 3D grass, mixed trees, and building roof tex
 
     surfMat.dispose();
     treeMat.dispose();
+  });
+
+  it('classifies recreational timber docks vs commercial concrete quays universally across all 8 Great Lakes', () => {
+    const allLakes: LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario', 'welland'];
+    const recLakes = new Set<LakeId>(['stclair', 'erie', 'huron', 'michigan', 'superior', 'ontario']);
+
+    for (const lake of allLakes) {
+      const data = JSON.parse(
+        readFileSync(new URL(`../../public/data/shorelines/${lake}.json`, import.meta.url), 'utf8'),
+      ) as ShorelineData;
+      const geo = new Geo(LAKE_ORIGINS[lake]);
+      const structs = data.structures ?? [];
+      const lakeBerths = DEFAULT_BERTHS.filter((b) => b.lake === lake).map((b) => geo.toLocal({ lat: b.lat, lon: b.lon }));
+
+      let timberCount = 0;
+      let concreteCount = 0;
+      for (const s of structs) {
+        expect(s.kind === undefined || s.kind === 'concrete' || s.kind === 'timber').toBe(true);
+        if (s.kind === 'timber') {
+          timberCount++;
+          for (const [lat, lon] of s.outer) {
+            const [e, n] = geo.toLocal({ lat, lon });
+            for (const [be, bn] of lakeBerths) {
+              expect(Math.hypot(e - be, n - bn), `${lake} timber dock clear of commercial berth`).toBeGreaterThan(200);
+            }
+          }
+        } else {
+          concreteCount++;
+        }
+      }
+
+      if (recLakes.has(lake)) {
+        expect(timberCount, `${lake} has timber docks`).toBeGreaterThan(0);
+        expect(concreteCount, `${lake} has concrete quays/breakwaters`).toBeGreaterThan(0);
+      } else if (lake === 'welland') {
+        expect(timberCount, 'welland stays all concrete').toBe(0);
+      }
+
+      if (lake === 'stclair' || lake === 'michigan') {
+        const group = buildShorelineGroup(data, geo);
+        let tdMesh: THREE.Mesh | null = null;
+        let tfMesh: THREE.Mesh | null = null;
+        let tpMesh: THREE.Mesh | null = null;
+        group.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          if (m.name === 'shoreline-timber-deck') tdMesh = m;
+          else if (m.name === 'shoreline-timber-fascia') tfMesh = m;
+          else if (m.name === 'shoreline-timber-pilings') tpMesh = m;
+        });
+        expect(tdMesh, `${lake} emits timber deck`).not.toBeNull();
+        expect(tfMesh, `${lake} emits timber fascia`).not.toBeNull();
+        expect(tpMesh, `${lake} emits timber pilings`).not.toBeNull();
+
+        for (const m of [tdMesh!, tfMesh!, tpMesh!]) {
+          const pos = m.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const norm = m.geometry.getAttribute('normal') as THREE.BufferAttribute;
+          for (let i = 0; i < pos.count; i++) {
+            expect(Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i))).toBe(true);
+            const nLen = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+            expect(Number.isFinite(nLen) && nLen >= 0.95 && nLen <= 1.05).toBe(true);
+          }
+        }
+
+        const tdPos = tdMesh!.geometry.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < tdPos.count; i++) {
+          expect(tdPos.getY(i)).toBeLessThan(DECK_TOP_M);
+        }
+
+        const tpTris = (tpMesh!.geometry.index?.count ?? 0) / 3;
+        if (lake === 'stclair') {
+          expect(tpTris, 'stclair piling triangle budget').toBeLessThanOrEqual(120_000);
+        }
+
+        group.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.geometry) m.geometry.dispose();
+          if (m.material) {
+            if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+            else m.material.dispose();
+          }
+        });
+      }
+    }
   });
 });

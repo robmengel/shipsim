@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +17,7 @@ from shapely import from_wkb, unary_union
 from shapely.geometry import GeometryCollection, LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import polygonize
+from shapely.strtree import STRtree
 
 from build_tiles import (
     LAKE_SPECS,
@@ -836,6 +839,384 @@ def _extract_enc_markers(lake: str) -> list[dict[str, object]]:
     return markers
 
 
+def _load_commercial_berths() -> dict[str, list[tuple[float, float]]]:
+    """Parse playable commercial berths from sim-core Ports.ts so commercial quays stay concrete."""
+    ports_path = ROOT / "packages" / "sim-core" / "src" / "sim" / "world" / "Ports.ts"
+    if not ports_path.exists():
+        return {}
+    txt = ports_path.read_text(encoding="utf-8")
+    by_lake: dict[str, list[tuple[float, float]]] = {}
+    for m in re.finditer(
+        r'id:\s*["\']([^"\']+)["\'].*?lake:\s*["\']([^"\']+)["\'].*?lat:\s*([-\d.]+),\s*lon:\s*([-\d.]+)',
+        txt,
+        re.S,
+    ):
+        by_lake.setdefault(m.group(2), []).append((float(m.group(3)), float(m.group(4))))
+    return by_lake
+
+
+def _load_overture_landcover_surfaces(lake: str) -> tuple[list[Polygon], list[Polygon]]:
+    """Load industrial/railway (cls 3,5) and residential/park/beach (cls 1,7,9) polygons from surface chunks."""
+    sdir = ROOT / "public" / "data" / "surfaces" / lake
+    man_path = sdir / "manifest.json"
+    if not man_path.exists():
+        return [], []
+    man = json.loads(man_path.read_text(encoding="utf-8"))
+    ind_polys: list[Polygon] = []
+    rec_polys: list[Polygon] = []
+    for chunk in man.get("chunks", []):
+        key = chunk["key"]
+        fp = sdir / f"s_{key}.bin"
+        if not fp.exists():
+            fp = sdir / f"c_{key}.bin"
+        if not fp.exists():
+            continue
+        buf = fp.read_bytes()
+        if len(buf) < 16:
+            continue
+        _magic, count, c_lat, c_lon = struct.unpack_from("<IIff", buf, 0)
+        cos_lat = math.cos(math.radians(c_lat))
+        off = 16
+        for _ in range(count):
+            if off + 4 > len(buf):
+                break
+            cls, num_holes, outer_n = struct.unpack_from("<BBH", buf, off)
+            off += 4
+            if cls in (1, 3, 5, 7, 9) and outer_n >= 3:
+                pts: list[tuple[float, float]] = []
+                for _ in range(outer_n):
+                    if off + 6 > len(buf):
+                        break
+                    e, n, _y = struct.unpack_from("<hhh", buf, off)
+                    off += 6
+                    pts.append((c_lon + (e * 0.1) / (111195.0 * cos_lat), c_lat + (n * 0.1) / 111195.0))
+                for _ in range(num_holes):
+                    if off + 2 > len(buf):
+                        break
+                    (hc,) = struct.unpack_from("<H", buf, off)
+                    off += 2 + hc * 6
+                if len(pts) >= 3:
+                    p = Polygon(pts)
+                    if not p.is_empty:
+                        if cls in (3, 5):
+                            ind_polys.append(p)
+                        else:
+                            rec_polys.append(p)
+            else:
+                off += outer_n * 6
+                for _ in range(num_holes):
+                    if off + 2 > len(buf):
+                        break
+                    (hc,) = struct.unpack_from("<H", buf, off)
+                    off += 2 + hc * 6
+    return ind_polys, rec_polys
+
+
+def _natcon_tokens(raw: object) -> set[str]:
+    if raw is None:
+        return set()
+    return set(re.findall(r"\d+", str(raw)))
+
+
+def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tuple[int, int]:
+    """Tag recreational marina docks with kind='timber' and leave commercial quays/breakwaters concrete."""
+    if not structures:
+        return 0, 0
+
+    berths_by_lake = _load_commercial_berths()
+    lake_berths = [Point(lon, lat) for lat, lon in berths_by_lake.get(lake, ())]
+    ind_polys, rec_polys = _load_overture_landcover_surfaces(lake)
+    ind_tree = STRtree(ind_polys) if ind_polys else None
+    rec_tree = STRtree(rec_polys) if rec_polys else None
+
+    slc_items: list[tuple[object, int | None, set[str], bool, bool]] = []
+    marina_geoms: list[object] = []
+    comm_geoms: list[object] = []
+    drg_geoms: list[object] = []
+    deep_geoms: list[tuple[object, bool]] = []
+    dep_us5_geoms: list[object] = []
+
+    for cell in LAKE_ENC_CELLS.get(lake, ()):
+        path = ENC_ROOT / cell / f"{cell}.000"
+        if not path.exists():
+            continue
+        is_us5 = cell.startswith(("US5", "CA5", "US6", "CA6"))
+        available = {str(row[0]) for row in pyogrio.list_layers(path)}
+
+        if "SLCONS" in available:
+            meta, _, geoms, cols = pyogrio.raw.read(path, layer="SLCONS")
+            fields = list(meta["fields"])
+            ci = fields.index("CATSLC") if "CATSLC" in fields else None
+            ni = fields.index("NATCON") if "NATCON" in fields else None
+            for i, g in enumerate(geoms):
+                if g is None:
+                    continue
+                geom = from_wkb(g)
+                if geom.is_empty:
+                    continue
+                cv = cols[ci][i] if ci is not None else None
+                cint: int | None = None
+                if cv is not None:
+                    try:
+                        fv = float(cv)
+                        if math.isfinite(fv):
+                            cint = int(fv)
+                    except Exception:
+                        cint = None
+                ntoks = _natcon_tokens(cols[ni][i] if ni is not None else None)
+                is_line = geom.geom_type in ("LineString", "MultiLineString")
+                slc_items.append((geom, cint, ntoks, is_line, is_us5))
+
+        if "SMCFAC" in available:
+            _, _, geoms, _ = pyogrio.raw.read(path, layer="SMCFAC")
+            marina_geoms.extend(from_wkb(g) for g in geoms if g is not None)
+
+        if "PONTON" in available:
+            _, _, geoms, _ = pyogrio.raw.read(path, layer="PONTON")
+            marina_geoms.extend(from_wkb(g) for g in geoms if g is not None)
+
+        if "HRBFAC" in available:
+            meta, _, geoms, cols = pyogrio.raw.read(path, layer="HRBFAC")
+            fields = list(meta["fields"])
+            ci = fields.index("CATHAF") if "CATHAF" in fields else None
+            for i, g in enumerate(geoms):
+                if g is None:
+                    continue
+                toks = set(re.findall(r"\d+", str(cols[ci][i]))) if ci is not None and cols[ci][i] is not None else set()
+                if "5" in toks:
+                    marina_geoms.append(from_wkb(g))
+                elif toks & {"1", "3", "6", "8", "10", "11"}:
+                    comm_geoms.append(from_wkb(g))
+
+        if "BERTHS" in available:
+            _, _, geoms, _ = pyogrio.raw.read(path, layer="BERTHS")
+            comm_geoms.extend(from_wkb(g) for g in geoms if g is not None)
+
+        if "DRGARE" in available:
+            _, _, geoms, _ = pyogrio.raw.read(path, layer="DRGARE")
+            drg_geoms.extend(from_wkb(g) for g in geoms if g is not None)
+
+        if "DEPARE" in available:
+            meta, _, geoms, cols = pyogrio.raw.read(path, layer="DEPARE")
+            fields = list(meta["fields"])
+            di = fields.index("DRVAL1") if "DRVAL1" in fields else None
+            if di is not None:
+                for i, g in enumerate(geoms):
+                    if g is None:
+                        continue
+                    v = cols[di][i]
+                    if v is not None and math.isfinite(float(v)):
+                        dg = from_wkb(g)
+                        if is_us5:
+                            dep_us5_geoms.append(dg)
+                        if float(v) >= 5.4:
+                            deep_geoms.append((dg, is_us5))
+
+    osm_feats: list[tuple[object, str]] = []
+    for spec in PORT_SHORELINE_BOXES.get(lake, ()):
+        for hw, hs, he, hn in spec.get("osm_harbor_boxes", ()):
+            cp = OSM_RAW_DIR / f"map_{float(hw):.5f}_{float(hs):.5f}_{float(he):.5f}_{float(hn):.5f}.json"
+            if not cp.exists():
+                continue
+            payload = json.loads(cp.read_text(encoding="utf-8"))
+            nodes = {
+                int(el["id"]): (float(el["lon"]), float(el["lat"]))
+                for el in payload.get("elements", [])
+                if el.get("type") == "node"
+            }
+            for el in payload.get("elements", []):
+                if el.get("type") != "way":
+                    continue
+                tags = el.get("tags", {})
+                coords = [nodes[int(nid)] for nid in el.get("nodes", []) if int(nid) in nodes]
+                if len(coords) < 2:
+                    continue
+                if tags.get("leisure") == "marina" and len(coords) >= 4:
+                    mp = Polygon(coords).buffer(0)
+                    if not mp.is_empty:
+                        marina_geoms.append(mp)
+                mm = tags.get("man_made")
+                if mm not in ("pier", "breakwater", "mole", "groyne"):
+                    continue
+                g = Polygon(coords).buffer(0) if len(coords) >= 4 and coords[0] == coords[-1] else LineString(coords)
+                if g.is_empty:
+                    continue
+                if (
+                    mm in ("breakwater", "mole", "groyne")
+                    or tags.get("surface") in ("concrete", "asphalt", "paved")
+                    or tags.get("material") in ("concrete", "stone", "metal")
+                ):
+                    osm_feats.append((g, "hard"))
+                elif tags.get("floating") == "yes" or tags.get("surface") == "wood" or tags.get("material") == "wood":
+                    osm_feats.append((g, "wood"))
+                else:
+                    osm_feats.append((g, "pier"))
+
+    slc_tree = STRtree([item[0] for item in slc_items]) if slc_items else None
+    osm_tree = STRtree([item[0] for item in osm_feats]) if osm_feats else None
+    marina_tree = STRtree(marina_geoms) if marina_geoms else None
+    comm_tree = STRtree(comm_geoms) if comm_geoms else None
+    drg_tree = STRtree(drg_geoms) if drg_geoms else None
+    deep_tree = STRtree([item[0] for item in deep_geoms]) if deep_geoms else None
+    dep_us5_tree = STRtree(dep_us5_geoms) if dep_us5_geoms else None
+
+    polys: list[Polygon | None] = []
+    eligible_flags: list[bool] = []
+    timber_flags: list[bool] = []
+
+    hard_cats = {1, 2, 3, 6, 7, 8, 9, 10, 12, 15}
+    explicit_hard_cats = {1, 2, 3, 6, 7, 15}
+    hard_natcons = {"1", "2", "3", "7"}
+
+    for entry in structures:
+        outer = entry.get("outer", [])
+        if not isinstance(outer, list) or len(outer) < 3:
+            polys.append(None)
+            eligible_flags.append(False)
+            timber_flags.append(False)
+            continue
+        poly = Polygon([(float(lon), float(lat)) for lat, lon in outer]).buffer(0)
+        if poly.is_empty:
+            polys.append(None)
+            eligible_flags.append(False)
+            timber_flags.append(False)
+            continue
+
+        c = poly.centroid
+        m_lat = 111195.0
+        m_lon = 111195.0 * math.cos(math.radians(c.y))
+        ext = poly.exterior.coords if poly.geom_type == "Polygon" else max(poly.geoms, key=lambda g: g.area).exterior.coords
+        pm = Polygon([((lon - c.x) * m_lon, (lat - c.y) * m_lat) for lon, lat in ext]).buffer(0)
+        area = pm.area
+        perim = pm.length
+        eff_w = (2.0 * area / perim) if perim > 0 else 0.0
+        minx, miny, maxx, maxy = pm.bounds
+        span = math.hypot(maxx - minx, maxy - miny)
+
+        # Tiny 3 m inner buffer prevents a jutting pier root from absorbing the shore seawall.
+        inner = poly.buffer(0.00003)
+        overlapping_slc = []
+        if slc_tree is not None:
+            for j in slc_tree.query(inner):
+                item = slc_items[j]
+                if item[0].intersects(inner):
+                    overlapping_slc.append(item)
+        has_us5_slc = any(item[4] for item in overlapping_slc)
+        active_slc = [item for item in overlapping_slc if item[4]] if has_us5_slc else overlapping_slc
+
+        pier_weight = 0.0
+        hard_weight = 0.0
+        explicit_hard_cat = False
+        for g, cint, ntoks, is_line, _is_us5 in active_slc:
+            inter = g.intersection(inner)
+            if inter.is_empty:
+                continue
+            w = inter.length if is_line else (inter.area * 12000.0)
+            if cint == 4 or "6" in ntoks:
+                pier_weight += w
+            if (cint in hard_cats) or bool(ntoks & hard_natcons):
+                hard_weight += w
+                if ((cint in explicit_hard_cats) or bool(ntoks & hard_natcons)) and w > 0.00015:
+                    explicit_hard_cat = True
+
+        osm_wood_w = 0.0
+        osm_pier_w = 0.0
+        osm_hard_w = 0.0
+        if osm_tree is not None:
+            for j in osm_tree.query(inner):
+                g, kind = osm_feats[j]
+                inter = g.intersection(inner)
+                if inter.is_empty:
+                    continue
+                w = inter.length if g.geom_type != "Polygon" else (inter.area * 12000.0)
+                if kind == "wood":
+                    osm_wood_w += w
+                elif kind == "pier":
+                    osm_pier_w += w
+                elif kind == "hard":
+                    osm_hard_w += w
+
+        is_enc_pier = pier_weight > 0 and pier_weight >= hard_weight * 1.2 and not explicit_hard_cat
+        is_osm_wood = osm_wood_w > 0 and osm_wood_w >= osm_hard_w
+        is_osm_pier = (osm_wood_w + osm_pier_w) > 0 and (osm_wood_w + osm_pier_w) >= osm_hard_w * 1.5
+        is_hard_dom = explicit_hard_cat or (hard_weight > pier_weight * 0.85) or (osm_hard_w > (osm_wood_w + osm_pier_w) * 0.7)
+
+        near_marina = marina_tree is not None and any(
+            marina_geoms[j].distance(poly) <= 0.0030 for j in marina_tree.query(poly.buffer(0.0032))
+        )
+        near_comm = comm_tree is not None and any(
+            comm_geoms[j].distance(poly) <= 0.00035 for j in comm_tree.query(poly.buffer(0.0005))
+        )
+        near_berth = any(b.distance(poly) <= 0.0025 for b in lake_berths)
+        touches_drg = drg_tree is not None and any(
+            drg_geoms[j].distance(poly) <= 0.00025 for j in drg_tree.query(poly.buffer(0.0003))
+        )
+        in_deep = False
+        if deep_tree is not None:
+            has_us5_dep = dep_us5_tree is not None and any(
+                dep_us5_geoms[j].distance(poly) <= 0.00012 for j in dep_us5_tree.query(poly.buffer(0.00018))
+            )
+            for j in deep_tree.query(poly.buffer(0.00018)):
+                dg, d_us5 = deep_geoms[j]
+                if has_us5_dep and not d_us5:
+                    continue
+                if dg.distance(poly) <= 0.00012:
+                    in_deep = True
+                    break
+        near_ind = ind_tree is not None and any(
+            ind_polys[j].distance(poly) <= 0.0009 for j in ind_tree.query(poly.buffer(0.0010))
+        )
+        near_rec = rec_tree is not None and any(
+            rec_polys[j].distance(poly) <= 0.0012 for j in rec_tree.query(poly.buffer(0.0013))
+        )
+
+        eligible = (
+            not is_hard_dom
+            and not near_comm
+            and not near_berth
+            and not touches_drg
+            and not in_deep
+            and not near_ind
+            and eff_w <= 15.0
+            and span <= 260.0
+            and area <= 6500.0
+        )
+        timber = eligible and (
+            is_osm_wood
+            or (near_marina and (is_enc_pier or is_osm_pier or (pier_weight == 0 and hard_weight == 0 and osm_hard_w == 0)))
+            or (near_rec and (is_enc_pier or is_osm_pier))
+        )
+        polys.append(poly)
+        eligible_flags.append(eligible)
+        timber_flags.append(timber)
+
+    # Pass 2: propagate marina timber classification within ~110 m across eligible dock clusters.
+    valid_polys = [(i, p) for i, p in enumerate(polys) if p is not None]
+    ptree = STRtree([p for _, p in valid_polys]) if valid_polys else None
+    if ptree is not None:
+        changed = True
+        while changed:
+            changed = False
+            for i, p in enumerate(polys):
+                if p is None or not eligible_flags[i] or timber_flags[i]:
+                    continue
+                for k in ptree.query(p.buffer(0.0011)):
+                    j = valid_polys[k][0]
+                    if timber_flags[j] and polys[j] is not None and polys[j].distance(p) <= 0.0010:
+                        timber_flags[i] = True
+                        changed = True
+                        break
+
+    timber_count = 0
+    for entry, is_timber in zip(structures, timber_flags):
+        if is_timber:
+            entry["kind"] = "timber"
+            timber_count += 1
+        else:
+            entry.pop("kind", None)
+    return timber_count, len(structures) - timber_count
+
+
 def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object]]) -> bool:
     boxes = PORT_SHORELINE_BOXES.get(lake, ())
     if not boxes:
@@ -927,6 +1308,8 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
                 markers.append(cm)
                 existing.add(key)
 
+    timber_count, concrete_count = _classify_structures(lake, structures)
+
     payload = {
         "lake": lake,
         "source": source_desc,
@@ -945,7 +1328,8 @@ def build_lake(lake: str, fetch_osm: bool, osm_cache: dict[str, dict[str, object
     size_kb = out_path.stat().st_size / 1024
     print(
         f"[shorelines] {lake}: {len(islands)} islands, {len(aprons)} aprons, "
-        f"{len(structures)} structures, {len(walls)} walls, {len(markers)} markers -> {out_path.name} ({size_kb:.1f} KB)"
+        f"{len(structures)} structures ({timber_count} timber, {concrete_count} concrete/stone), "
+        f"{len(walls)} walls, {len(markers)} markers -> {out_path.name} ({size_kb:.1f} KB)"
     )
     return cache_dirty
 
@@ -954,13 +1338,31 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build vector shoreline overlays for ShipSim.")
     parser.add_argument("--lake", default="all", choices=["all", *LAKE_ORDER])
     parser.add_argument("--fetch-osm", action="store_true", help="Refresh cached Canadian OSM port geometries.")
+    parser.add_argument(
+        "--classify-only",
+        action="store_true",
+        help="Tag recreational timber docks in existing public/data/shorelines/*.json without rebuilding geometries.",
+    )
     args = parser.parse_args()
+
+    lakes = LAKE_ORDER if args.lake == "all" else (args.lake,)
+    if args.classify_only:
+        for lake in lakes:
+            out_path = OUT_DIR / f"{lake}.json"
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            structures = payload.get("structures", [])
+            timber_count, concrete_count = _classify_structures(lake, structures)
+            out_path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8")
+            print(
+                f"[shorelines] {lake}: classified {timber_count}/{len(structures)} timber docks, "
+                f"{concrete_count} concrete/stone"
+            )
+        return
 
     osm_cache: dict[str, dict[str, object]] = {}
     if OSM_CACHE_PATH.exists():
         osm_cache = json.loads(OSM_CACHE_PATH.read_text(encoding="utf-8"))
 
-    lakes = LAKE_ORDER if args.lake == "all" else (args.lake,)
     cache_dirty = False
     for lake in lakes:
         cache_dirty |= build_lake(lake, args.fetch_osm, osm_cache)

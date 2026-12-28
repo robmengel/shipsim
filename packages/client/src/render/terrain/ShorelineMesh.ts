@@ -2,12 +2,16 @@
 
 import * as THREE from 'three';
 import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import { createMarineTimberMaterial } from '../landmarks/StructureMaterials';
 import { GLSL_GRASS_BIOME_PARS } from './GrassBiome';
 import { applyOrganicGrain, type TerrainPoolSplit } from './Terrain';
+
+export type ShorelineStructureKind = 'concrete' | 'timber';
 
 export interface ShorelinePolygon {
   outer: [number, number][];
   holes?: [number, number][][];
+  kind?: ShorelineStructureKind;
 }
 
 export type EncMarkerKind = 'buoy' | 'beacon';
@@ -39,6 +43,10 @@ export interface ShorelineData {
 export const DECK_TOP_M = 2.55; // Clears ENC LNDARE >= 1.80 m (+0.28 m datum / 2.48 m at -0.4 m Low Water).
 const STRUCT_TOP_M = 2.6; // Concrete piers/breakwaters sit 5 cm above green deck to prevent z-fighting.
 const WALL_BOT_M = -2.0;
+const TIMBER_DOCK_TOP_M = 1.65; // 1.04 m above Summer High water, cleanly below DECK_TOP_M seawalls.
+const TIMBER_SKIRT_BOT_M = 0.75; // 0.90 m heavy timber stringer/fascia skirt.
+const TIMBER_PILING_BOT_M = -2.5;
+const TIMBER_PILING_TOP_M = TIMBER_DOCK_TOP_M + 1.15;
 
 function stripClosingPoint(ring: readonly [number, number][], geo: Geo): THREE.Vector2[] {
   const pts = ring.map(([lat, lon]) => {
@@ -361,11 +369,387 @@ export function createSeawallMaterial(): THREE.MeshStandardMaterial {
   return mat;
 }
 
+function dominantAxis2D(pts: readonly THREE.Vector2[]): [number, number] {
+  let bestLenSq = 0;
+  let dirE = 1;
+  let dirN = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[i]!;
+    const p1 = pts[(i + 1) % pts.length]!;
+    const de = p1.x - p0.x;
+    const dn = p1.y - p0.y;
+    const lenSq = de * de + dn * dn;
+    if (lenSq > bestLenSq) {
+      bestLenSq = lenSq;
+      const len = Math.sqrt(lenSq);
+      dirE = de / len;
+      dirN = dn / len;
+    }
+  }
+  return [dirE, dirN];
+}
+
+function appendTimberDockDeck(
+  poly: ShorelinePolygon,
+  geo: Geo,
+  topY: number,
+  botY: number,
+  deckPos: number[],
+  deckUV: number[],
+  deckDir: number[],
+  deckIdx: number[],
+  underPos: number[],
+  underUV: number[],
+  underIdx: number[],
+  poolSplit?: TerrainPoolSplit,
+): void {
+  const contour = stripClosingPoint(poly.outer, geo);
+  if (contour.length < 3) return;
+  const holes = (poly.holes ?? [])
+    .map((h) => stripClosingPoint(h, geo))
+    .filter((h) => h.length >= 3);
+  const faces = THREE.ShapeUtils.triangulateShape(contour, holes);
+  if (faces.length === 0) return;
+
+  const [dirE, dirN] = dominantAxis2D(contour);
+  const allPts = contour.concat(...holes);
+  const topBase = deckPos.length / 3;
+  const underBase = underPos.length / 3;
+
+  for (const p of allPts) {
+    const lift = poolLiftY(p.x, p.y, poolSplit);
+    const alongM = p.x * dirE + p.y * dirN;
+    const acrossM = -p.x * dirN + p.y * dirE;
+    deckPos.push(p.x, topY + lift, -p.y);
+    deckUV.push(alongM, acrossM);
+    deckDir.push(dirE, -dirN);
+
+    underPos.push(p.x, botY + lift, -p.y);
+    underUV.push(0, -10.0); // Marker Y < -5 tells fascia shader to render deep shadowed damp timber underside.
+  }
+
+  for (const tri of faces) {
+    const i0 = tri[0]!;
+    const i1 = tri[1]!;
+    const i2 = tri[2]!;
+    const p0 = allPts[i0]!;
+    const p1 = allPts[i1]!;
+    const p2 = allPts[i2]!;
+    const crossY = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if (crossY >= 0) {
+      deckIdx.push(topBase + i0, topBase + i1, topBase + i2);
+      underIdx.push(underBase + i0, underBase + i2, underBase + i1);
+    } else {
+      deckIdx.push(topBase + i0, topBase + i2, topBase + i1);
+      underIdx.push(underBase + i0, underBase + i1, underBase + i2);
+    }
+  }
+}
+
+function appendTimberPiling(
+  cx: number,
+  cz: number,
+  y0: number,
+  y1: number,
+  rBot: number,
+  rTop: number,
+  pos: number[],
+  norm: number[],
+  idx: number[],
+): void {
+  const segs = 5;
+  const step = (Math.PI * 2) / segs;
+  const sideBase = pos.length / 3;
+  for (let i = 0; i <= segs; i++) {
+    const a = i * step;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    pos.push(cx + rBot * ca, y0, cz + rBot * sa);
+    norm.push(ca, 0, sa);
+    pos.push(cx + rTop * ca, y1, cz + rTop * sa);
+    norm.push(ca, 0, sa);
+  }
+  for (let i = 0; i < segs; i++) {
+    const b0 = sideBase + i * 2;
+    const t0 = b0 + 1;
+    const b1 = b0 + 2;
+    const t1 = b0 + 3;
+    // Outward winding in right-handed Three coords (+X right, +Y up, +Z toward viewer).
+    idx.push(b0, t0, b1, b1, t0, t1);
+  }
+
+  const capCenter = pos.length / 3;
+  pos.push(cx, y1, cz);
+  norm.push(0, 1, 0);
+  for (let i = 0; i < segs; i++) {
+    const a = i * step;
+    pos.push(cx + rTop * Math.cos(a), y1, cz + rTop * Math.sin(a));
+    norm.push(0, 1, 0);
+  }
+  for (let i = 0; i < segs; i++) {
+    const next = (i + 1) % segs;
+    idx.push(capCenter, capCenter + 1 + next, capCenter + 1 + i);
+  }
+}
+
+function appendTimberDockFasciaAndPilings(
+  ring: readonly [number, number][],
+  geo: Geo,
+  topY: number,
+  botY: number,
+  fasciaPos: number[],
+  fasciaUV: number[],
+  fasciaIdx: number[],
+  pilingPos: number[],
+  pilingNorm: number[],
+  pilingIdx: number[],
+  poolSplit?: TerrainPoolSplit,
+  addPilings = true,
+): void {
+  if (ring.length < 2) return;
+  const localPts = ring.map(([lat, lon]) => geo.toLocal({ lat, lon }));
+  let uAccum = 0;
+  let count = localPts.length;
+  if (count >= 2) {
+    const first = localPts[0]!;
+    const last = localPts[count - 1]!;
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-3) count--;
+  }
+
+  for (let i = 0; i < localPts.length - 1; i++) {
+    const [e0, n0] = localPts[i]!;
+    const [e1, n1] = localPts[i + 1]!;
+    const segLen = Math.hypot(e1 - e0, n1 - n0);
+    if (segLen < 0.5) continue;
+
+    const l0 = poolLiftY(e0, n0, poolSplit);
+    const l1 = poolLiftY(e1, n1, poolSplit);
+    const u0 = uAccum;
+    const u1 = uAccum + segLen;
+    uAccum = u1;
+
+    const fb = fasciaPos.length / 3;
+    fasciaPos.push(
+      e0, botY + l0, -n0,
+      e1, botY + l1, -n1,
+      e1, topY + l1, -n1,
+      e0, topY + l0, -n0,
+    );
+    fasciaUV.push(u0, botY, u1, botY, u1, topY, u0, topY);
+    fasciaIdx.push(fb, fb + 1, fb + 2, fb, fb + 2, fb + 3);
+
+    if (addPilings && segLen >= 8.0) {
+      const steps = Math.max(1, Math.floor(segLen / 11.0));
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const pe = e0 + (e1 - e0) * t;
+        const pn = n0 + (n1 - n0) * t;
+        const pl = poolLiftY(pe, pn, poolSplit);
+        appendTimberPiling(pe, -pn, TIMBER_PILING_BOT_M + pl, TIMBER_PILING_TOP_M + pl, 0.24, 0.21, pilingPos, pilingNorm, pilingIdx);
+      }
+    }
+  }
+
+  if (addPilings) {
+    let hasFirst = false;
+    let firstE = 0;
+    let firstN = 0;
+    let lastE = 0;
+    let lastN = 0;
+    for (let i = 0; i < count; i++) {
+      const [pe, pn] = localPts[i]!;
+      if (hasFirst) {
+        if (Math.hypot(pe - lastE, pn - lastN) < 3.0) continue;
+        if (Math.hypot(pe - firstE, pn - firstN) < 3.0) continue;
+      } else {
+        hasFirst = true;
+        firstE = pe;
+        firstN = pn;
+      }
+      lastE = pe;
+      lastN = pn;
+      const pl = poolLiftY(pe, pn, poolSplit);
+      appendTimberPiling(pe, -pn, TIMBER_PILING_BOT_M + pl, TIMBER_PILING_TOP_M + pl, 0.24, 0.21, pilingPos, pilingNorm, pilingIdx);
+    }
+  }
+}
+
+export function createTimberDockDeckMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#7a6956',
+    roughness: 0.90,
+    metalness: 0.02,
+  });
+  mat.customProgramCacheKey = () => 'shipsim-timber-dock-deck-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aTimberUV;
+        attribute vec2 aTimberDir;
+        varying vec2 vTimberUV;
+        varying vec3 vViewAlong;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vTimberUV = aTimberUV;
+        vViewAlong = (viewMatrix * vec4(aTimberDir.x, 0.0, aTimberDir.y, 0.0)).xyz;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vTimberUV;
+        varying vec3 vViewAlong;
+        ${GLSL_GRASS_BIOME_PARS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 tLp = mod(vTimberUV, 64.0);
+        vec2 tNp = mod(vTimberUV, 512.0);
+        vec2 tFw = max(fwidth(vTimberUV), vec2(0.01));
+        float tDetail = 1.0 - smoothstep(0.08, 0.72, max(tFw.x, tFw.y));
+        float tFine = 1.0 - smoothstep(0.025, 0.26, max(tFw.x, tFw.y));
+
+        // 0.25 m perpendicular weathered planks (exact divisor of 64.0 m) + staggered 3.2 m butt seams.
+        float plankCoord = tLp.x / 0.25;
+        float plankIdx = floor(plankCoord);
+        float plankF = fract(plankCoord);
+        float plankGap = clamp((1.0 - smoothstep(0.02, 0.09, plankF)) + smoothstep(0.91, 0.98, plankF), 0.0, 1.0) * tDetail;
+
+        float buttOff = fract(plankIdx * 0.37) * 3.2;
+        float buttF = fract((tLp.y + buttOff) / 3.2);
+        float buttSeam = clamp((1.0 - smoothstep(0.004, 0.018, buttF)) + smoothstep(0.982, 0.996, buttF), 0.0, 1.0) * tDetail;
+        float seam = max(plankGap, buttSeam);
+
+        float plankHash = gbHash12(vec2(plankIdx, floor((tLp.y + buttOff) / 3.2)));
+        float fiber = gbNoise(vec2(tNp.x * 9.5, tNp.y * 0.85)) * 0.60
+                    + gbNoise(vec2(tNp.x * 19.0 + 4.2, tNp.y * 2.1 - 3.7)) * 0.40;
+        float drift = smoothstep(0.32, 0.82, gbRotFbm(tNp * 0.14));
+        float wear = smoothstep(0.42, 0.85, gbRotFbm(tNp * 0.065 + vec2(9.1, -4.3)));
+
+        vec3 cedarWarm = diffuseColor.rgb * (0.82 + 0.32 * plankHash);
+        vec3 driftwood = vec3(0.285, 0.262, 0.223);
+        vec3 dampGrain = vec3(0.078, 0.054, 0.036);
+        vec3 wCol = mix(cedarWarm, driftwood, drift * 0.56);
+        wCol = mix(wCol, dampGrain, smoothstep(0.62, 0.92, fiber) * 0.32 * tFine);
+        wCol *= 0.88 + 0.24 * fiber;
+        wCol *= 0.94 + 0.14 * wear;
+        wCol *= 1.0 - 0.52 * seam;
+        diffuseColor.rgb = wCol;
+
+        float tBevel = (smoothstep(0.90, 0.99, plankF) - (1.0 - smoothstep(0.01, 0.10, plankF))) * 0.28 * tFine;
+        float tRough = clamp(0.84 + 0.10 * fiber + 0.06 * drift - 0.05 * wear, 0.76, 0.97);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = tRough;`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (abs(tBevel) > 1e-4) {
+          normal = normalize(normal - tBevel * normalize(vViewAlong));
+        }`,
+      );
+  };
+  return mat;
+}
+
+export function createTimberDockFasciaMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#675644',
+    roughness: 0.90,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => 'shipsim-timber-dock-fascia-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aTimberWallUV;
+        varying vec2 vTimberWallUV;
+        varying float vHeightAboveWater;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vTimberWallUV = aTimberWallUV;
+        vHeightAboveWater = aTimberWallUV.y + modelMatrix[3][1];`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vTimberWallUV;
+        varying float vHeightAboveWater;
+        ${GLSL_GRASS_BIOME_PARS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float twRough = 0.90;
+        if (vTimberWallUV.y < -5.0) {
+          // Deep shadowed damp timber soffit underside.
+          diffuseColor.rgb = vec3(0.055, 0.044, 0.034);
+          twRough = 0.85;
+        } else {
+          float twU = mod(vTimberWallUV.x, 64.0);
+          float twV = vTimberWallUV.y;
+          float twFw = max(fwidth(vTimberWallUV.x), 0.01);
+          float twDetail = 1.0 - smoothstep(0.08, 0.85, twFw);
+
+          // Stacked 0.30 m horizontal heavy timber stringers + 3.2 m joints + bolts.
+          float courseF = fract(twV / 0.30);
+          float courseIdx = floor(twV / 0.30);
+          float courseSeam = clamp((1.0 - smoothstep(0.03, 0.11, courseF)) + smoothstep(0.89, 0.97, courseF), 0.0, 1.0) * twDetail;
+          float jointF = fract(twU / 3.2);
+          float jointSeam = clamp((1.0 - smoothstep(0.008, 0.025, jointF)) + smoothstep(0.975, 0.992, jointF), 0.0, 1.0) * twDetail;
+          float bolt = step(0.46, jointF) * step(jointF, 0.54) * step(0.38, courseF) * step(courseF, 0.62) * twDetail;
+
+          float grain = gbNoise(vec2(twU * 1.1, twV * 14.0)) * 0.6 + gbNoise(vec2(twU * 2.8, twV * 22.0)) * 0.4;
+          float tone = gbHash12(vec2(courseIdx, floor(twU / 3.2)));
+          float drift = smoothstep(0.38, 0.82, gbRotFbm(vec2(twU * 0.18, twV * 0.9)));
+
+          vec3 tCol = diffuseColor.rgb * (0.82 + 0.28 * tone) * (0.86 + 0.24 * grain);
+          tCol = mix(tCol, vec3(0.25, 0.23, 0.20), drift * 0.36);
+
+          // Dark creosote-soaked rub-rail band near dock deck edge.
+          float rubRail = smoothstep(1.38, 1.44, twV);
+          tCol = mix(tCol, vec3(0.065, 0.052, 0.042), rubRail * 0.62);
+          tCol *= 1.0 - 0.45 * max(courseSeam, jointSeam) - 0.38 * bolt;
+
+          // Live waterline wet darkening and algae band.
+          float hWater = vHeightAboveWater;
+          float algaeBand = 1.0 - smoothstep(0.04, 0.26, hWater);
+          float wetBand = 1.0 - smoothstep(0.22, 0.72, hWater);
+          tCol = mix(tCol, tCol * vec3(0.40, 0.50, 0.34), algaeBand * 0.80);
+          tCol = mix(tCol, tCol * vec3(0.58, 0.56, 0.50), wetBand * 0.55);
+          diffuseColor.rgb = tCol;
+          twRough = mix(0.88, 0.42, max(algaeBand, wetBand * 0.7));
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = twRough;`,
+      );
+  };
+  return mat;
+}
+
 export function buildShorelineGroup(
   data: ShorelineData,
   geo: Geo,
   poolSplit?: TerrainPoolSplit,
   excludeWallSegment?: (lat: number, lon: number) => boolean,
+  isTimberStructure?: (poly: ShorelinePolygon) => boolean,
 ): THREE.Group {
   const group = new THREE.Group();
   const deckPos: number[] = [];
@@ -376,6 +760,16 @@ export function buildShorelineGroup(
   const wallUV: number[] = [];
   const wallKind: number[] = [];
   const wallIdx: number[] = [];
+  const timberDeckPos: number[] = [];
+  const timberDeckUV: number[] = [];
+  const timberDeckDir: number[] = [];
+  const timberDeckIdx: number[] = [];
+  const timberFasciaPos: number[] = [];
+  const timberFasciaUV: number[] = [];
+  const timberFasciaIdx: number[] = [];
+  const timberPilingPos: number[] = [];
+  const timberPilingNorm: number[] = [];
+  const timberPilingIdx: number[] = [];
 
   for (const island of data.islands ?? []) {
     appendPolygonDeck(island, geo, DECK_TOP_M, deckPos, deckIdx, poolSplit);
@@ -390,6 +784,53 @@ export function buildShorelineGroup(
   }
 
   for (const structure of data.structures ?? []) {
+    if (structure.kind === 'timber' || isTimberStructure?.(structure)) {
+      appendTimberDockDeck(
+        structure,
+        geo,
+        TIMBER_DOCK_TOP_M,
+        TIMBER_SKIRT_BOT_M,
+        timberDeckPos,
+        timberDeckUV,
+        timberDeckDir,
+        timberDeckIdx,
+        timberFasciaPos,
+        timberFasciaUV,
+        timberFasciaIdx,
+        poolSplit,
+      );
+      appendTimberDockFasciaAndPilings(
+        structure.outer,
+        geo,
+        TIMBER_DOCK_TOP_M,
+        TIMBER_SKIRT_BOT_M,
+        timberFasciaPos,
+        timberFasciaUV,
+        timberFasciaIdx,
+        timberPilingPos,
+        timberPilingNorm,
+        timberPilingIdx,
+        poolSplit,
+        true,
+      );
+      for (const hole of structure.holes ?? []) {
+        appendTimberDockFasciaAndPilings(
+          hole,
+          geo,
+          TIMBER_DOCK_TOP_M,
+          TIMBER_SKIRT_BOT_M,
+          timberFasciaPos,
+          timberFasciaUV,
+          timberFasciaIdx,
+          timberPilingPos,
+          timberPilingNorm,
+          timberPilingIdx,
+          poolSplit,
+          false,
+        );
+      }
+      continue;
+    }
     appendPolygonDeck(structure, geo, STRUCT_TOP_M, structPos, structIdx, poolSplit);
     appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit, excludeWallSegment);
     for (const hole of structure.holes ?? []) {
@@ -432,6 +873,43 @@ export function buildShorelineGroup(
     wGeo.computeVertexNormals();
     const wMat = createSeawallMaterial();
     group.add(new THREE.Mesh(wGeo, wMat));
+  }
+
+  if (timberDeckPos.length > 0 && timberDeckIdx.length > 0) {
+    const tdGeo = new THREE.BufferGeometry();
+    tdGeo.setAttribute('position', new THREE.Float32BufferAttribute(timberDeckPos, 3));
+    tdGeo.setAttribute('aTimberUV', new THREE.Float32BufferAttribute(timberDeckUV, 2));
+    tdGeo.setAttribute('aTimberDir', new THREE.Float32BufferAttribute(timberDeckDir, 2));
+    tdGeo.setIndex(timberDeckIdx);
+    tdGeo.computeVertexNormals();
+    const tdMesh = new THREE.Mesh(tdGeo, createTimberDockDeckMaterial());
+    tdMesh.name = 'shoreline-timber-deck';
+    tdMesh.receiveShadow = true;
+    group.add(tdMesh);
+  }
+
+  if (timberFasciaPos.length > 0 && timberFasciaIdx.length > 0) {
+    const tfGeo = new THREE.BufferGeometry();
+    tfGeo.setAttribute('position', new THREE.Float32BufferAttribute(timberFasciaPos, 3));
+    tfGeo.setAttribute('aTimberWallUV', new THREE.Float32BufferAttribute(timberFasciaUV, 2));
+    tfGeo.setIndex(timberFasciaIdx);
+    tfGeo.computeVertexNormals();
+    const tfMesh = new THREE.Mesh(tfGeo, createTimberDockFasciaMaterial());
+    tfMesh.name = 'shoreline-timber-fascia';
+    tfMesh.receiveShadow = true;
+    group.add(tfMesh);
+  }
+
+  if (timberPilingPos.length > 0 && timberPilingIdx.length > 0) {
+    const tpGeo = new THREE.BufferGeometry();
+    tpGeo.setAttribute('position', new THREE.Float32BufferAttribute(timberPilingPos, 3));
+    tpGeo.setAttribute('normal', new THREE.Float32BufferAttribute(timberPilingNorm, 3));
+    tpGeo.setIndex(timberPilingIdx);
+    tpGeo.computeBoundingSphere();
+    const tpMesh = new THREE.Mesh(tpGeo, createMarineTimberMaterial({ color: '#614d3a', roughness: 0.90, waterlineY: 0 }));
+    tpMesh.name = 'shoreline-timber-pilings';
+    tpMesh.receiveShadow = true;
+    group.add(tpMesh);
   }
 
   return group;
