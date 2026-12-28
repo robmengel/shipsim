@@ -311,6 +311,43 @@ export interface CargoHoldSnapshot {
   availableUnloads: CommodityId[];
 }
 
+export type TorpedoTubeEnd = 'bow' | 'stern';
+
+export interface TorpedoSnapshot {
+  id: number;
+  ownerId: string;
+  east: number;
+  north: number;
+  heading: number;
+  speedMs: number;
+  depthM: number;
+  ageS: number;
+  travelDistM: number;
+}
+
+export interface TorpedoExplosionSnapshot {
+  id: number;
+  east: number;
+  north: number;
+  hitVesselId?: string;
+  intensity: number;
+  ageS: number;
+}
+
+export interface TorpedoStatusSnapshot {
+  bowReady: number;
+  bowTubes: number;
+  sternReady: number;
+  sternTubes: number;
+  reserveAmmo: number;
+  totalAmmo: number;
+  bowReloadFrac: number;
+  sternReloadFrac: number;
+  bowCooldownS: number;
+  sternCooldownS: number;
+  sunkCount: number;
+}
+
 export interface WorldSnapshot {
   simTime: number;
   timeScale: number;
@@ -330,6 +367,9 @@ export interface WorldSnapshot {
   aisContacts?: AisContactSnapshot[];
   challenge?: ChallengeSnapshot;
   atmosphere?: AtmosphereState;
+  torpedoes?: TorpedoSnapshot[];
+  explosions?: TorpedoExplosionSnapshot[];
+  torpedoStatus?: TorpedoStatusSnapshot;
 }
 
 export interface SavedCargoState {

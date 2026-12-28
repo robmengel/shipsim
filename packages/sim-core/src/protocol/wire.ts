@@ -11,6 +11,10 @@ import type {
   LockId,
   LockPhase,
   LockSignal,
+  TorpedoExplosionSnapshot,
+  TorpedoSnapshot,
+  TorpedoStatusSnapshot,
+  TorpedoTubeEnd,
   VesselSnapshot,
 } from '../shared/types';
 import { packCargoWireBytes } from '../sim/cargo/Commodities';
@@ -34,6 +38,7 @@ export const OP_CATALOG_DELTA = 0x12;
 export const OP_ENV_LOCK_STATE = 0x13;
 export const OP_CLOCK_PONG = 0x14;
 export const OP_HARBOR_STATE = 0x15;
+export const OP_TORPEDO_STATE = 0x16;
 
 export const LAKE_IDS: readonly LakeId[] = ['stclair', 'soo', 'erie', 'huron', 'michigan', 'superior', 'ontario', 'welland'];
 export const WIRE_LOAD_IDS: readonly LoadConditionId[] = ['ballast', 'half', 'loaded', 'heavy'];
@@ -161,7 +166,8 @@ export type ClientCommand =
   | { kind: 'toggleCoupling' }
   | { kind: 'setSearchlightAim'; yawRad: number; pitchRad: number }
   | { kind: 'berthAction'; action: WireBerthAction; berthIdx?: number }
-  | { kind: 'cargoAction'; action: WireCargoAction; commodityId?: CommodityId };
+  | { kind: 'cargoAction'; action: WireCargoAction; commodityId?: CommodityId }
+  | { kind: 'fireTorpedo'; tubeEnd: TorpedoTubeEnd; gyroOffsetRad?: number };
 
 export interface HarborOccupiedWireRecord {
   berthIdx: number;
@@ -353,6 +359,11 @@ export function encodeCommand(cmd: ClientCommand): ArrayBuffer {
     dv.setUint8(1, 3);
     dv.setInt8(2, Math.round(clamp(cmd.yawRad / Math.PI, -1, 1) * 127));
     dv.setInt8(3, Math.round(clamp(cmd.pitchRad / 0.8, -1, 1) * 127));
+  } else if (cmd.kind === 'fireTorpedo') {
+    dv.setUint8(1, 6);
+    dv.setUint8(2, cmd.tubeEnd === 'stern' ? 1 : 0);
+    const maxGyro = Math.PI / 4;
+    dv.setInt8(3, Math.round(clamp((cmd.gyroOffsetRad ?? 0) / maxGyro, -1, 1) * 127));
   } else {
     dv.setUint8(1, 2);
     dv.setUint8(2, 0);
@@ -415,6 +426,11 @@ export function decodeCommand(buf: ArrayBuffer): ClientCommand {
     const commodityId = WIRE_COMMODITY_IDS[arg1 - 1];
     if (!commodityId) throw new Error(`Invalid C2S_COMMAND commodityId code: ${arg1}`);
     return { kind: 'cargoAction', action, commodityId };
+  }
+  if (kindCode === 6) {
+    const tubeEnd: TorpedoTubeEnd = arg0 === 1 ? 'stern' : 'bow';
+    const gyroOffsetRad = (dv.getInt8(3) / 127) * (Math.PI / 4);
+    return { kind: 'fireTorpedo', tubeEnd, gyroOffsetRad };
   }
   throw new Error(`Invalid C2S_COMMAND kind code: ${kindCode}`);
 }
@@ -970,6 +986,129 @@ export function decodeHarborState(buf: ArrayBuffer): HarborStateFrame {
     serverTick,
     ...(viewerRaw !== 255 ? { viewerBerthIdx: viewerRaw } : {}),
     occupied,
+  };
+}
+
+export interface TorpedoStateFrame {
+  serverTick: number;
+  torpedoes: TorpedoSnapshot[];
+  explosions: TorpedoExplosionSnapshot[];
+  status?: TorpedoStatusSnapshot;
+}
+
+export function encodeTorpedoState(frame: TorpedoStateFrame): ArrayBuffer {
+  const hasStatus = frame.status !== undefined;
+  const torps = frame.torpedoes.slice(0, 255);
+  const exps = frame.explosions.slice(0, 255);
+  const byteLen = 8 + (hasStatus ? 12 : 0) + torps.length * 24 + exps.length * 20;
+  const buf = new ArrayBuffer(byteLen);
+  const dv = new DataView(buf);
+  dv.setUint8(0, OP_TORPEDO_STATE);
+  dv.setUint8(1, hasStatus ? 0x01 : 0x00);
+  dv.setUint8(2, torps.length);
+  dv.setUint8(3, exps.length);
+  dv.setUint32(4, frame.serverTick >>> 0, true);
+  let off = 8;
+  if (hasStatus && frame.status) {
+    const st = frame.status;
+    dv.setUint8(off, clamp(st.bowReady, 0, 255));
+    dv.setUint8(off + 1, clamp(st.bowTubes, 0, 255));
+    dv.setUint8(off + 2, clamp(st.sternReady, 0, 255));
+    dv.setUint8(off + 3, clamp(st.sternTubes, 0, 255));
+    dv.setUint8(off + 4, clamp(st.reserveAmmo, 0, 255));
+    dv.setUint8(off + 5, clamp(st.totalAmmo, 0, 255));
+    dv.setUint8(off + 6, Math.round(clamp(st.bowReloadFrac, 0, 1) * 255));
+    dv.setUint8(off + 7, Math.round(clamp(st.sternReloadFrac, 0, 1) * 255));
+    dv.setUint8(off + 8, Math.round(clamp(st.bowCooldownS * 10, 0, 255)));
+    dv.setUint8(off + 9, Math.round(clamp(st.sternCooldownS * 10, 0, 255)));
+    dv.setUint16(off + 10, clamp(st.sunkCount, 0, 65535), true);
+    off += 12;
+  }
+  for (const t of torps) {
+    dv.setUint32(off, t.id >>> 0, true);
+    dv.setFloat32(off + 4, t.east, true);
+    dv.setFloat32(off + 8, t.north, true);
+    dv.setFloat32(off + 12, t.heading, true);
+    dv.setFloat32(off + 16, t.speedMs, true);
+    dv.setFloat32(off + 20, t.ageS, true);
+    off += 24;
+  }
+  for (const e of exps) {
+    dv.setUint32(off, e.id >>> 0, true);
+    dv.setFloat32(off + 4, e.east, true);
+    dv.setFloat32(off + 8, e.north, true);
+    dv.setFloat32(off + 12, e.intensity, true);
+    dv.setFloat32(off + 16, e.ageS, true);
+    off += 20;
+  }
+  return buf;
+}
+
+export function decodeTorpedoState(buf: ArrayBuffer): TorpedoStateFrame {
+  const dv = new DataView(buf);
+  if (dv.byteLength < 8 || dv.getUint8(0) !== OP_TORPEDO_STATE) {
+    throw new Error(`Invalid S2C_TORPEDO_STATE frame (len=${dv.byteLength})`);
+  }
+  const flags = dv.getUint8(1);
+  const hasStatus = (flags & 0x01) !== 0;
+  const torpCount = dv.getUint8(2);
+  const expCount = dv.getUint8(3);
+  const serverTick = dv.getUint32(4, true);
+  let off = 8;
+  const expectedLen = 8 + (hasStatus ? 12 : 0) + torpCount * 24 + expCount * 20;
+  if (dv.byteLength < expectedLen) {
+    throw new Error(`Truncated S2C_TORPEDO_STATE frame (len=${dv.byteLength}, expected=${expectedLen})`);
+  }
+  let status: TorpedoStatusSnapshot | undefined;
+  if (hasStatus) {
+    status = {
+      bowReady: dv.getUint8(off),
+      bowTubes: dv.getUint8(off + 1),
+      sternReady: dv.getUint8(off + 2),
+      sternTubes: dv.getUint8(off + 3),
+      reserveAmmo: dv.getUint8(off + 4),
+      totalAmmo: dv.getUint8(off + 5),
+      bowReloadFrac: dv.getUint8(off + 6) / 255,
+      sternReloadFrac: dv.getUint8(off + 7) / 255,
+      bowCooldownS: dv.getUint8(off + 8) / 10,
+      sternCooldownS: dv.getUint8(off + 9) / 10,
+      sunkCount: dv.getUint16(off + 10, true),
+    };
+    off += 12;
+  }
+  const torpedoes: TorpedoSnapshot[] = new Array(torpCount);
+  for (let i = 0; i < torpCount; i++) {
+    const speedMs = dv.getFloat32(off + 16, true);
+    const ageS = dv.getFloat32(off + 20, true);
+    torpedoes[i] = {
+      id: dv.getUint32(off, true),
+      ownerId: '',
+      east: dv.getFloat32(off + 4, true),
+      north: dv.getFloat32(off + 8, true),
+      heading: dv.getFloat32(off + 12, true),
+      speedMs,
+      depthM: 2.4,
+      ageS,
+      travelDistM: speedMs * ageS,
+    };
+    off += 24;
+  }
+  const explosions: TorpedoExplosionSnapshot[] = new Array(expCount);
+  for (let i = 0; i < expCount; i++) {
+    explosions[i] = {
+      id: dv.getUint32(off, true),
+      east: dv.getFloat32(off + 4, true),
+      north: dv.getFloat32(off + 8, true),
+      intensity: dv.getFloat32(off + 12, true),
+      ageS: dv.getFloat32(off + 16, true),
+    };
+    off += 20;
+  }
+  return {
+    serverTick,
+    torpedoes,
+    explosions,
+    ...(status ? { status } : {}),
   };
 }
 

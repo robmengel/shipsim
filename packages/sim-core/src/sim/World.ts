@@ -11,6 +11,7 @@ import type {
   LockId,
   SavedVesselState,
   SavedWorldState,
+  TorpedoTubeEnd,
   WorldSnapshot,
 } from '../shared/types';
 import { DEG, KNOT } from '../shared/units';
@@ -21,6 +22,7 @@ import { clamp } from './core/math';
 import { ContractManager, type ContractActionResult } from './contracts/ContractManager';
 import { cloneActiveContract } from './contracts/ContractTypes';
 import { collisionPairKey, resolveVesselCollisions } from './damage/Collision';
+import { createDamageState } from './damage/DamageModel';
 import { Environment, type AtmosphereConfig } from './environment/Environment';
 import type { WeatherId } from './environment/Weather';
 import { computeVesselWakeSource, type VesselWakeSource } from './hydro/WakePhysics';
@@ -33,6 +35,7 @@ import { TugBargeUnit } from './tugbarge/TugBargeUnit';
 import { applyLoadCondition } from './vessel/Loading';
 import { Vessel } from './vessel/Vessel';
 import type { VesselDefinition } from './vessel/VesselDefinition';
+import { TorpedoSystem, type TorpedoFireResult } from './weapons/TorpedoSystem';
 import { Geo, LAKE_ORIGINS, type LakeId } from './world/Geo';
 import type { CommodityId } from './world/Ports';
 
@@ -78,6 +81,7 @@ export class World implements NpcWorldHost {
   readonly berthSystem: BerthSystem;
   readonly cargoSystem = new CargoTransferSystem();
   readonly contractManager = new ContractManager();
+  readonly torpedoSystem = new TorpedoSystem();
   onSimEvent?: (ev: SimEvent) => void;
   onContractStateChanged?: (actorId: string) => void;
   waterLevelM: number;
@@ -519,6 +523,7 @@ export class World implements NpcWorldHost {
     this.actorLoadIds.delete(id);
     this.cargoSystem.removeActor(id);
     this.contractManager.removeActor(id);
+    this.torpedoSystem.removeActor(id);
     this.lockSystem?.releaseActor(id);
     this.berthSystem.releaseActor(id);
     const unit = this.units.get(id);
@@ -679,6 +684,7 @@ export class World implements NpcWorldHost {
       const broken = Boolean(sv.damage.isBroken);
       const breachArea = broken ? 2.5 : hi < 85 ? 0.015 * ((85 - hi) / 85) ** 1.5 : 0;
       v.damage = {
+        ...createDamageState(),
         hullIntegrity: hi,
         breachArea,
         floodFraction: clamp(sv.damage.floodFraction, 0, 1),
@@ -768,6 +774,16 @@ export class World implements NpcWorldHost {
     v.submergeCommand = Boolean(active && v.def.submersible);
   }
 
+  fireTorpedo(
+    actorId = 'player',
+    tubeEnd: TorpedoTubeEnd = 'bow',
+    gyroOffsetRad = 0,
+  ): TorpedoFireResult {
+    const v = this.vessels.get(actorId);
+    if (!v) return { ok: false, reason: 'No active vessel' };
+    return this.torpedoSystem.fire(v, this.time, tubeEnd, gyroOffsetRad, this.emitEvent);
+  }
+
   setSearchlightAim(id: string, yawRad: number, pitchRad: number): void {
     const v = this.units.get(id)?.tug ?? this.vessels.get(id);
     if (!v) return;
@@ -801,6 +817,7 @@ export class World implements NpcWorldHost {
       }
     }
     resolveVesselCollisions(this.vessels.values(), coupledPairs, dt);
+    this.torpedoSystem.step(dt, this.time, this.vessels.values(), this.geo, this.depthField, this.emitEvent);
     const changedActors = this.cargoSystem.step(
       dt,
       (aid) => this.resolveCargoTarget(aid),
@@ -859,6 +876,9 @@ export class World implements NpcWorldHost {
     );
     const cargoSnap = this.cargoSystem.snapshotForActor(viewerActorId, viewer, this.berthSystem);
     const contractsSnap = this.contractManager.snapshotForActor(viewerActorId);
+    const torpedoes = this.torpedoSystem.torpedoSnapshots();
+    const explosions = this.torpedoSystem.explosionSnapshots();
+    const torpedoStatus = this.torpedoSystem.getStatusForVessel(unit?.tug ?? this.vessels.get(viewerActorId));
     const localHsM = viewer
       ? this.env.localHsM(this.geo, viewer.state.east, viewer.state.north)
       : this.env.preset.hsM;
@@ -879,6 +899,9 @@ export class World implements NpcWorldHost {
       harbor: harborSnap,
       ...(cargoSnap ? { cargo: cargoSnap } : {}),
       ...(contractsSnap ? { contracts: contractsSnap } : {}),
+      ...(torpedoes.length > 0 ? { torpedoes } : {}),
+      ...(explosions.length > 0 ? { explosions } : {}),
+      ...(torpedoStatus ? { torpedoStatus } : {}),
     };
   }
 }

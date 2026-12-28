@@ -3,7 +3,14 @@
 
 import * as THREE from 'three';
 import type { AtmosphereState, ChallengeGateVisualSpec } from '@shipsim/sim-core';
-import type { CouplingSnapshot, HarborStateSnapshot, LockComplexSnapshot, VesselSnapshot } from '@shipsim/sim-core/shared/types';
+import type {
+  CouplingSnapshot,
+  HarborStateSnapshot,
+  LockComplexSnapshot,
+  TorpedoExplosionSnapshot,
+  TorpedoSnapshot,
+  VesselSnapshot,
+} from '@shipsim/sim-core/shared/types';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import type { WaveComponent } from '@shipsim/sim-core/sim/environment/Waves';
 import {
@@ -58,6 +65,7 @@ import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
 import { Ocean } from './water/Ocean';
 import { WaveSpray } from './water/WaveSpray';
+import { TorpedoVisuals } from './weapons/TorpedoVisuals';
 
 const HAWSER_SEGS = 24;
 const MAX_SPOTLIGHTS = 3;
@@ -101,6 +109,7 @@ export class SceneManager {
   readonly sky: Sky;
   readonly ocean: Ocean;
   private readonly waveSpray: WaveSpray;
+  private readonly torpedoVisuals: TorpedoVisuals;
   private waveComponents: readonly WaveComponent[] = [];
   private openHsM = 0;
   private readonly renderer: THREE.WebGLRenderer;
@@ -163,6 +172,8 @@ export class SceneManager {
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
     this.waveSpray = new WaveSpray(this.scene, isCoarse);
+    this.torpedoVisuals = new TorpedoVisuals();
+    this.scene.add(this.torpedoVisuals.group);
     this.shorelineGrass = new ShorelineGrass(isCoarse);
     for (let i = 0; i < MAX_SPOTLIGHTS; i++) {
       const spot = new THREE.SpotLight(0xfff4d8, 12, 420, 0.28, 0.45, 1.35);
@@ -312,6 +323,7 @@ export class SceneManager {
     if (this.lake !== lake) {
       this.ocean.clearBathymetryCache();
       this.waveSpray.clear();
+      this.torpedoVisuals.clear();
     }
     this.lake = lake;
     if (this.lockVisualLake !== wantLockLake) {
@@ -824,6 +836,8 @@ export class SceneManager {
     atmosphere?: AtmosphereState,
     realDt = 1 / 60,
     timeScale = 1,
+    torpedoes: readonly TorpedoSnapshot[] = [],
+    explosions: readonly TorpedoExplosionSnapshot[] = [],
   ): void {
     if (atmosphere) {
       this.updateAtmosphere(atmosphere, simTime, timeScale);
@@ -1039,6 +1053,7 @@ export class SceneManager {
     );
     this.updateHawserVisual(couplings);
     this.updateChallengeGateVisual(challengeGate, simTime);
+    this.torpedoVisuals.update(torpedoes, explosions, vessels, simTime, realDt);
   }
 
   private ensureChallengeGateVisual(): void {

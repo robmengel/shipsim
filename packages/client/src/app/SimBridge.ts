@@ -16,6 +16,8 @@ import type {
   LoadConditionId,
   LockId,
   SavedWorldState,
+  TorpedoSnapshot,
+  TorpedoTubeEnd,
   VesselSnapshot,
   WorldSnapshot,
 } from '@shipsim/sim-core/shared/types';
@@ -644,6 +646,14 @@ export class SimBridge {
     this.send({ type: 'toggleCoupling' });
   }
 
+  fireTorpedo(tubeEnd: TorpedoTubeEnd = 'bow', gyroOffsetRad = 0): void {
+    if (this.mpEnabled) {
+      this.wsTransport?.sendCommand({ kind: 'fireTorpedo', tubeEnd, gyroOffsetRad });
+      return;
+    }
+    this.send({ type: 'fireTorpedo', tubeEnd, gyroOffsetRad });
+  }
+
   sendLockAction(action: 'request' | 'toggleMoor' | 'select', lockId?: LockId): void {
     if (this.mpEnabled) {
       this.wsTransport?.sendCommand({ kind: 'lockAction', action, ...(lockId ? { lockId } : {}) });
@@ -739,6 +749,11 @@ export class SimBridge {
   /** Cubic Hermite interpolated vessel states for rendering. */
   interpolated(now: number): VesselSnapshot[] {
     return this.buffer.interpolated(now);
+  }
+
+  /** Interpolated running torpedo states for rendering. */
+  interpolatedTorpedoes(now: number): TorpedoSnapshot[] {
+    return this.buffer.interpolatedTorpedoes(now);
   }
 
   private send(msg: MainToWorker): void {

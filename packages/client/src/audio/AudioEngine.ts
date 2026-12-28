@@ -428,6 +428,100 @@ export class AudioEngine {
     src.stop(now + 0.25);
   }
 
+  triggerTorpedoLaunch(isStern = false): void {
+    if (!this.ctx || !this.simMasterGain) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isStern ? 102 : 115, now);
+    osc.frequency.exponentialRampToValueAtTime(40, now + 0.3);
+    const oscG = this.ctx.createGain();
+    oscG.gain.setValueAtTime(0.32, now);
+    oscG.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(oscG);
+    oscG.connect(this.simMasterGain);
+    osc.start(now);
+    osc.stop(now + 0.36);
+
+    if (this.pinkNoiseBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.pinkNoiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(650, now);
+      bp.frequency.exponentialRampToValueAtTime(310, now + 0.42);
+      bp.Q.value = 1.0;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.simMasterGain);
+      src.start(now);
+      src.stop(now + 0.5);
+    }
+  }
+
+  triggerTorpedoExplosion(distM: number, pan = 0, intensity = 1): void {
+    if (!this.ctx || !this.simMasterGain) return;
+    const now = this.ctx.currentTime;
+    const att = clamp(240 / (Math.max(distM, 0) + 240), 0.04, 1) * clamp(intensity, 0.4, 1.2);
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = clamp(pan, -0.92, 0.92);
+    panner.connect(this.simMasterGain);
+
+    // Layer 1: sharp transient crack
+    if (this.whiteNoiseBuf) {
+      const crack = this.ctx.createBufferSource();
+      crack.buffer = this.whiteNoiseBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 950;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.42 * att, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      crack.connect(hp);
+      hp.connect(g);
+      g.connect(panner);
+      crack.start(now);
+      crack.stop(now + 0.12);
+    }
+
+    // Layer 2: underwater pressure boom
+    const boom = this.ctx.createOscillator();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(62, now);
+    boom.frequency.exponentialRampToValueAtTime(21, now + 1.32);
+    const boomG = this.ctx.createGain();
+    boomG.gain.setValueAtTime(0.62 * att, now);
+    boomG.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+    boom.connect(boomG);
+    boomG.connect(panner);
+    boom.start(now);
+    boom.stop(now + 1.45);
+
+    // Layer 3: tumbling water-column cascade roar
+    if (this.pinkNoiseBuf) {
+      const roar = this.ctx.createBufferSource();
+      roar.buffer = this.pinkNoiseBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(420, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 2.4);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.38 * att, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 2.55);
+      roar.connect(lp);
+      lp.connect(g);
+      g.connect(panner);
+      roar.start(now);
+      roar.stop(now + 2.65);
+    }
+  }
+
   update(u: AudioUpdateInput): void {
     this.horns?.stepSalute(u.realDt);
 

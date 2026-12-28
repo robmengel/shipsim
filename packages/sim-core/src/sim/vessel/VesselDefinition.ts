@@ -144,6 +144,23 @@ export interface SubmersibleDef {
   diveRateMs: number;
 }
 
+export interface TorpedoArmamentDef {
+  bowTubes: number;
+  sternTubes: number;
+  totalAmmo: number;
+  bowLaunchX: number;
+  sternLaunchX: number;
+  tubeLateralM: number;
+  speedMs: number;
+  maxRangeM: number;
+  runDepthM: number;
+  reloadTimeS: number;
+  fireIntervalS: number;
+  warheadBreachAreaM2: number;
+  warheadHullDamage: number;
+  warheadImpulseNs: number;
+}
+
 export interface VesselDefinition {
   id: string;
   name: string;
@@ -151,6 +168,7 @@ export interface VesselDefinition {
   hullType?: HullRegime;
   planing?: PlaningDef;
   submersible?: SubmersibleDef;
+  torpedoes?: TorpedoArmamentDef;
   dimensions: HullDimensions;
   /** Yaw radius of gyration as a fraction of length. */
   gyrationRadiusFrac: number;

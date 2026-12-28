@@ -1068,6 +1068,11 @@ export class Gateway {
 
     if (cmd.kind === 'setSearchlightAim') {
       shard.world.setSearchlightAim(session.actorId, cmd.yawRad, cmd.pitchRad);
+      return;
+    }
+
+    if (cmd.kind === 'fireTorpedo') {
+      shard.world.fireTorpedo(session.actorId, cmd.tubeEnd, cmd.gyroOffsetRad ?? 0);
     }
   }
 
@@ -1088,6 +1093,16 @@ export class Gateway {
 
     if (commandName === 'toggleCoupling') {
       this.executeClientCommand(session, { kind: 'toggleCoupling' });
+      return;
+    }
+
+    if (commandName === 'fireTorpedo') {
+      const tubeEnd = msg.tubeEnd === 'stern' ? 'stern' : 'bow';
+      const gyroOffsetRad =
+        typeof msg.gyroOffsetRad === 'number' && Number.isFinite(msg.gyroOffsetRad)
+          ? msg.gyroOffsetRad
+          : 0;
+      this.executeClientCommand(session, { kind: 'fireTorpedo', tubeEnd, gyroOffsetRad });
       return;
     }
 

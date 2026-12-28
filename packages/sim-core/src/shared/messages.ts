@@ -20,6 +20,7 @@ import type {
   LoadConditionId,
   LockId,
   SavedWorldState,
+  TorpedoTubeEnd,
   WorldSnapshot,
 } from './types';
 
@@ -114,6 +115,7 @@ export type MainToWorker =
   | { type: 'berthAction'; action: 'toggleMoor' | 'select'; berthId?: string }
   | { type: 'cargoAction'; action: CargoActionKind; commodityId?: CommodityId }
   | { type: 'contractAction'; action: ContractActionKind; contractId?: string }
+  | { type: 'fireTorpedo'; tubeEnd?: TorpedoTubeEnd; gyroOffsetRad?: number }
   | { type: 'setTimeScale'; timeScale: number }
   | { type: 'setPaused'; paused: boolean }
   | { type: 'reset'; seed?: number };
@@ -153,6 +155,9 @@ export interface BinarySnapshotMeta {
   events?: SimEvent[];
   challenge?: WorldSnapshot['challenge'];
   atmosphere?: AtmosphereState;
+  torpedoes?: WorldSnapshot['torpedoes'];
+  explosions?: WorldSnapshot['explosions'];
+  torpedoStatus?: WorldSnapshot['torpedoStatus'];
 }
 
 export type WorkerToMain =

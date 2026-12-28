@@ -11,6 +11,7 @@ import {
   OP_ENV_LOCK_STATE,
   OP_HARBOR_STATE,
   OP_LOCAL_SNAPSHOT,
+  OP_TORPEDO_STATE,
   SIM_CONSTANTS,
   STATE_HORN_ACTIVE,
   STATE_SEARCHLIGHT_ON,
@@ -21,6 +22,7 @@ import {
   decodeEnvLockState,
   decodeHarborState,
   decodeLocalSnapshot,
+  decodeTorpedoState,
   encodeClockPing,
   encodeCommand,
   encodeControlIntent,
@@ -35,6 +37,7 @@ import {
   type LakeId,
   type LocalSnapshotFrame,
   type SimSessionTransport,
+  type TorpedoStateFrame,
   type WaveFieldInfo,
 } from '@shipsim/sim-core';
 import type { SimEvent } from '@shipsim/sim-core/shared/events';
@@ -107,6 +110,7 @@ export class WsSessionTransport implements SimSessionTransport {
   private shardTimeScale = 2;
   private latestEnvLock: EnvLockStateFrame | null = null;
   private latestHarborState: HarborStateFrame | null = null;
+  private latestTorpedoState: TorpedoStateFrame | null = null;
   private latestContracts: ContractsSnapshot | null = null;
   private latestAisDigest: AisDigestFrame | null = null;
   private readonly pendingHandoffResolvers = new Map<LakeId, ((token: string | null) => void)[]>();
@@ -444,6 +448,7 @@ export class WsSessionTransport implements SimSessionTransport {
         if (delta.isBaseline) {
           this.catalog.clear();
           this.latestAisDigest = null;
+          this.latestTorpedoState = null;
           this.pendingBaselineHydration = true;
         }
         const existedNetIds = new Set<number>();
@@ -549,6 +554,11 @@ export class WsSessionTransport implements SimSessionTransport {
       case OP_HARBOR_STATE: {
         const harborState = decodeHarborState(buf);
         this.latestHarborState = harborState;
+        break;
+      }
+      case OP_TORPEDO_STATE: {
+        const torpState = decodeTorpedoState(buf);
+        this.latestTorpedoState = torpState;
         break;
       }
       default:
@@ -927,6 +937,13 @@ export class WsSessionTransport implements SimSessionTransport {
       harbor: harborSnap,
       ...(cargoSnap ? { cargo: cargoSnap } : {}),
       ...(this.latestContracts ? { contracts: this.latestContracts } : {}),
+      ...(this.latestTorpedoState && this.latestTorpedoState.torpedoes.length > 0
+        ? { torpedoes: this.latestTorpedoState.torpedoes }
+        : {}),
+      ...(this.latestTorpedoState && this.latestTorpedoState.explosions.length > 0
+        ? { explosions: this.latestTorpedoState.explosions }
+        : {}),
+      ...(this.latestTorpedoState?.status ? { torpedoStatus: this.latestTorpedoState.status } : {}),
     };
   }
 }

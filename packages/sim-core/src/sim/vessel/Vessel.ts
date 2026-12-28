@@ -146,6 +146,7 @@ export class Vessel {
   submergeCommand = false;
   submergeDepthM = 0;
   private submergeRateMs = 0;
+  private sunkSinkageM = 0;
 
   constructor(
     readonly id: string,
@@ -242,8 +243,18 @@ export class Vessel {
       st.u = 0;
       st.v = 0;
       st.r = 0;
-      const bedSink = this.depth !== null ? Math.max(this.depth - designDraft, 0) : depthMoulded - designDraft;
-      this.heave = -Math.min(bedSink, depthMoulded * 0.9);
+      const targetSink =
+        this.depth !== null
+          ? Math.min(Math.max(this.depth - designDraft * 0.2, depthMoulded * 0.9), depthMoulded * 2.4)
+          : depthMoulded * 2.2;
+      this.sunkSinkageM = approach(this.sunkSinkageM, targetSink, 1.5 * Math.max(dt, 0));
+      this.heave = -this.sunkSinkageM;
+      this.damage.shockRollRad = approach(this.damage.shockRollRad, 0, 0.5 * Math.max(dt, 0));
+      this.damage.shockHeaveM = approach(this.damage.shockHeaveM, 0, 0.5 * Math.max(dt, 0));
+      this.damage.shockRollVel = 0;
+      this.damage.shockHeaveVel = 0;
+      this.roll = clamp(approach(this.roll, this.damage.damageListRad * 1.25, 0.15 * Math.max(dt, 0)), -0.85, 0.85);
+      this.pitch = clamp(approach(this.pitch, this.damage.damageTrimRad * 1.15, 0.1 * Math.max(dt, 0)), -0.5, 0.5);
       this.ukc = 0;
       this.squat = 0;
       return null;
@@ -275,7 +286,9 @@ export class Vessel {
         ? -clamp(this.submergeRateMs / subSpec.diveRateMs, -1, 1) * 0.028
         : 0;
 
-    const floodSinkage = 0.85 * designDraft * this.damage.floodFraction;
+    const freeboard = Math.max(depthMoulded - designDraft, 0.8);
+    const floodSinkage = (freeboard + 0.45 * designDraft) * this.damage.floodFraction;
+    this.sunkSinkageM = floodSinkage;
     const effectiveDraft = designDraft + floodSinkage + this.submergeDepthM;
     const planing = computePlaningState(this.def, st.u, effectiveDraft, this.depth);
 
@@ -493,7 +506,12 @@ export class Vessel {
         ? { system: berthSystem }
         : null;
 
-    this.heave = -floodSinkage - this.submergeDepthM + heaveMotion;
+    const dmgScale = clamp(this.damage.floodFraction * 1.15, 0, 1);
+    const dmgList = this.damage.damageListRad * dmgScale + this.damage.shockRollRad;
+    const dmgTrim = this.damage.damageTrimRad * dmgScale;
+    this.pitch = clamp(this.pitch + dmgTrim, -0.5, 0.5);
+    this.roll = clamp(this.roll + dmgList, -0.85, 0.85);
+    this.heave = -floodSinkage - this.submergeDepthM + heaveMotion + this.damage.shockHeaveM;
     return {
       shallow,
       groundingCtx,

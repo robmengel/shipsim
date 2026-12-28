@@ -36,4 +36,30 @@ export type SimEvent =
       actorId: string;
       payout: number;
       receipt: ContractSettlementReceipt;
+    }
+  | {
+      type: 'torpedo_launched';
+      actorId: string;
+      tubeEnd: 'bow' | 'stern';
+      tubeNumber: number;
+      remainingAmmo: number;
+    }
+  | {
+      type: 'torpedo_hit';
+      actorId: string;
+      targetVesselId: string;
+      targetDefId: string;
+      east: number;
+      north: number;
+      hullIntegrity: number;
+      isBroken: boolean;
+      isSunk: boolean;
+    }
+  | {
+      type: 'vessel_sunk';
+      actorId: string;
+      targetVesselId: string;
+      targetDefId: string;
+      east: number;
+      north: number;
     };

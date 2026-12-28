@@ -31,12 +31,16 @@ export type UiAction =
   | 'contracts'
   | 'logbook'
   | 'toggleSearchlight'
-  | 'toggleSubmerge';
+  | 'toggleSubmerge'
+  | 'fireTorpedoBow'
+  | 'fireTorpedoStern';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
   KeyF: 'toggleSearchlight',
   KeyV: 'toggleSubmerge',
+  KeyT: 'fireTorpedoBow',
+  KeyG: 'fireTorpedoStern',
   KeyU: 'toggleCoupling',
   KeyL: 'lockAction',
   BracketRight: 'timeUp',
@@ -161,6 +165,10 @@ export class Controls {
       }
       if (code === 'Slash') {
         this.onAction('help');
+        return;
+      }
+      if (code === 'KeyT') {
+        this.onAction('fireTorpedoStern');
         return;
       }
     }

@@ -1236,6 +1236,70 @@ export class ChartOverlay {
       }
     }
 
+    // Submarine torpedo sightlines, running torpedoes, and impact rings
+    if (world?.torpedoStatus) {
+      const fE = Math.sin(v.heading);
+      const fN = Math.cos(v.heading);
+      const [sx, sy] = toPx(v.east, v.north);
+      const [bx, by] = toPx(v.east + fE * 2500, v.north + fN * 2500);
+      const [ax, ay] = toPx(v.east - fE * 1200, v.north - fN * 1200);
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = expanded ? 1.4 : 1.0;
+      ctx.strokeStyle = 'rgba(110, 232, 255, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(110, 232, 255, 0.24)';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ax, ay);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const tp of world?.torpedoes ?? []) {
+      const [tx, ty] = toPx(tp.east, tp.north);
+      if (tx < -24 || tx > canvasW + 24 || ty < -24 || ty > canvasH + 24) continue;
+      const tailLen = Math.min(tp.travelDistM, 140);
+      const [wx, wy] = toPx(
+        tp.east - Math.sin(tp.heading) * tailLen,
+        tp.north - Math.cos(tp.heading) * tailLen,
+      );
+      ctx.save();
+      ctx.strokeStyle = 'rgba(225, 250, 255, 0.72)';
+      ctx.lineWidth = expanded ? 1.6 : 1.1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(wx, wy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#a8f6ff';
+      ctx.strokeStyle = '#0c1f2c';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(tx, ty, expanded ? 3.2 : 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const ex of world?.explosions ?? []) {
+      const [exX, exY] = toPx(ex.east, ex.north);
+      if (exX < -40 || exX > canvasW + 40 || exY < -40 || exY > canvasH + 40) continue;
+      const frac = Math.min(1, ex.ageS / 5.5);
+      const rPx = (4 + frac * (expanded ? 22 : 14)) * ex.intensity;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 118, 62, ${(1 - frac) * 0.9})`;
+      ctx.lineWidth = expanded ? 2.2 : 1.6;
+      ctx.beginPath();
+      ctx.arc(exX, exY, rPx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Own-ship chevron
     const [ownX, ownY] = toPx(v.east, v.north);
     if (ownX >= -20 && ownX <= canvasW + 20 && ownY >= -20 && ownY <= canvasH + 20) {

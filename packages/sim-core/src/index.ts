@@ -19,6 +19,7 @@ export {
 } from './sim/environment/Environment';
 export * from './sim/environment/Weather';
 export { World } from './sim/World';
+export { TorpedoSystem, type TorpedoFireResult } from './sim/weapons/TorpedoSystem';
 export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,

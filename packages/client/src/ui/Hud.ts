@@ -4,7 +4,7 @@
 import type { UiAction } from '../input/Controls';
 import type { SaluteId } from '../audio/HornSynthesizer';
 import { getCommoditySpec } from '@shipsim/sim-core';
-import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
+import type { TorpedoStatusSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
 
@@ -21,6 +21,7 @@ export interface HudCallbacks {
   onSalute?: (id: SaluteId) => void;
   onToggleSearchlight?: () => void;
   onToggleSubmerge?: () => void;
+  onFireTorpedo?: (tubeEnd: 'bow' | 'stern') => void;
   onCenterSearchlight?: () => void;
   onAimNudge?: (dYaw: number, dPitch: number) => void;
   onToggleMute?: () => void;
@@ -65,6 +66,9 @@ const CSS = `
 .hud .btn{pointer-events:auto;background:rgba(16,34,50,.88);color:#dcebf5;border:1px solid rgba(160,200,230,.3);border-radius:5px;padding:4px 8px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;touch-action:manipulation;line-height:1.2}
 .hud .btn:active,.hud .btn.active{background:rgba(63,167,224,.35);border-color:rgba(160,215,245,.7);color:#fff}
 .hud .btn.warn-btn{border-color:rgba(255,210,87,.55);color:#ffd257}
+.hud .btn.torp-btn{border-color:rgba(255,112,96,.65);color:#ffb3a8;background:rgba(66,22,20,.86)}
+.hud .btn.torp-btn:active{background:rgba(214,68,54,.45);border-color:rgba(255,152,138,.9);color:#fff}
+.hud .btn:disabled{opacity:.48;cursor:default}
 .hud .btn-mini{padding:2px 6px;font-size:10px}
 .hud .btn-nudge{padding:3px 7px;min-width:26px;text-align:center}
 .hud .pop-anchor{position:relative;display:inline-flex;gap:2px}
@@ -133,6 +137,7 @@ L        lock / tie lines
 U        uncouple / couple
 B / F    horn (hold) · searchlight
 V        submerge / surface (submarine)
+T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
 K contracts  J logbook  M moor / chart  Tab map
@@ -229,6 +234,9 @@ export class Hud {
   private readonly hornBtn: HTMLButtonElement;
   private readonly spotBtn: HTMLButtonElement;
   private readonly submergeBtn: HTMLButtonElement;
+  private readonly torpWrap: HTMLElement;
+  private readonly torpBowBtn: HTMLButtonElement;
+  private readonly torpSternBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly volSlider: HTMLInputElement;
   private readonly aimBar: HTMLElement;
@@ -350,6 +358,13 @@ export class Hud {
     this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
     this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
     this.submergeBtn.style.display = 'none';
+
+    this.torpWrap = el('div', 'pop-anchor', actions);
+    this.torpWrap.style.display = 'none';
+    this.torpBowBtn = makeButton('FIRE (T) 6', 'btn torp-btn', this.torpWrap, () => cb.onFireTorpedo?.('bow'));
+    this.torpBowBtn.title = 'Launch bow Mk 14 torpedo (T)';
+    this.torpSternBtn = makeButton('AFT (G) 4', 'btn btn-mini torp-btn', this.torpWrap, () => cb.onFireTorpedo?.('stern'));
+    this.torpSternBtn.title = 'Launch stern Mk 14 torpedo (G or Shift+T)';
 
     const volWrap = el('div', 'pop-anchor', actions);
     this.muteBtn = makeButton('🔊', 'btn', volWrap, () => cb.onToggleMute?.());
@@ -553,6 +568,37 @@ export class Hud {
     }
   }
 
+  syncTorpedoState(supported: boolean, status?: TorpedoStatusSnapshot): void {
+    this.torpWrap.style.display = supported ? '' : 'none';
+    if (!supported) return;
+    if (!status) {
+      this.torpBowBtn.textContent = 'FIRE (T) -';
+      this.torpSternBtn.textContent = 'AFT (G) -';
+      this.torpBowBtn.disabled = false;
+      this.torpSternBtn.disabled = false;
+      return;
+    }
+    const bowReload = status.bowReady < status.bowTubes && status.reserveAmmo > 0;
+    const bowPct = Math.round(status.bowReloadFrac * 100);
+    this.torpBowBtn.textContent =
+      status.bowReady > 0
+        ? `FIRE (T) ${status.bowReady}`
+        : bowReload
+          ? `RLD ${bowPct}%`
+          : 'FIRE (T) 0';
+    this.torpBowBtn.disabled = (status.bowReady <= 0 && !bowReload) || status.bowCooldownS > 0.05;
+
+    const sternReload = status.sternReady < status.sternTubes && status.reserveAmmo > 0;
+    const sternPct = Math.round(status.sternReloadFrac * 100);
+    this.torpSternBtn.textContent =
+      status.sternReady > 0
+        ? `AFT (G) ${status.sternReady}`
+        : sternReload
+          ? `RLD ${sternPct}%`
+          : 'AFT (G) 0';
+    this.torpSternBtn.disabled = (status.sternReady <= 0 && !sternReload) || status.sternCooldownS > 0.05;
+  }
+
   update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, pingMs = 0): void {
     if (!world || !v) return;
     this.lastUpdateArgs = { world, v, cameraMode, pingMs };
@@ -703,6 +749,19 @@ export class Hud {
           contractRow = `<div class="row"><span class="lbl">CONTRACT</span><span class="${cls}">${stageTxt}</span></div>`;
         }
 
+        const torp = world.torpedoStatus;
+        let torpRows = '';
+        if (torp) {
+          const reloadHint =
+            (torp.bowReady < torp.bowTubes || torp.sternReady < torp.sternTubes) && torp.reserveAmmo > 0
+              ? ` · rld ${Math.round(Math.min(torp.bowReady < torp.bowTubes ? torp.bowReloadFrac : 1, torp.sternReady < torp.sternTubes ? torp.sternReloadFrac : 1) * 100)}%`
+              : '';
+          torpRows += `<div class="row"><span class="lbl">TORPEDOES</span><span>BOW ${torp.bowReady}/${torp.bowTubes} · AFT ${torp.sternReady}/${torp.sternTubes} · RES ${torp.reserveAmmo}${reloadHint}</span></div>`;
+          if (torp.sunkCount > 0) {
+            torpRows += `<div class="row"><span class="lbl">SUNK</span><span class="warn">${torp.sunkCount}</span></div>`;
+          }
+        }
+
         const navHtml = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
@@ -717,6 +776,7 @@ export class Hud {
       <div class="row"><span class="lbl">STRESS</span><span>${stressStr}</span></div>
       ${couplingRow}
       ${contractRow}
+      ${torpRows}
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
         if (navHtml !== this.lastNavHtml) {

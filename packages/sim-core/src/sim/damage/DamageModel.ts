@@ -7,12 +7,32 @@ import { stepFlooding } from './Flooding';
 
 export interface DamageState extends DamageSnapshot {
   breachArea: number;
+  extraBreachArea: number;
+  torpedoHits: number;
+  lastHitByActorId: string | null;
+  sunkCredited: boolean;
+  damageListRad: number;
+  damageTrimRad: number;
+  shockRollRad: number;
+  shockRollVel: number;
+  shockHeaveM: number;
+  shockHeaveVel: number;
 }
 
 export function createDamageState(): DamageState {
   return {
     hullIntegrity: 100,
     breachArea: 0,
+    extraBreachArea: 0,
+    torpedoHits: 0,
+    lastHitByActorId: null,
+    sunkCredited: false,
+    damageListRad: 0,
+    damageTrimRad: 0,
+    shockRollRad: 0,
+    shockRollVel: 0,
+    shockHeaveM: 0,
+    shockHeaveVel: 0,
     floodFraction: 0,
     girderStress: 0,
     girderHogging: true,
@@ -21,6 +41,29 @@ export function createDamageState(): DamageState {
     isBroken: false,
     isSunk: false,
   };
+}
+
+function stepShockSpring(state: DamageState, dt: number): void {
+  if (dt <= 0) return;
+  const kRoll = 3.2;
+  const cRoll = 1.4;
+  const rollAcc = -kRoll * state.shockRollRad - cRoll * state.shockRollVel;
+  state.shockRollVel += rollAcc * dt;
+  state.shockRollRad = clamp(state.shockRollRad + state.shockRollVel * dt, -0.45, 0.45);
+  if (Math.abs(state.shockRollRad) < 1e-4 && Math.abs(state.shockRollVel) < 1e-4) {
+    state.shockRollRad = 0;
+    state.shockRollVel = 0;
+  }
+
+  const kHeave = 4.0;
+  const cHeave = 2.2;
+  const heaveAcc = -kHeave * state.shockHeaveM - cHeave * state.shockHeaveVel;
+  state.shockHeaveVel += heaveAcc * dt;
+  state.shockHeaveM = clamp(state.shockHeaveM + state.shockHeaveVel * dt, -3.5, 3.5);
+  if (Math.abs(state.shockHeaveM) < 1e-4 && Math.abs(state.shockHeaveVel) < 1e-4) {
+    state.shockHeaveM = 0;
+    state.shockHeaveVel = 0;
+  }
 }
 
 export function stepDamageModel(
@@ -38,6 +81,8 @@ export function stepDamageModel(
   draftM: number,
   dt: number,
 ): void {
+  stepShockSpring(state, dt);
+
   state.isGrounded = minUkc !== null && minUkc < -0.02;
   state.girderStress = girderStress;
   state.girderHogging = girderHogging;
@@ -63,15 +108,14 @@ export function stepDamageModel(
     state.hullIntegrity = Math.min(state.hullIntegrity, 10);
   }
 
-  if (state.isBroken) {
-    state.breachArea = Math.max(state.breachArea, 2.5);
-  } else if (state.hullIntegrity < 85) {
-    state.breachArea = 0.015 * ((85 - state.hullIntegrity) / 85) ** 1.5;
-  } else {
-    state.breachArea = 0;
-  }
+  const groundingBreach = state.hullIntegrity < 85 ? 0.015 * ((85 - state.hullIntegrity) / 85) ** 1.5 : 0;
+  state.breachArea =
+    (state.isBroken ? Math.max(groundingBreach, 2.5) : groundingBreach) + state.extraBreachArea;
 
-  if (state.breachArea > 0 && (state.isBroken || minUkc === null || minUkc < 2 || state.floodFraction > 0)) {
+  if (
+    state.breachArea > 0 &&
+    (state.isBroken || state.extraBreachArea > 0 || minUkc === null || minUkc < 2 || state.floodFraction > 0)
+  ) {
     state.floodFraction = stepFlooding(
       state.floodFraction,
       state.breachArea,

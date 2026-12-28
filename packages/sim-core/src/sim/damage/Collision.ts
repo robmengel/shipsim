@@ -11,7 +11,7 @@ export function collisionPairKey(idA: string, idB: string): string {
   return idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
 }
 
-function closestPointsOnSegments(
+export function closestPointsOnSegments(
   ax0: number,
   ay0: number,
   ax1: number,
@@ -61,7 +61,7 @@ function closestPointsOnSegments(
   return [ax0 + d1x * s, ay0 + d1y * s, bx0 + d2x * t, by0 + d2y * t];
 }
 
-function applyWorldImpulse(
+export function applyWorldImpulse(
   vessel: Vessel,
   jx: number,
   jy: number,

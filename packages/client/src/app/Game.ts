@@ -93,6 +93,7 @@ interface ResolvedVessel {
   focusForwardM: number;
   isPlaning: boolean;
   isSubmersible: boolean;
+  hasTorpedoes: boolean;
   hasBowThruster: boolean;
 }
 
@@ -138,6 +139,7 @@ export class Game {
   private currentWaterLevelId: WaterLevelId = CONFIG.defaultWaterLevelId;
   private currentWaterLevelM = WATER_LEVEL_BY_ID[CONFIG.defaultWaterLevelId].offsetM;
   private readonly audio = new AudioEngine();
+  private readonly seenExplosionIds = new Set<number>();
   private lastSentFlags = 0;
   private lastAimSendMs = 0;
   private depthField: DepthField | null = null;
@@ -228,6 +230,7 @@ export class Game {
           focusForwardM: isHawser ? 0 : 45,
           isPlaning: false,
           isSubmersible: false,
+          hasTorpedoes: false,
           hasBowThruster: Boolean(
             tug.bowThruster ||
               ((choice.tugBarge.coupling === 'itb' || choice.tugBarge.coupling === 'atb') && barge.bowThruster),
@@ -246,6 +249,7 @@ export class Game {
           focusForwardM: 0,
           isPlaning: def.hullType === 'planing' || def.planing?.regime === 'planing',
           isSubmersible: Boolean(def.submersible),
+          hasTorpedoes: Boolean(def.torpedoes),
           hasBowThruster: Boolean(def.bowThruster),
         });
       }
@@ -317,6 +321,7 @@ export class Game {
         this.controls.toggleSearchlight();
       },
       onToggleSubmerge: () => this.toggleSubmergeCommand(),
+      onFireTorpedo: (end) => this.fireTorpedoCommand(end),
       onCenterSearchlight: () => this.controls.setSearchlightAim(0, 0),
       onAimNudge: (dYaw, dPitch) =>
         this.controls.setSearchlightAim(
@@ -456,6 +461,19 @@ export class Game {
         this.audio.triggerBerthTouch(ev.touchSpeedMs);
       } else if (ev.type === 'berth_lines_parted') {
         this.audio.triggerMooringSnap();
+      } else if (ev.type === 'torpedo_launched') {
+        this.audio.triggerTorpedoLaunch(ev.tubeEnd === 'stern');
+        const label = ev.tubeEnd === 'bow' ? 'Bow' : 'Stern';
+        this.hud.showNotice(`${label} tube #${ev.tubeNumber} fired · ${ev.remainingAmmo} torpedoes left`, 2800);
+      } else if (ev.type === 'torpedo_hit') {
+        const name = this.vesselDefsById.get(ev.targetDefId)?.name ?? ev.targetDefId;
+        const msg = ev.isBroken
+          ? `TORPEDO HIT — ${name} broken in two!`
+          : `TORPEDO HIT — ${name}! Hull ${Math.round(ev.hullIntegrity)}%`;
+        this.hud.showNotice(msg, 4600);
+      } else if (ev.type === 'vessel_sunk') {
+        const name = this.vesselDefsById.get(ev.targetDefId)?.name ?? ev.targetDefId;
+        this.hud.showNotice(`SUNK — ${name}!`, 5200);
       }
       this.logTracker.recordSimEvent(ev, {
         isOnline: this.bridge.isOnline,
@@ -493,6 +511,7 @@ export class Game {
     this.currentGeo = new Geo(LAKE_ORIGINS[spawn.lake]);
     this.depthField = null;
     this.windowCenter = null;
+    this.seenExplosionIds.clear();
 
     if (seamless) {
       const [newE, newN] = this.currentGeo.toLocal(seamless.oldGeo.toLatLon(seamless.oldE, seamless.oldN));
@@ -684,6 +703,7 @@ export class Game {
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
+    this.seenExplosionIds.clear();
     this.bridge.switchVessel(
       choice.id,
       { lat: this.currentSpawn.lat, lon: this.currentSpawn.lon, headingDeg: this.currentSpawn.headingDeg },
@@ -709,6 +729,7 @@ export class Game {
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
     this.chart.clearTrail();
+    this.seenExplosionIds.clear();
     this.scene.setLake(spawn.lake);
     this.chart.setRangeIdx(spawn.lake === 'soo' || spawn.lake === 'welland' ? 0 : 2);
     this.bridge.respawn(
@@ -796,6 +817,12 @@ export class Game {
       case 'toggleSubmerge':
         this.toggleSubmergeCommand();
         break;
+      case 'fireTorpedoBow':
+        this.fireTorpedoCommand('bow');
+        break;
+      case 'fireTorpedoStern':
+        this.fireTorpedoCommand('stern');
+        break;
       case 'chart':
         if (this.dockingHud.isActiveForMooring()) {
           this.bridge.sendBerthAction('toggleMoor', this.bridge.latest?.harbor?.clearance?.berthId);
@@ -829,6 +856,22 @@ export class Game {
         ? 'Flooding main ballast — diving to conning tower trim'
         : 'Blowing main ballast — surfacing',
     );
+  }
+
+  private fireTorpedoCommand(tubeEnd: 'bow' | 'stern'): void {
+    if (!this.currentResolved.hasTorpedoes) return;
+    this.audio.unlock();
+    const st = this.bridge.latest?.torpedoStatus;
+    if (st) {
+      const ready = tubeEnd === 'bow' ? st.bowReady : st.sternReady;
+      const cooldown = tubeEnd === 'bow' ? st.bowCooldownS : st.sternCooldownS;
+      if (ready <= 0) {
+        this.hud.showNotice(st.reserveAmmo > 0 ? 'Tubes reloading…' : 'No torpedoes remaining', 2400);
+        return;
+      }
+      if (cooldown > 0.05) return;
+    }
+    this.bridge.fireTorpedo(tubeEnd);
   }
 
   private cargoDefForResolved(): { defId: string; beamM: number } {
@@ -924,6 +967,8 @@ export class Game {
     );
     const simTime = this.bridge.interpolatedSimTime(interpNow);
     const couplings = world?.couplings ?? [];
+    const torpedoes = this.bridge.interpolatedTorpedoes(interpNow);
+    const explosions = world?.explosions ?? [];
     this.scene.update(
       vessels,
       couplings,
@@ -935,6 +980,8 @@ export class Game {
       world?.atmosphere,
       dt,
       world?.timeScale ?? 1,
+      torpedoes,
+      explosions,
     );
 
     const activeNotch = couplings.find(
@@ -1027,7 +1074,22 @@ export class Game {
       muted: this.audio.muted,
       volume: this.audio.masterVolume,
     });
+    this.hud.syncTorpedoState(this.currentResolved.hasTorpedoes, world?.torpedoStatus);
     const camMat = this.renderer.camera.matrixWorld.elements;
+    const listenerEast = this.renderer.camera.position.x;
+    const listenerNorth = -this.renderer.camera.position.z;
+    const listenerRightEast = camMat[0] ?? 1;
+    const listenerRightNorth = -(camMat[2] ?? 0);
+    for (const exp of explosions) {
+      if (!this.seenExplosionIds.has(exp.id)) {
+        this.seenExplosionIds.add(exp.id);
+        const dE = exp.east - listenerEast;
+        const dN = exp.north - listenerNorth;
+        const dist = Math.hypot(dE, dN);
+        const pan = dist > 1 ? (dE * listenerRightEast + dN * listenerRightNorth) / dist : 0;
+        this.audio.triggerTorpedoExplosion(dist, pan, exp.intensity);
+      }
+    }
     this.audio.update({
       snap: world
         ? { ...world, vessels: vessels.length > 0 ? vessels : world.vessels }
@@ -1035,10 +1097,10 @@ export class Game {
       playerDefId,
       maxRpm: this.currentResolved.maxRpm,
       cameraMode: this.cameraRig.mode,
-      listenerEast: this.renderer.camera.position.x,
-      listenerNorth: -this.renderer.camera.position.z,
-      listenerRightEast: camMat[0] ?? 1,
-      listenerRightNorth: -(camMat[2] ?? 0),
+      listenerEast,
+      listenerNorth,
+      listenerRightEast,
+      listenerRightNorth,
       playerHornOverride: effectiveHorn,
       paused: Boolean(world?.paused ?? this.paused),
       nowMs: now,
@@ -1098,6 +1160,7 @@ export class Game {
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
+    this.seenExplosionIds.clear();
     this.bridge.reset(this.rollWeatherSeed());
     if (this.depthField?.isWindowed() && this.windowCenter) {
       if (this.approxDistM(this.windowCenter, this.currentSpawn) > Math.min(8_000, this.recenterDistM())) {
@@ -1122,6 +1185,7 @@ export class Game {
     }
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
+    this.seenExplosionIds.clear();
     this.paused = false;
     this.bridge.reset(spec.weather.waveSeed);
   }
@@ -1162,6 +1226,7 @@ export class Game {
     this.currentGeo = new Geo(LAKE_ORIGINS[spec.lake]);
     this.depthField = null;
     this.windowCenter = null;
+    this.seenExplosionIds.clear();
 
     this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.hud.setContractsSupported(false);

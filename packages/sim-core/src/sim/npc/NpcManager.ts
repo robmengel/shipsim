@@ -17,7 +17,7 @@ import { buildNpcRouteForSlot, type NpcRoutePlan } from './NpcRoutes';
 const AI_TICK_INTERVAL_S = 0.1;
 const RECYCLE_MAX_DIST_M = 24_000;
 const RECYCLE_STUCK_S = 45;
-const RECYCLE_SUNK_S = 10;
+const RECYCLE_SUNK_S = 28;
 
 export interface NpcWorldHost {
   readonly lake: LakeId;
@@ -307,13 +307,20 @@ export class NpcManager {
       const isAnyGrounded = tug.damage.isGrounded || Boolean(unit?.barge.damage.isGrounded);
       const isAnyBroken = tug.damage.isBroken || Boolean(unit?.barge.damage.isBroken);
       const isAnySunk = tug.damage.isSunk || Boolean(unit?.barge.damage.isSunk);
+      const isActivelyFlooding =
+        tug.damage.extraBreachArea > 0 || Boolean(unit?.barge.damage.extraBreachArea && unit.barge.damage.extraBreachArea > 0);
+      const isHeavilyFlooded =
+        tug.damage.floodFraction > 0.25 ||
+        Boolean(unit?.barge.damage.floodFraction && unit.barge.damage.floodFraction > 0.25);
 
       if (isAnySunk) {
         agent.sunkTimerS += stepDt;
       } else {
         agent.sunkTimerS = 0;
       }
-      if (speedMs < 0.35 || isAnyGrounded || isAnyBroken) {
+      if (!isAnySunk && isActivelyFlooding) {
+        agent.stuckTimerS = 0;
+      } else if (speedMs < 0.35 || isAnyGrounded || isAnyBroken) {
         agent.stuckTimerS += stepDt;
       } else {
         agent.stuckTimerS = Math.max(0, agent.stuckTimerS - stepDt);
@@ -329,6 +336,15 @@ export class NpcManager {
           toRecycle.push(agent);
           continue;
         }
+      }
+
+      if (isAnySunk || isAnyBroken || isHeavilyFlooded) {
+        if (!isAnySunk && tug.damage.torpedoHits > 0 && agent.whistleRemS <= 0 && agent.whistleCooldownS <= 0) {
+          agent.whistleRemS = 2.5;
+          agent.whistleCooldownS = 20;
+        }
+        host.setControls(agent.vesselId, { throttle: 0, rudder: 0, thruster: 0 });
+        continue;
       }
 
       this.guideAgent(agent, tug, unit, navHull, host, baseThrottle);

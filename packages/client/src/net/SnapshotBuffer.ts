@@ -1,6 +1,6 @@
 // Cubic Hermite snapshot interpolation buffer for smooth C1 vessel motion across 20-60 Hz snapshots.
 
-import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
+import type { TorpedoSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { clamp, lerp, lerpAngle, wrap2Pi } from '@shipsim/sim-core/sim/core/math';
 
 interface StampedSnapshot {
@@ -120,6 +120,49 @@ export class SnapshotBuffer {
               searchlightPitchRad: lerp(p.searchlightPitchRad ?? 0, c.searchlightPitchRad ?? 0, t),
             }
           : {}),
+      };
+    });
+  }
+
+  interpolatedTorpedoes(nowMs: number): TorpedoSnapshot[] {
+    if (!this.curr) return [];
+    const currTorps = this.curr.snap.torpedoes ?? [];
+    if (currTorps.length === 0) return [];
+    if (!this.prev || this.curr.snap.paused) return currTorps;
+
+    const spanMs = this.curr.at - this.prev.at;
+    const t = spanMs > 0 ? clamp((nowMs - this.curr.at) / spanMs, 0, 1) : 1;
+    const spanSimS = Math.max(this.curr.snap.simTime - this.prev.snap.simTime, 0);
+    const overMs =
+      spanMs > 0 && spanMs <= 250 && nowMs > this.curr.at + spanMs
+        ? clamp(nowMs - (this.curr.at + spanMs), 0, Math.min(spanMs * 0.5, 35))
+        : 0;
+    const extraSimS = overMs > 0 && spanSimS > 0 ? (overMs / spanMs) * spanSimS : 0;
+
+    const prevById = new Map<number, TorpedoSnapshot>();
+    for (const tp of this.prev.snap.torpedoes ?? []) prevById.set(tp.id, tp);
+
+    return currTorps.map((c) => {
+      if (extraSimS > 0) {
+        const d = c.speedMs * extraSimS;
+        return {
+          ...c,
+          east: c.east + Math.sin(c.heading) * d,
+          north: c.north + Math.cos(c.heading) * d,
+          ageS: c.ageS + extraSimS,
+          travelDistM: c.travelDistM + d,
+        };
+      }
+      const p = prevById.get(c.id);
+      if (!p) return c;
+      return {
+        ...c,
+        east: lerp(p.east, c.east, t),
+        north: lerp(p.north, c.north, t),
+        heading: lerpAngle(p.heading, c.heading, t),
+        speedMs: lerp(p.speedMs, c.speedMs, t),
+        ageS: lerp(p.ageS, c.ageS, t),
+        travelDistM: lerp(p.travelDistM, c.travelDistM, t),
       };
     });
   }

@@ -12,6 +12,7 @@ import {
   encodeEnvLockState,
   encodeHarborState,
   encodeLocalSnapshot,
+  encodeTorpedoState,
   vesselSnapshotToAisRecord,
   vesselSnapshotToLocalRecord,
   type CatalogEntryWireRecord,
@@ -131,6 +132,7 @@ export class ShardWorker {
   private readonly ackedSeqByActor = new Map<string, number>();
   private readonly hornStateByActor = new Map<string, ActorHornState>();
   private readonly clients = new Map<string, ShardClientHandle>();
+  private readonly lastTorpedoNonEmptyByClient = new Set<string>();
   private readonly vesselNetIds = new Map<string, number>();
   private readonly netIdToVesselId = new Map<number, string>();
   private readonly npcCatalogByVesselId = new Map<string, CatalogEntryWireRecord>();
@@ -396,6 +398,7 @@ export class ShardWorker {
   }
 
   unregisterClient(clientId: string): void {
+    this.lastTorpedoNonEmptyByClient.delete(clientId);
     const client = this.clients.get(clientId);
     if (client) {
       for (const netId of client.netIds) {
@@ -792,6 +795,38 @@ export class ShardWorker {
       );
       if (aisFrame) {
         client.sendBinary(aisFrame);
+      }
+      const actorSnap = clientSnapByActor.get(client.actorId);
+      const viewerVessel = this.world.units.get(client.actorId)?.tug ?? this.world.vessels.get(client.actorId);
+      const torpRadiusSq = 12_000 * 12_000;
+      const nearTorpedoes = (snap.torpedoes ?? []).filter((t) => {
+        if (!viewerVessel) return false;
+        const dE = t.east - viewerVessel.state.east;
+        const dN = t.north - viewerVessel.state.north;
+        return dE * dE + dN * dN <= torpRadiusSq;
+      });
+      const nearExplosions = (snap.explosions ?? []).filter((e) => {
+        if (!viewerVessel) return false;
+        const dE = e.east - viewerVessel.state.east;
+        const dN = e.north - viewerVessel.state.north;
+        return dE * dE + dN * dN <= torpRadiusSq;
+      });
+      const torpStatus = actorSnap?.torpedoStatus;
+      const hasTorpPayload = nearTorpedoes.length > 0 || nearExplosions.length > 0 || torpStatus !== undefined;
+      if (hasTorpPayload || this.lastTorpedoNonEmptyByClient.has(client.clientId)) {
+        client.sendBinary(
+          encodeTorpedoState({
+            serverTick: this.serverTick,
+            torpedoes: nearTorpedoes,
+            explosions: nearExplosions,
+            ...(torpStatus ? { status: torpStatus } : {}),
+          }),
+        );
+        if (hasTorpPayload) {
+          this.lastTorpedoNonEmptyByClient.add(client.clientId);
+        } else {
+          this.lastTorpedoNonEmptyByClient.delete(client.clientId);
+        }
       }
       if (!targetClient && (this.harborDirty || this.serverTick % 10 === 0)) {
         client.sendBinary(this.buildHarborStateFrame(client.actorId));

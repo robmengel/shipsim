@@ -182,6 +182,9 @@ export class WorkerSessionTransport implements SimSessionTransport {
           ...(meta.contracts ? { contracts: meta.contracts } : {}),
           ...(meta.challenge ? { challenge: meta.challenge } : {}),
           ...(meta.atmosphere ? { atmosphere: meta.atmosphere } : {}),
+          ...(meta.torpedoes ? { torpedoes: meta.torpedoes } : {}),
+          ...(meta.explosions ? { explosions: meta.explosions } : {}),
+          ...(meta.torpedoStatus ? { torpedoStatus: meta.torpedoStatus } : {}),
         });
         for (const ev of meta.events ?? []) {
           this.simEventCb(ev);

@@ -398,6 +398,9 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
       case 'contractAction':
         world?.handleContractAction(msg.action, msg.contractId);
         break;
+      case 'fireTorpedo':
+        world?.fireTorpedo(PLAYER_ID, msg.tubeEnd ?? 'bow', msg.gyroOffsetRad ?? 0);
+        break;
       case 'setTimeScale':
         if (challengeEvaluator) break;
         timeScale = msg.timeScale;
@@ -507,6 +510,9 @@ function loop(): void {
       ...(pendingEvents.length > 0 ? { events: pendingEvents.splice(0) } : {}),
       ...(challengeSnap ? { challenge: challengeSnap } : {}),
       ...(snap.atmosphere ? { atmosphere: snap.atmosphere } : {}),
+      ...(snap.torpedoes ? { torpedoes: snap.torpedoes } : {}),
+      ...(snap.explosions ? { explosions: snap.explosions } : {}),
+      ...(snap.torpedoStatus ? { torpedoStatus: snap.torpedoStatus } : {}),
     };
     post({ type: 'binarySnapshot', frame, meta }, [frame]);
   }
