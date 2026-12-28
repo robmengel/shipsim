@@ -29,6 +29,9 @@ const sykesDef: VesselDefinition = JSON.parse(
 const tugDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/great-lakes-tug.json', import.meta.url), 'utf8'),
 );
+const minnesotaDef: VesselDefinition = JSON.parse(
+  readFileSync(new URL('../../public/data/vessels/tug-minnesota.json', import.meta.url), 'utf8'),
+);
 const fitzDef: VesselDefinition = JSON.parse(
   readFileSync(new URL('../../public/data/vessels/edmund-fitzgerald.json', import.meta.url), 'utf8'),
 );
@@ -36,7 +39,7 @@ const fitzDef: VesselDefinition = JSON.parse(
 const DT = 1 / 60;
 
 describe('Froude hull speed & 678-ft SS Wilfred Sykes', () => {
-  it('SS Wilfred Sykes (678 ft) reaches faster calm-water full-ahead speed than 125-ft Great Lakes Tug', () => {
+  it('SS Wilfred Sykes (678 ft) reaches faster calm-water full-ahead speed than 64-ft Tug Minnesota', () => {
     const runSteady = (def: VesselDefinition) => {
       const v = new Vessel('s', def, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
       v.setInput({ throttle: 1, rudder: 0, thruster: 0 });
@@ -45,18 +48,18 @@ describe('Froude hull speed & 678-ft SS Wilfred Sykes', () => {
     };
 
     const sykesKn = runSteady(sykesDef);
-    const tugKn = runSteady(tugDef);
+    const minnesotaKn = runSteady(minnesotaDef);
     const fitzKn = runSteady(fitzDef);
     console.log(
-      `[waves_girder] steady speeds: fitz=${fitzKn.toFixed(2)} kn, sykes=${sykesKn.toFixed(2)} kn, tug=${tugKn.toFixed(2)} kn`,
+      `[waves_girder] steady speeds: fitz=${fitzKn.toFixed(2)} kn, sykes=${sykesKn.toFixed(2)} kn, minnesota=${minnesotaKn.toFixed(2)} kn`,
     );
-    expect(tugKn).toBeGreaterThan(8);
-    expect(tugKn).toBeLessThan(13.5);
+    expect(minnesotaKn).toBeGreaterThan(8);
+    expect(minnesotaKn).toBeLessThan(13.5);
     expect(sykesKn).toBeGreaterThan(13.5);
     expect(sykesKn).toBeLessThan(16.5);
     expect(fitzKn).toBeGreaterThan(13.5);
     expect(fitzKn).toBeLessThan(15.5);
-    expect(sykesKn).toBeGreaterThan(tugKn + 1.5);
+    expect(sykesKn).toBeGreaterThan(minnesotaKn + 1.5);
   });
 });
 
@@ -167,6 +170,9 @@ describe('seakeeping & hull-girder breakup', () => {
     let peakStressSlow = 0;
     for (let i = 0; i < 180 / DT; i++) {
       vSlow.step(DT, geo, null, envSlow, i * DT);
+      // Hold steady 45 deg quartering course so windage does not weathervane bow head-on into seas.
+      vSlow.state.psi = (295 + 45) * DEG;
+      vSlow.state.r = 0;
       if (vSlow.damage.girderStress > peakStressSlow) peakStressSlow = vSlow.damage.girderStress;
     }
 

@@ -49,9 +49,9 @@
         "asternFactor": 0.58
       },
       "rudder": {
-        "area": 20.5,
-        "span": 6.0,
-        "aspectRatio": 1.76,
+        "area": 25.0,
+        "span": 6.4,
+        "aspectRatio": 1.64,
         "maxAngleDeg": 35,
         "rateDegPerSec": 2.9,
         "xR": -0.5,

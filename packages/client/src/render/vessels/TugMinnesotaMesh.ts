@@ -31,7 +31,7 @@ export const MINNESOTA_SPECS = {
   nozzleInnerDia: 1.80, // Van de Giessen "Optima" Kort nozzles
   nozzleOffsetX: 1.85,
   nozzleZ: 6.95,
-  nozzleY: -1.96,
+  nozzleY: -1.85,
   rudderZ: 8.08,
   rudderSpan: 1.65,
   rudderChord: 0.88,

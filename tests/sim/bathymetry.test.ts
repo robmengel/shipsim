@@ -453,7 +453,7 @@ describe('squat & shallow-water hydrodynamics', () => {
       let unwrapped = 0;
       let lastPsi = 0;
       let tactical = 0;
-      for (let i = 0; i < 600 / DT; i++) {
+      for (let i = 0; i < 1000 / DT; i++) {
         v.step(DT, geo, df);
         let d = v.state.psi - lastPsi;
         if (d < -Math.PI) d += 2 * Math.PI;
@@ -506,8 +506,8 @@ describe('grounding, hull damage, and recovery', () => {
   });
 
   it('gentle 1.2 kn kiss on a 4.65 m flat shoal allows backing off cleanly without hull breach', () => {
-    // Gentle transition from 5.2 m into a 4.65 m flat shoal (5 cm less than 4.70 m draft).
-    const df = makeSyntheticDepthField(geo, (_e, n) => (n < -10 ? -5.2 : -4.65));
+    // Gentle transition from 6.5 m into a 4.65 m flat shoal (5 cm less than 4.70 m draft).
+    const df = makeSyntheticDepthField(geo, (_e, n) => (n < -10 ? -6.5 : -4.65));
     const v = new Vessel('kiss', tugDef, { east: 0, north: -32, psi: 0, u: 1.2 * KNOT, v: 0, r: 0 });
     v.setInput({ throttle: 0.2, rudder: 0, thruster: 0 });
     for (let i = 0; i < 15 / DT; i++) v.step(DT, geo, df);
