@@ -16,6 +16,7 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { LAKE_ORIGINS, type Geo, type LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import { getBerthsForLake } from '@shipsim/sim-core/sim/world/Ports';
 import { bridgeChartSegmentLocal, GREAT_LAKES_BRIDGES } from '../render/landmarks/Bridges';
+import { augmentStClairShorelineForBelleIsle } from '../render/landmarks/BelleIsleVisuals';
 import { chicagoMainStemChartSegments } from '../render/landmarks/ChicagoRiverVisuals';
 import type { EncMarkerColor, EncMarkerKind, ShorelineData, ShorelinePolygon } from '../render/terrain/ShorelineMesh';
 
@@ -515,24 +516,31 @@ export class ChartOverlay {
       this.recomputeLakeBounds();
       return;
     }
-    for (const apron of data.coastalAprons ?? []) {
+    const effectiveData =
+      data.bounds.west <= -82.95 &&
+      data.bounds.east >= -82.95 &&
+      data.bounds.south <= 42.34 &&
+      data.bounds.north >= 42.35
+        ? augmentStClairShorelineForBelleIsle(data)
+        : data;
+    for (const apron of effectiveData.coastalAprons ?? []) {
       const poly = toChartPolygon(apron, geo, false);
       if (poly) this.shorePolys.push(poly);
     }
-    for (const island of data.islands ?? []) {
+    for (const island of effectiveData.islands ?? []) {
       const poly = toChartPolygon(island, geo, true);
       if (poly) this.shorePolys.push(poly);
     }
-    for (const structure of data.structures ?? []) {
+    for (const structure of effectiveData.structures ?? []) {
       const poly = toChartPolygon(structure, geo, true);
       if (poly) this.structPolys.push(poly);
     }
-    for (const wall of data.mainlandWalls ?? []) {
+    for (const wall of effectiveData.mainlandWalls ?? []) {
       if (wall.length < 2) continue;
       const pts = wall.map(([lat, lon]) => geo.toLocal({ lat, lon }));
       this.shoreWalls.push({ pts, ...aabbOf(pts) });
     }
-    for (const m of data.markers ?? []) {
+    for (const m of effectiveData.markers ?? []) {
       const [e, n] = geo.toLocal({ lat: m.lat, lon: m.lon });
       this.markerPts.push({ e, n, kind: m.kind, color: m.color });
     }

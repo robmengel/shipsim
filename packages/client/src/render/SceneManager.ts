@@ -31,6 +31,12 @@ import { buildLakeBridges } from './landmarks/Bridges';
 import { BerthVisuals } from './berths/BerthVisuals';
 import { buildLakeBuildings } from './landmarks/Buildings';
 import {
+  augmentStClairShorelineForBelleIsle,
+  belleIsleTerrainCap,
+  buildBelleIsleVisuals,
+  isInBelleIsleLagoonWallMask,
+} from './landmarks/BelleIsleVisuals';
+import {
   buildChicagoRiverVisuals,
   chicagoMainStemTerrainCap,
   isInChicagoMainStemShoreWallMask,
@@ -141,6 +147,8 @@ export class SceneManager {
   private buildingGroup: THREE.Group | null = null;
   private chicagoRiverGroup: THREE.Group | null = null;
   private readonly chicagoRiverNightUniform = { value: 0 };
+  private belleIsleGroup: THREE.Group | null = null;
+  private readonly belleIsleNightUniform = { value: 0 };
   private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
   private geo: Geo | null = null;
@@ -211,6 +219,7 @@ export class SceneManager {
     );
     this.shorelineBuildings.setNightFactor(atmo.nightFactor);
     this.chicagoRiverNightUniform.value = atmo.nightFactor;
+    this.belleIsleNightUniform.value = atmo.nightFactor;
     this.berthVisuals?.setNightFactor(atmo.nightFactor);
     this.beaconUniforms.uNavClockS.value = simTime / Math.max(1, timeScale);
     this.beaconUniforms.uNavLightFactor.value = atmo.navLightFactor;
@@ -237,6 +246,9 @@ export class SceneManager {
     if (this.chicagoRiverGroup) {
       this.chicagoRiverGroup.position.y = -waterLevelM;
     }
+    if (this.belleIsleGroup) {
+      this.belleIsleGroup.position.y = -waterLevelM;
+    }
     this.rebuildBathymetryVisuals();
   }
 
@@ -261,12 +273,13 @@ export class SceneManager {
       this.disposeGroupResources(this.shorelineGroup);
       this.shorelineGroup = null;
     }
-    this.shorelineClip = data ? buildShorelineClip(data, geo) : null;
-    this.shorelineDeckMask = data ? buildShorelineDeckMask(data, geo) : null;
-    this.shorelineStructureMask = data ? buildShorelineStructureMask(data, geo) : null;
-    this.encMarkers = data?.markers ?? [];
-    this.encMarkersGeo = data ? geo : null;
-    if (data) {
+    const effectiveData = data && this.lake === 'stclair' ? augmentStClairShorelineForBelleIsle(data) : data;
+    this.shorelineClip = effectiveData ? buildShorelineClip(effectiveData, geo) : null;
+    this.shorelineDeckMask = effectiveData ? buildShorelineDeckMask(effectiveData, geo) : null;
+    this.shorelineStructureMask = effectiveData ? buildShorelineStructureMask(effectiveData, geo) : null;
+    this.encMarkers = effectiveData?.markers ?? [];
+    this.encMarkersGeo = effectiveData ? geo : null;
+    if (effectiveData) {
       const poolSplit =
         this.lake === 'soo'
           ? { axisE: SOO_AXIS_E, axisN: SOO_AXIS_N, upperElevM: SOO_UPPER_POOL_M }
@@ -274,10 +287,14 @@ export class SceneManager {
             ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
             : undefined;
       this.shorelineGroup = buildShorelineGroup(
-        data,
+        effectiveData,
         geo,
         poolSplit,
-        this.lake === 'michigan' ? isInChicagoMainStemShoreWallMask : undefined,
+        this.lake === 'michigan'
+          ? isInChicagoMainStemShoreWallMask
+          : this.lake === 'stclair'
+            ? isInBelleIsleLagoonWallMask
+            : undefined,
       );
       this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
@@ -312,6 +329,9 @@ export class SceneManager {
     }
     if (this.chicagoRiverGroup) {
       this.chicagoRiverGroup.position.y = -waterLevelM;
+    }
+    if (this.belleIsleGroup) {
+      this.belleIsleGroup.position.y = -waterLevelM;
     }
     this.rebuildBathymetryVisuals();
   }
@@ -425,6 +445,16 @@ export class SceneManager {
         this.chicagoRiverGroup.position.y = -this.waterLevelM;
         this.scene.add(this.chicagoRiverGroup);
       }
+      if (this.belleIsleGroup) {
+        this.scene.remove(this.belleIsleGroup);
+        this.disposeGroupResources(this.belleIsleGroup);
+        this.belleIsleGroup = null;
+      }
+      if (lake === 'stclair') {
+        this.belleIsleGroup = buildBelleIsleVisuals(lakeGeo, this.belleIsleNightUniform);
+        this.belleIsleGroup.position.y = -this.waterLevelM;
+        this.scene.add(this.belleIsleGroup);
+      }
       this.bridgesBuiltForLake = lake;
     }
     this.rebuildBathymetryVisuals();
@@ -460,7 +490,9 @@ export class SceneManager {
           ? { evalSurfaceY: queryWellandWorldPoolSurfaceY }
           : this.lake === 'michigan'
             ? { evalSurfaceY: chicagoRiverBedLift, bedOnly: true, capDryElevM: chicagoMainStemTerrainCap }
-            : undefined;
+            : this.lake === 'stclair'
+              ? { capDryElevM: belleIsleTerrainCap }
+              : undefined;
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const refine = this.terrainRefineFor(this.depthField, isCoarse);
     const stride =

@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { isInBelleIsleBuildingMask } from './BelleIsleVisuals';
 import { isInChicagoMainStemBridgehouseMask } from './ChicagoRiverVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
@@ -1277,7 +1278,11 @@ export class ShorelineBuildingStreamer extends ShorelineChunkStreamer<ParsedBuil
           parsed,
           geo,
           material,
-          this.activeLake === 'michigan' ? isInChicagoMainStemBridgehouseMask : undefined,
+          this.activeLake === 'michigan'
+            ? isInChicagoMainStemBridgehouseMask
+            : this.activeLake === 'stclair'
+              ? isInBelleIsleBuildingMask
+              : undefined,
         ),
     });
     this.nightFactorUniform = nightFactorUniform;

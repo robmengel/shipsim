@@ -10,6 +10,7 @@ import { N_WAVE_COMPONENTS, type WaveComponent } from '@shipsim/sim-core/sim/env
 import { computeWaveShelterScale } from '@shipsim/sim-core/sim/environment/Weather';
 import type { VesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { isInBelleIsleLagoonWaterPadded } from '../landmarks/BelleIsleVisuals';
 import { WakeField } from './WakeField';
 
 const DEPTH_ENCODING_MAX_M = 12;
@@ -741,9 +742,14 @@ export class Ocean {
       for (let ic = 0; ic < texCols; ic++) {
         const c = Math.min(b.c1, b.c0 + ic * stride);
         const vis = df.sampleCellForVisual(r, c, waterLevelM);
-        const depth = vis.anyWater ? vis.maxWaterDepth : 0;
-        const enc = Math.round(Math.min(Math.max(depth / DEPTH_ENCODING_MAX_M, 0), 1) * 255);
         const lon = m.ulLon + c * m.dLon;
+        const inBelleLagoon = this.shelterLake === 'stclair' && isInBelleIsleLagoonWaterPadded(lat, lon);
+        const depth = inBelleLagoon
+          ? Math.max(1.8, vis.anyWater ? vis.maxWaterDepth : 0)
+          : vis.anyWater
+            ? vis.maxWaterDepth
+            : 0;
+        const enc = Math.round(Math.min(Math.max(depth / DEPTH_ENCODING_MAX_M, 0), 1) * 255);
         const shelterScale = computeWaveShelterScale(
           this.shelterLake,
           lat,
@@ -751,11 +757,15 @@ export class Ocean {
           this.openHsM,
           this.weatherSeed,
         );
-        const encShelter = Math.round(Math.min(Math.max(shelterScale, 0), 1) * 255);
+        const rawShelter = Math.round(Math.min(Math.max(shelterScale, 0), 1) * 255);
         const idx = (ir * texCols + ic) * 4;
         pixels[idx] = enc;
-        pixels[idx + 1] = !vis.anyWater && vis.elev !== null && vis.elev - waterLevelM > 0.55 ? 255 : 0;
-        pixels[idx + 2] = encShelter;
+        pixels[idx + 1] = inBelleLagoon
+          ? 0
+          : !vis.anyWater && vis.elev !== null && vis.elev - waterLevelM > 0.55
+            ? 255
+            : 0;
+        pixels[idx + 2] = inBelleLagoon ? Math.min(rawShelter, 26) : rawShelter;
         pixels[idx + 3] = 255;
       }
     }

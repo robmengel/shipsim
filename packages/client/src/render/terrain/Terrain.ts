@@ -297,16 +297,19 @@ export function buildTerrainMeshWithDraper(
 
       // Keep dry banks cleanly above capillary waves and underwater bed cleanly below to prevent Z-fighting.
       let y = relElev >= 0 ? relElev + 0.28 : Math.min(relElev - 0.2, -0.45);
+      let forceBedColor = false;
       if (relElev >= 0 && poolSplit?.capDryElevM) {
         const cap = poolSplit.capDryElevM(lat, lon);
-        if (cap !== null) y = Math.min(y, cap - waterLevelM);
+        if (cap !== null) {
+          y = Math.min(y, cap - waterLevelM);
+          if (y < 0) forceBedColor = true;
+        }
       }
-      let forceBedColor = false;
 
       if (poolSplit) {
         if (poolSplit.evalSurfaceY) {
           if (!poolSplit.bedOnly || relElev < 0) y += poolSplit.evalSurfaceY(east, north);
-        } else {
+        } else if (poolSplit.axisE !== undefined || poolSplit.upperElevM !== undefined) {
           const axisE = poolSplit.axisE ?? 1;
           const axisN = poolSplit.axisN ?? 0;
           const upperElevM = poolSplit.upperElevM ?? 0;

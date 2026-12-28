@@ -1,9 +1,10 @@
 // Streams and renders merged Overture Maps urban/park/industrial ground surfaces and low-poly trees.
 
 import * as THREE from 'three';
-import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
 import { GLSL_GRASS_BIOME_PARS } from '../terrain/GrassBiome';
+import { isInBelleIsleSurfaceMask } from './BelleIsleVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const SURFACE_CHUNK_MAGIC = 0x53535246; // "SSRF"
@@ -643,6 +644,7 @@ export function buildSurfaceChunkMesh(
   surfaceMaterial: THREE.Material,
   treeMaterial: THREE.Material = DEFAULT_TREE_MATERIAL,
   draper?: TerrainDraper | null,
+  excludePolygon?: (lat: number, lon: number, surfaceClass: number) => boolean,
 ): THREE.Group | null {
   const pos: number[] = [];
   const col: number[] = [];
@@ -653,6 +655,28 @@ export function buildSurfaceChunkMesh(
 
   for (const poly of chunk.polygons) {
     if (poly.outer.length < 3) continue;
+    if (excludePolygon) {
+      let sumE = 0;
+      let sumN = 0;
+      let skip = false;
+      for (let pi = 0; pi < poly.outer.length; pi++) {
+        const [pe, pn] = poly.outer[pi]!;
+        sumE += pe;
+        sumN += pn;
+        if (pi % 3 === 0) {
+          const vll = geo.toLatLon(chunkEast + pe, chunkNorth + pn);
+          if (excludePolygon(vll.lat, vll.lon, poly.surfaceClass)) {
+            skip = true;
+            break;
+          }
+        }
+      }
+      if (!skip) {
+        const cll = geo.toLatLon(chunkEast + sumE / poly.outer.length, chunkNorth + sumN / poly.outer.length);
+        if (excludePolygon(cll.lat, cll.lon, poly.surfaceClass)) skip = true;
+      }
+      if (skip) continue;
+    }
     const contour = poly.outer.map(([e, n]) => new THREE.Vector2(e, n));
     const holesVec = poly.holes.filter((h) => h.length >= 3).map((h) => h.map(([e, n]) => new THREE.Vector2(e, n)));
     const faces = THREE.ShapeUtils.triangulateShape(contour, holesVec);
@@ -791,6 +815,10 @@ export function buildSurfaceChunkMesh(
                 ? draper.sampleLocalHeight(chunkEast + te, chunkNorth + tn)
                 : (1 - u - v) * tb.a[2] + v * tb.b[2] + u * tb.c[2];
               if (y !== null) {
+                if (excludePolygon) {
+                  const tll = geo.toLatLon(chunkEast + te, chunkNorth + tn);
+                  if (excludePolygon(tll.lat, tll.lon, poly.surfaceClass)) break;
+                }
                 trees.push({
                   e: te,
                   n: tn,
@@ -839,6 +867,8 @@ export function buildSurfaceChunkMesh(
 }
 
 export class ShorelineSurfaceStreamer extends ShorelineChunkStreamer<ParsedSurfaceChunk> {
+  private activeLake: LakeId | null = null;
+
   constructor() {
     const surfaceMaterial = createSurfaceMaterial();
     const treeMaterial = createTreeMaterial();
@@ -851,7 +881,20 @@ export class ShorelineSurfaceStreamer extends ShorelineChunkStreamer<ParsedSurfa
       retainParsed: true,
       materials: [surfaceMaterial, treeMaterial],
       parseChunk: parseSurfaceChunk,
-      buildObject: (parsed, geo, draper) => buildSurfaceChunkMesh(parsed, geo, surfaceMaterial, treeMaterial, draper),
+      buildObject: (parsed, geo, draper) =>
+        buildSurfaceChunkMesh(
+          parsed,
+          geo,
+          surfaceMaterial,
+          treeMaterial,
+          draper,
+          this.activeLake === 'stclair' ? isInBelleIsleSurfaceMask : undefined,
+        ),
     });
+  }
+
+  override setLake(lake: LakeId, geo: Geo, baseUrl: string | null): void {
+    this.activeLake = lake;
+    super.setLake(lake, geo, baseUrl);
   }
 }

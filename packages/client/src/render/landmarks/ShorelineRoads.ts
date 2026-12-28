@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
+import { isInBelleIsleRoadMask } from './BelleIsleVisuals';
 import { isInChicagoMainStemRoadMask } from './ChicagoRiverVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
@@ -464,7 +465,11 @@ export class ShorelineRoadStreamer extends ShorelineChunkStreamer<ParsedRoadChun
           geo,
           material,
           draper,
-          this.activeLake === 'michigan' ? isInChicagoMainStemRoadMask : undefined,
+          this.activeLake === 'michigan'
+            ? isInChicagoMainStemRoadMask
+            : this.activeLake === 'stclair'
+              ? isInBelleIsleRoadMask
+              : undefined,
         ),
     });
   }
