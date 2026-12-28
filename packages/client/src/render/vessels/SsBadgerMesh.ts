@@ -143,9 +143,11 @@ interface BadgerMaterials {
   matteBlack: THREE.MeshStandardMaterial;
   bottomOxide: THREE.MeshStandardMaterial;
   superWhite: THREE.MeshStandardMaterial;
+  lifeboatWhite: THREE.MeshStandardMaterial;
   stripeRed: THREE.MeshStandardMaterial;
   fasciaGray: THREE.MeshStandardMaterial;
   deckCharcoal: THREE.MeshStandardMaterial;
+  carDeckSteel: THREE.MeshStandardMaterial;
   steelGray: THREE.MeshStandardMaterial;
   darkSteel: THREE.MeshStandardMaterial;
   glassDark: THREE.MeshStandardMaterial;
@@ -160,10 +162,31 @@ interface BadgerMaterials {
   warmGlow: THREE.MeshStandardMaterial;
 }
 
+interface PbrTexSet {
+  albedo: THREE.DataTexture;
+  normal: THREE.DataTexture;
+  roughness: THREE.DataTexture;
+}
+
+interface BadgerPbrSuite {
+  hull: PbrTexSet;
+  cabin: PbrTexSet;
+  deck: PbrTexSet;
+  carDeck: PbrTexSet;
+  stack: PbrTexSet;
+  glass: PbrTexSet;
+  canvas: PbrTexSet;
+  lifeboat: PbrTexSet;
+}
+
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -175,6 +198,33 @@ function smooth01(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+/** Scales BoxGeometry UVs to world-metric coordinates so steel seams & grit never stretch. */
+function applyWorldBoxUvs(
+  geo: THREE.BoxGeometry,
+  tileU = 6.0,
+  tileV = 4.0,
+): void {
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  const uvs = geo.getAttribute('uv');
+  if (!pos || !norm || !uvs) return;
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (nx > 0.5) {
+      uvs.setXY(i, z / tileU, y / tileV);
+    } else if (ny > 0.5) {
+      uvs.setXY(i, x / tileU, z / tileU);
+    } else {
+      uvs.setXY(i, x / tileU, y / tileV);
+    }
+  }
+  uvs.needsUpdate = true;
+}
+
 function box(
   w: number,
   h: number,
@@ -183,8 +233,12 @@ function box(
   x: number,
   y0: number,
   z: number,
+  uvTileU = 6.0,
+  uvTileV = 4.0,
 ): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const geo = new THREE.BoxGeometry(w, h, d);
+  applyWorldBoxUvs(geo, uvTileU, uvTileV);
+  const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y0 + h * 0.5, z);
   return m;
 }
@@ -435,6 +489,8 @@ function buildHullBand(
   outsetM = 0,
   includeBottom = false,
   sideOnly: 'both' | 'stbd' | 'port' = 'both',
+  uvTileU?: number,
+  uvTileV?: number,
 ): THREE.BufferGeometry {
   const nZ = zStations.length;
   const nV = vRows + 1;
@@ -452,7 +508,7 @@ function buildHullBand(
       const zRaw = zStations[i]!;
       const y0 = yBotFn(zRaw);
       const y1 = Math.max(y0 + 1e-3, yTopFn(zRaw));
-      const u = i / Math.max(1, nZ - 1);
+      const uNorm = i / Math.max(1, nZ - 1);
       for (let j = 0; j < nV; j++) {
         const fv = j / vRows;
         const y = lerp(y0, y1, fv);
@@ -461,7 +517,11 @@ function buildHullBand(
         else if (zc > 0) zc = Math.min(zc, hs.sternSideZAtY(y));
         const hb = Math.max(0, hs.halfBreadthAt(zc, y) + outsetM);
         positions.push(side * hb, y, zc);
-        uvs.push(u, fv);
+        if (uvTileU !== undefined && uvTileV !== undefined) {
+          uvs.push(zc / uvTileU, y / uvTileV);
+        } else {
+          uvs.push(uNorm, fv);
+        }
       }
     }
     for (let i = 0; i < nZ - 1; i++) {
@@ -511,10 +571,12 @@ function buildDeckSheet(
   camberM = 0.08,
   clampStem = true,
   halfWidthScale = 1.0,
+  uvTileM = 7.5,
 ): THREE.BufferGeometry {
   const nZ = zStations.length;
   const nU = uCols + 1;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i < nZ; i++) {
@@ -527,6 +589,7 @@ function buildDeckSheet(
       const x = u * hb;
       const y = yBase + camberM * (1 - u * u);
       positions.push(x, y, zc);
+      uvs.push(x / uvTileM, zc / uvTileM);
     }
   }
 
@@ -543,6 +606,7 @@ function buildDeckSheet(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -564,6 +628,7 @@ function buildRubRail(
   const nZ = zs.length;
   for (const side of [1, -1] as const) {
     const positions: number[] = [];
+    const uvs: number[] = [];
     const indices: number[] = [];
     // Cross-section around rub-rail: 4 points (inner-bot, outer-bot, outer-top, inner-top).
     const h2 = height * 0.5;
@@ -579,6 +644,8 @@ function buildRubRail(
         side * (hbTop + depth), yCenter + h2 * 0.78, zcTop,
         side * (hbTop - 0.04), yCenter + h2, zcTop,
       );
+      const u = zRaw / 11.4;
+      uvs.push(u, 0, u, 0.06, u, 0.14, u, 0.20);
     }
     for (let i = 0; i < nZ - 1; i++) {
       for (let k = 0; k < 3; k++) {
@@ -592,6 +659,7 @@ function buildRubRail(
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     parent.add(new THREE.Mesh(geo, mat));
@@ -610,12 +678,17 @@ function buildCurvedFrontBand(
   parent: THREE.Object3D,
   power = 1.65,
   inwardFlareTop = 0,
+  uvTileU?: number,
+  uvTileV?: number,
 ): THREE.Mesh {
   const n = segs + 1;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const depth = zBack - zApex;
+  let arcLen = 0;
+  let prevX = 0;
+  let prevZ = 0;
   for (let i = 0; i < n; i++) {
     const t = i / segs; // 0 = port, 0.5 = apex, 1 = stbd
     const ang = lerp(-Math.PI / 2, Math.PI / 2, t);
@@ -625,8 +698,15 @@ function buildCurvedFrontBand(
     const z0 = zBack - cz * depth;
     const x1 = sx * (halfWidth - inwardFlareTop);
     const z1 = zBack - cz * (depth - inwardFlareTop);
+    if (i > 0) arcLen += Math.hypot(x0 - prevX, z0 - prevZ);
+    prevX = x0;
+    prevZ = z0;
     positions.push(x0, yBot, z0, x1, yTop, z1);
-    uvs.push(t, 0, t, 1);
+    if (uvTileU !== undefined && uvTileV !== undefined) {
+      uvs.push(arcLen / uvTileU, yBot / uvTileV, arcLen / uvTileU, yTop / uvTileV);
+    } else {
+      uvs.push(t, 0, t, 1);
+    }
   }
   for (let i = 0; i < segs; i++) {
     const a = i * 2;
@@ -680,6 +760,521 @@ function buildCurvedFrontCap(
 }
 
 // -----------------------------------------------------------------------------
+// Procedural PBR DataTexture Suite (cached raw buffers, headless Node-safe)
+// -----------------------------------------------------------------------------
+
+interface RawPbrBuffers {
+  hull: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  cabin: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  deck: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  carDeck: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  stack: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  glass: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  canvas: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+  lifeboat: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array };
+}
+
+let CACHED_BADGER_PBR: RawPbrBuffers | null = null;
+
+function hash2Periodic(ix: number, iy: number, px: number, py: number, seed: number): number {
+  const x = ((ix % px) + px) % px;
+  const y = ((iy % py) + py) % py;
+  let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function valueNoisePeriodic(u: number, v: number, fx: number, fy: number, seed: number): number {
+  const x = u * fx;
+  const y = v * fy;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const tx = x - x0;
+  const ty = y - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const n00 = hash2Periodic(x0, y0, fx, fy, seed);
+  const n10 = hash2Periodic(x0 + 1, y0, fx, fy, seed);
+  const n01 = hash2Periodic(x0, y0 + 1, fx, fy, seed);
+  const n11 = hash2Periodic(x0 + 1, y0 + 1, fx, fy, seed);
+  return lerp(lerp(n00, n10, sx), lerp(n01, n11, sx), sy);
+}
+
+function fbmPeriodic(u: number, v: number, fx: number, fy: number, seed: number, octaves = 3): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let fMul = 1;
+  for (let o = 0; o < octaves; o++) {
+    sum += valueNoisePeriodic(u, v, fx * fMul, fy * fMul, seed + o * 97) * amp;
+    norm += amp;
+    amp *= 0.5;
+    fMul *= 2;
+  }
+  return sum / norm;
+}
+
+function heightFieldToNormalRGBA(hField: Float32Array, w: number, h: number, strength: number): Uint8Array {
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const ym = (y + h - 1) % h;
+    const yp = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm = (x + w - 1) % w;
+      const xp = (x + 1) % w;
+      const dx = (hField[y * w + xp]! - hField[y * w + xm]!) * 0.5 * strength;
+      const dy = (hField[yp * w + x]! - hField[ym * w + x]!) * 0.5 * strength;
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const p = (y * w + x) * 4;
+      out[p] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      out[p + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      out[p + 2] = clamp(Math.round((nz * invLen * 0.5 + 0.5) * 255), 128, 255);
+      out[p + 3] = 255;
+    }
+  }
+  return out;
+}
+
+function getBadgerPbrBuffers(): RawPbrBuffers {
+  if (CACHED_BADGER_PBR) return CACHED_BADGER_PBR;
+
+  // 1. HULL PLATING (512x512 -> 11.4 m x 6.0 m world tile):
+  //    4 horizontal plate strakes, staggered vertical butt welds, 15 vertical frame ribs (~0.76 m spacing)
+  //    creating authentic "hungry-horse" steel oil-canning seen in 33_850_0420_sm.jpg & 07_2025_manitowoc.jpg.
+  const HW = 512;
+  const hullH = new Float32Array(HW * HW);
+  const hullAlb = new Uint8Array(HW * HW * 4);
+  const hullRgh = new Uint8Array(HW * HW * 4);
+  for (let y = 0; y < HW; y++) {
+    const v = y / HW;
+    const strakeRow = Math.floor(v * 4);
+    const strakeF = (v * 4) % 1;
+    const hSeam = Math.exp(-Math.pow(Math.min(strakeF, 1 - strakeF) / 0.014, 2));
+    for (let x = 0; x < HW; x++) {
+      const u = x / HW;
+      const buttShift = (strakeRow & 1) * 0.5;
+      const buttU = (u * 2 + buttShift) % 1;
+      const plateCol = Math.floor((u * 2 + buttShift) % 2);
+      const vSeam = Math.exp(-Math.pow(Math.min(buttU, 1 - buttU) / 0.009, 2));
+      const weld = Math.max(hSeam, vSeam);
+
+      // Authentic hungry-horse vertical framing oil-canning dish between frames:
+      const framePhase = (u * 15) % 1;
+      const frameDish = -Math.pow(Math.sin(Math.PI * framePhase), 1.38) * (0.48 + 0.24 * Math.sin(v * Math.PI * 4));
+      const plateHash = hash2Periodic(plateCol, strakeRow, 2, 4, 1953) - 0.5;
+      const rub = fbmPeriodic(u, v, 3, 40, 211, 3) - 0.5;
+      const drip = fbmPeriodic(u, v, 28, 3, 307, 3) - 0.5;
+      const grain = fbmPeriodic(u, v, 28, 28, 409, 3) - 0.5;
+
+      const idx = y * HW + x;
+      hullH[idx] = frameDish * 0.66 + weld * 0.42 + rub * 0.20 + grain * 0.10;
+
+      const rubMask = clamp01((rub - 0.10) * 3.4);
+      const shade = clamp(244 + plateHash * 14 - weld * 13 - rubMask * 22 + drip * 10 + grain * 9, 198, 255);
+      const p = idx * 4;
+      hullAlb[p] = Math.round(shade);
+      hullAlb[p + 1] = Math.round(shade);
+      hullAlb[p + 2] = Math.round(shade * (1 + rubMask * 0.01));
+      hullAlb[p + 3] = 255;
+
+      // Semi-gloss black marine enamel (0.42) on clean plate centers -> matte (0.86) on weld beads & dock scuffs:
+      const rVal = clamp(
+        Math.round((0.44 + plateHash * 0.07 + rubMask * 0.38 + weld * 0.22 + Math.abs(drip) * 0.15 + grain * 0.09) * 255),
+        78,
+        245,
+      );
+      hullRgh[p] = hullRgh[p + 1] = hullRgh[p + 2] = rVal;
+      hullRgh[p + 3] = 255;
+    }
+  }
+  const hullNorm = heightFieldToNormalRGBA(hullH, HW, HW, 4.6);
+
+  // 2. SUPERSTRUCTURE MARINE ENAMEL (256x256 -> 6.0 m x 4.0 m world tile):
+  const CW = 256;
+  const cabH = new Float32Array(CW * CW);
+  const cabAlb = new Uint8Array(CW * CW * 4);
+  const cabRgh = new Uint8Array(CW * CW * 4);
+  for (let y = 0; y < CW; y++) {
+    const v = y / CW;
+    const lapF = (v * 2) % 1;
+    const lap = Math.exp(-Math.pow(Math.min(lapF, 1 - lapF) / 0.016, 2));
+    for (let x = 0; x < CW; x++) {
+      const u = x / CW;
+      const seamF = (u * 4) % 1;
+      const seam = Math.exp(-Math.pow(Math.min(seamF, 1 - seamF) / 0.015, 2));
+      const wave = fbmPeriodic(u, v, 6, 4, 521, 3) - 0.5;
+      const drip = fbmPeriodic(u, v, 20, 2, 613, 2) - 0.5;
+      const micro = fbmPeriodic(u, v, 24, 24, 677, 2) - 0.5;
+      const idx = y * CW + x;
+      cabH[idx] = Math.max(seam, lap) * 0.22 + wave * 0.20 + micro * 0.08;
+      const shade = clamp(249 - Math.max(seam, lap) * 5.5 + drip * 6 + wave * 6, 228, 255);
+      const p = idx * 4;
+      cabAlb[p] = cabAlb[p + 1] = cabAlb[p + 2] = Math.round(shade);
+      cabAlb[p + 3] = 255;
+      const rVal = clamp(Math.round((0.39 + Math.abs(drip) * 0.14 + Math.max(seam, lap) * 0.10 + micro * 0.08) * 255), 76, 196);
+      cabRgh[p] = cabRgh[p + 1] = cabRgh[p + 2] = rVal;
+      cabRgh[p + 3] = 255;
+    }
+  }
+  const cabNorm = heightFieldToNormalRGBA(cabH, CW, CW, 1.7);
+
+  // 3. NON-SKID PASSENGER STEEL DECK (512x512 -> 7.5 m x 7.5 m tile, 34_bowfull.jpg & 35_bow1.jpg):
+  const deckH = new Float32Array(HW * HW);
+  const deckAlb = new Uint8Array(HW * HW * 4);
+  const deckRgh = new Uint8Array(HW * HW * 4);
+  for (let y = 0; y < HW; y++) {
+    const v = y / HW;
+    const pRow = Math.floor(v * 4);
+    const py = (v * 4) % 1;
+    const hSeam = Math.exp(-Math.pow(Math.min(py, 1 - py) / 0.013, 2));
+    for (let x = 0; x < HW; x++) {
+      const u = x / HW;
+      const px = (u * 2 + (pRow & 1) * 0.5) % 1;
+      const vSeam = Math.exp(-Math.pow(Math.min(px, 1 - px) / 0.011, 2));
+      const seam = Math.max(hSeam, vSeam);
+      const grit = hash2Periodic(x, y, HW, HW, 733) - 0.5;
+      const traffic = fbmPeriodic(u, v, 6, 6, 787, 4);
+      const scuff = fbmPeriodic(u, v, 18, 18, 823, 3) - 0.5;
+      const idx = y * HW + x;
+      deckH[idx] = seam * 0.52 + grit * 0.34 + scuff * 0.18;
+
+      const shade = clamp(234 + (traffic - 0.5) * 42 + scuff * 20 - seam * 20 + grit * 14, 178, 255);
+      const p = idx * 4;
+      deckAlb[p] = deckAlb[p + 1] = deckAlb[p + 2] = Math.round(shade);
+      deckAlb[p + 3] = 255;
+      // Satin-gloss foot-worn centers (0.54) to matte non-skid grit (0.92):
+      const rVal = clamp(Math.round((0.68 + (traffic - 0.5) * 0.28 + grit * 0.16 - seam * 0.12) * 255), 118, 248);
+      deckRgh[p] = deckRgh[p + 1] = deckRgh[p + 2] = rVal;
+      deckRgh[p + 3] = 255;
+    }
+  }
+  const deckNorm = heightFieldToNormalRGBA(deckH, HW, HW, 4.0);
+
+  // 4. HEAVY CAR-DECK STEEL TREAD & TRACK WEAR (512x512 -> 6.0 m x 6.0 m tile, 09_stern_loading.jpg):
+  const cdH = new Float32Array(HW * HW);
+  const cdAlb = new Uint8Array(HW * HW * 4);
+  const cdRgh = new Uint8Array(HW * HW * 4);
+  for (let y = 0; y < HW; y++) {
+    const v = y / HW;
+    const hSeam = Math.exp(-Math.pow(Math.min((v * 3) % 1, 1 - ((v * 3) % 1)) / 0.015, 2));
+    for (let x = 0; x < HW; x++) {
+      const u = x / HW;
+      const vSeam = Math.exp(-Math.pow(Math.min((u * 3) % 1, 1 - ((u * 3) % 1)) / 0.015, 2));
+      const rib = Math.sin(u * Math.PI * 64) * Math.sin(v * Math.PI * 64) * 0.22;
+      const oil = fbmPeriodic(u, v, 8, 4, 881, 3);
+      const grit = hash2Periodic(x, y, HW, HW, 907) - 0.5;
+      const idx = y * HW + x;
+      cdH[idx] = Math.max(hSeam, vSeam) * 0.45 + rib + grit * 0.16;
+      const oilDark = clamp01((oil - 0.52) * 2.2);
+      const shade = clamp(232 - oilDark * 68 - Math.max(hSeam, vSeam) * 26 + grit * 14, 130, 255);
+      const p = idx * 4;
+      cdAlb[p] = Math.round(shade);
+      cdAlb[p + 1] = Math.round(shade * (1 - oilDark * 0.04));
+      cdAlb[p + 2] = Math.round(shade * (1 - oilDark * 0.08));
+      cdAlb[p + 3] = 255;
+      const rVal = clamp(Math.round((0.52 - oilDark * 0.18 + Math.abs(rib) * 0.35 + grit * 0.12) * 255), 72, 236);
+      cdRgh[p] = cdRgh[p + 1] = cdRgh[p + 2] = rVal;
+      cdRgh[p + 3] = 255;
+    }
+  }
+  const cdNorm = heightFieldToNormalRGBA(cdH, HW, HW, 3.8);
+
+  // 5. RIVETED/WELDED BLACK FUNNEL STEEL (256x256 -> 08_lmc_logo_closeup.jpg):
+  const stkH = new Float32Array(CW * CW);
+  const stkAlb = new Uint8Array(CW * CW * 4);
+  const stkRgh = new Uint8Array(CW * CW * 4);
+  for (let y = 0; y < CW; y++) {
+    const v = y / CW;
+    const hLapF = (v * 4) % 1;
+    const hLap = Math.exp(-Math.pow(Math.min(hLapF, 1 - hLapF) / 0.018, 2));
+    for (let x = 0; x < CW; x++) {
+      const u = x / CW;
+      const vSeamF = (u * 6) % 1;
+      const vLap = Math.exp(-Math.pow(Math.min(vSeamF, 1 - vSeamF) / 0.014, 2));
+      const rivF = (u * 44) % 1;
+      const rivet = hLap * Math.exp(-Math.pow((rivF - 0.5) / 0.18, 2)) * 0.48;
+      const soot = fbmPeriodic(u, v, 14, 3, 991, 3) - 0.5;
+      const brush = fbmPeriodic(u, v, 6, 48, 1013, 3) - 0.5;
+      const idx = y * CW + x;
+      stkH[idx] = Math.max(hLap, vLap) * 0.46 + rivet + brush * 0.14;
+      const sootTop = smooth01((v - 0.62) / 0.38) * (0.55 + 0.45 * soot);
+      const shade = clamp(248 - Math.max(hLap, vLap) * 20 + brush * 12 - sootTop * 40, 165, 255);
+      const p = idx * 4;
+      stkAlb[p] = stkAlb[p + 1] = stkAlb[p + 2] = Math.round(shade);
+      stkAlb[p + 3] = 255;
+      const rVal = clamp(Math.round((0.40 + Math.abs(brush) * 0.18 + sootTop * 0.44 + hLap * 0.14) * 255), 76, 240);
+      stkRgh[p] = stkRgh[p + 1] = stkRgh[p + 2] = rVal;
+      stkRgh[p + 3] = 255;
+    }
+  }
+  const stkNorm = heightFieldToNormalRGBA(stkH, CW, CW, 3.4);
+
+  // 6. MARINE WINDOW GLASS (256x256: subtle cool sky-reflection gradient & interior depth cues):
+  const glH = new Float32Array(CW * CW);
+  const glAlb = new Uint8Array(CW * CW * 4);
+  const glRgh = new Uint8Array(CW * CW * 4);
+  for (let y = 0; y < CW; y++) {
+    const v = y / CW;
+    for (let x = 0; x < CW; x++) {
+      const u = x / CW;
+      const skyGrad = smooth01(v * 0.95 + 0.08 * Math.sin(u * Math.PI * 2));
+      const blind = fbmPeriodic(u, v, 8, 2, 1103, 2);
+      const idx = y * CW + x;
+      glH[idx] = (blind - 0.5) * 0.06;
+      const p = idx * 4;
+      glAlb[p] = clamp(Math.round(lerp(28, 92, skyGrad) + blind * 16), 18, 124);
+      glAlb[p + 1] = clamp(Math.round(lerp(42, 126, skyGrad) + blind * 20), 28, 156);
+      glAlb[p + 2] = clamp(Math.round(lerp(58, 158, skyGrad) + blind * 22), 40, 192);
+      glAlb[p + 3] = 255;
+      const rVal = clamp(Math.round(lerp(0.08, 0.17, 1 - skyGrad + (blind - 0.5) * 0.25) * 255), 18, 60);
+      glRgh[p] = glRgh[p + 1] = glRgh[p + 2] = rVal;
+      glRgh[p + 3] = 255;
+    }
+  }
+  const glNorm = heightFieldToNormalRGBA(glH, CW, CW, 0.8);
+
+  // 7. WOVEN ROYAL-BLUE SLING CANVAS (128x128 -> 0.45 m x 0.45 m tile, 34_bowfull.jpg):
+  const GW = 128;
+  const cvH = new Float32Array(GW * GW);
+  const cvAlb = new Uint8Array(GW * GW * 4);
+  const cvRgh = new Uint8Array(GW * GW * 4);
+  for (let y = 0; y < GW; y++) {
+    const v = y / GW;
+    for (let x = 0; x < GW; x++) {
+      const u = x / GW;
+      const warp = Math.sin(u * Math.PI * 64);
+      const weft = Math.sin(v * Math.PI * 64);
+      const weave = 0.5 * (warp * weft + 1);
+      const idx = y * GW + x;
+      cvH[idx] = weave * 0.72;
+      const shade = clamp(218 + weave * 34, 195, 255);
+      const p = idx * 4;
+      cvAlb[p] = cvAlb[p + 1] = cvAlb[p + 2] = Math.round(shade);
+      cvAlb[p + 3] = 255;
+      const rVal = clamp(Math.round((0.76 + (1 - weave) * 0.18) * 255), 165, 248);
+      cvRgh[p] = cvRgh[p + 1] = cvRgh[p + 2] = rVal;
+      cvRgh[p + 3] = 255;
+    }
+  }
+  const cvNorm = heightFieldToNormalRGBA(cvH, GW, GW, 2.8);
+
+  // 8. LIFEBOAT CLINKER/MOLDED FIBERGLASS STRAKES (256x256 -> 33_850_0420_sm.jpg):
+  const lbH = new Float32Array(CW * CW);
+  const lbAlb = new Uint8Array(CW * CW * 4);
+  const lbRgh = new Uint8Array(CW * CW * 4);
+  for (let y = 0; y < CW; y++) {
+    const v = y / CW;
+    const strake = (v * 10) % 1;
+    const lap = strake * 0.72;
+    for (let x = 0; x < CW; x++) {
+      const u = x / CW;
+      const scuff = fbmPeriodic(u, v, 10, 12, 1237, 3) - 0.5;
+      const idx = y * CW + x;
+      lbH[idx] = lap + scuff * 0.18;
+      const shade = clamp(246 - (1 - strake) * 14 + scuff * 14, 210, 255);
+      const p = idx * 4;
+      lbAlb[p] = lbAlb[p + 1] = lbAlb[p + 2] = Math.round(shade);
+      lbAlb[p + 3] = 255;
+      const rVal = clamp(Math.round((0.36 + Math.abs(scuff) * 0.24 + (1 - strake) * 0.16) * 255), 70, 210);
+      lbRgh[p] = lbRgh[p + 1] = lbRgh[p + 2] = rVal;
+      lbRgh[p + 3] = 255;
+    }
+  }
+  const lbNorm = heightFieldToNormalRGBA(lbH, CW, CW, 3.2);
+
+  CACHED_BADGER_PBR = {
+    hull: { w: HW, h: HW, alb: hullAlb, norm: hullNorm, rgh: hullRgh },
+    cabin: { w: CW, h: CW, alb: cabAlb, norm: cabNorm, rgh: cabRgh },
+    deck: { w: HW, h: HW, alb: deckAlb, norm: deckNorm, rgh: deckRgh },
+    carDeck: { w: HW, h: HW, alb: cdAlb, norm: cdNorm, rgh: cdRgh },
+    stack: { w: CW, h: CW, alb: stkAlb, norm: stkNorm, rgh: stkRgh },
+    glass: { w: CW, h: CW, alb: glAlb, norm: glNorm, rgh: glRgh },
+    canvas: { w: GW, h: GW, alb: cvAlb, norm: cvNorm, rgh: cvRgh },
+    lifeboat: { w: CW, h: CW, alb: lbAlb, norm: lbNorm, rgh: lbRgh },
+  };
+  return CACHED_BADGER_PBR;
+}
+
+function makeTiledDataTex(buf: Uint8Array, w: number, h: number, isSrgb: boolean): THREE.DataTexture {
+  const tex = new THREE.DataTexture(buf as unknown as BufferSource, w, h, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createBadgerPbrSuite(): BadgerPbrSuite {
+  const b = getBadgerPbrBuffers();
+  const buildSet = (s: { w: number; h: number; alb: Uint8Array; norm: Uint8Array; rgh: Uint8Array }): PbrTexSet => ({
+    albedo: makeTiledDataTex(s.alb, s.w, s.h, true),
+    normal: makeTiledDataTex(s.norm, s.w, s.h, false),
+    roughness: makeTiledDataTex(s.rgh, s.w, s.h, false),
+  });
+  return {
+    hull: buildSet(b.hull),
+    cabin: buildSet(b.cabin),
+    deck: buildSet(b.deck),
+    carDeck: buildSet(b.carDeck),
+    stack: buildSet(b.stack),
+    glass: buildSet(b.glass),
+    canvas: buildSet(b.canvas),
+    lifeboat: buildSet(b.lifeboat),
+  };
+}
+
+/**
+ * Curved iron-oxide rust & anchor-mud waterfalls weeping beneath the bow anchor pockets
+ * (verified from 06_2026_ludington.jpg, 11_leaving_ludington.jpg & 22_badger_spartan.jpg).
+ */
+function makeBadgerAnchorRustMaterial(): THREE.Material | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 1953;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let p = 0; p < 34; p++) {
+    const tCenter = 0.24 + 0.52 * rnd();
+    const edgeFade = Math.sin(clamp01((tCenter - 0.12) / 0.76) * Math.PI);
+    const cx = 256 * tCenter;
+    const topY = 20 + rnd() * 54;
+    const len = 135 + rnd() * 320;
+    const rx = 5 + rnd() * 14;
+    const ry = len * 0.5;
+    const cy = topY + ry;
+    const darkRust = rnd() > 0.32;
+    const col = darkRust ? '118, 52, 26' : '78, 34, 18';
+    const peak = (darkRust ? 0.34 : 0.42) * (0.45 + 0.55 * edgeFade);
+    g.save();
+    g.translate(cx, cy);
+    g.scale(1, ry / Math.max(1, rx));
+    const grad = g.createRadialGradient(0, -rx * 0.28, rx * 0.08, 0, 0, rx);
+    grad.addColorStop(0.0, `rgba(${col}, ${peak.toFixed(3)})`);
+    grad.addColorStop(0.45, `rgba(${col}, ${(peak * 0.62).toFixed(3)})`);
+    grad.addColorStop(0.80, `rgba(${col}, ${(peak * 0.18).toFixed(3)})`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(0, 0, rx, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.48,
+    roughness: 0.94,
+    metalness: 0.04,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+/**
+ * Longitudinal dock-piling scuff, pale Lake Michigan waterline mineral scum & scupper runoff belt
+ * (observed in 01_port_side.jpg, 07_2025_manitowoc.jpg & 33_850_0420_sm.jpg).
+ */
+function makeBadgerHullWeatheringMaterial(): THREE.Material | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 2048;
+  c.height = 256;
+  const g = c.getContext('2d');
+  if (!g || typeof g.createLinearGradient !== 'function') return null;
+
+  let seed = 1970;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  // Horizontal Ludington/Manitowoc slip-piling & rubber fender rub scuffs (soft feathered ellipses):
+  for (let s = 0; s < 64; s++) {
+    const cx = 60 + rnd() * 1928;
+    const cy = 84 + rnd() * 142;
+    const rx = 38 + rnd() * 165;
+    const ry = 2.0 + rnd() * 4.5;
+    const chalk = rnd() > 0.36;
+    const col = chalk ? '176, 172, 166' : '22, 24, 28';
+    const peak = chalk ? 0.14 + rnd() * 0.12 : 0.20 + rnd() * 0.14;
+    g.save();
+    g.translate(cx, cy);
+    g.scale(rx / ry, 1);
+    const grad = g.createRadialGradient(0, 0, ry * 0.1, 0, 0, ry);
+    grad.addColorStop(0.0, `rgba(${col}, ${peak.toFixed(3)})`);
+    grad.addColorStop(0.55, `rgba(${col}, ${(peak * 0.52).toFixed(3)})`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(0, 0, ry, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+  // Soft feathered vertical rainwater & scupper drain streaks falling from sheer line:
+  for (let d = 0; d < 46; d++) {
+    const cx = 32 + rnd() * 1984;
+    const len = 48 + rnd() * 150;
+    const rx = 3.5 + rnd() * 11.0;
+    const ry = len * 0.52;
+    const rust = rnd() > 0.56;
+    const col = rust ? '122, 58, 30' : '152, 158, 164';
+    const peak = rust ? 0.12 + rnd() * 0.08 : 0.10 + rnd() * 0.07;
+    g.save();
+    g.translate(cx, ry * 0.72);
+    g.scale(1, ry / rx);
+    const grad = g.createRadialGradient(0, -rx * 0.25, rx * 0.08, 0, 0, rx);
+    grad.addColorStop(0.0, `rgba(${col}, ${peak.toFixed(3)})`);
+    grad.addColorStop(0.52, `rgba(${col}, ${(peak * 0.45).toFixed(3)})`);
+    grad.addColorStop(1.0, `rgba(${col}, 0)`);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(0, 0, rx, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+  // Pale Lake Michigan mineral waterline scum haze along bottom edge:
+  const wl = g.createLinearGradient(0, 200, 0, 256);
+  wl.addColorStop(0.0, 'rgba(155, 148, 138, 0.0)');
+  wl.addColorStop(0.68, 'rgba(155, 148, 138, 0.16)');
+  wl.addColorStop(1.0, 'rgba(138, 128, 114, 0.28)');
+  g.fillStyle = wl;
+  g.fillRect(0, 200, 2048, 56);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.40,
+    roughness: 0.90,
+    metalness: 0.05,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+}
+
+// -----------------------------------------------------------------------------
 // CanvasTexture Generators (strictly guarded for headless Node/Vitest safety)
 // -----------------------------------------------------------------------------
 
@@ -720,9 +1315,14 @@ function makeBowNameMaterial(text: string, bgHex: string, fgHex: string): THREE.
  * bold crimson-red disc centered with crisp slightly italic white "LMC" across it,
  * plus thin crimson stripe along bottom rim.
  */
-function makeLmcFunnelMaterial(stackBlack: string, redHex: string): THREE.Material {
+function makeLmcFunnelMaterial(stackBlack: string, redHex: string, stackPbr?: PbrTexSet): THREE.Material {
   if (typeof document === 'undefined') {
-    return new THREE.MeshStandardMaterial({ color: stackBlack, roughness: 0.72, metalness: 0.18 });
+    return new THREE.MeshStandardMaterial({
+      color: stackBlack,
+      roughness: stackPbr ? 1.0 : 0.72,
+      metalness: 0.18,
+      ...(stackPbr ? { normalMap: stackPbr.normal, normalScale: new THREE.Vector2(0.32, 0.32), roughnessMap: stackPbr.roughness } : {}),
+    });
   }
   const c = document.createElement('canvas');
   c.width = 1024;
@@ -732,13 +1332,24 @@ function makeLmcFunnelMaterial(stackBlack: string, redHex: string): THREE.Materi
     g.fillStyle = stackBlack;
     g.fillRect(0, 0, c.width, c.height);
 
-    // Subtle matte weathering/soot gradient toward stack top:
+    // Subtle matte weathering/coal-soot gradient toward stack top:
     const grad = g.createLinearGradient(0, 0, 0, c.height);
-    grad.addColorStop(0, 'rgba(10,12,14,0.45)');
-    grad.addColorStop(0.28, 'rgba(20,24,28,0.0)');
-    grad.addColorStop(1, 'rgba(255,255,255,0.03)');
+    grad.addColorStop(0, 'rgba(6,8,10,0.62)');
+    grad.addColorStop(0.26, 'rgba(14,16,20,0.18)');
+    grad.addColorStop(0.65, 'rgba(20,24,28,0.0)');
+    grad.addColorStop(1, 'rgba(255,255,255,0.04)');
     g.fillStyle = grad;
     g.fillRect(0, 0, c.width, c.height);
+
+    // Fine riveted/welded steel plate bands matching 08_lmc_logo_closeup.jpg:
+    g.strokeStyle = 'rgba(255,255,255,0.035)';
+    g.lineWidth = 2;
+    for (let y = 128; y < c.height; y += 128) {
+      g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke();
+    }
+    for (let x = 170; x < c.width; x += 170) {
+      g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke();
+    }
 
     // Thin crimson base pinstripe (observed directly above funnel catwalk in 01_port_side.jpg & 08_lmc_logo_closeup.jpg):
     g.fillStyle = redHex;
@@ -766,11 +1377,12 @@ function makeLmcFunnelMaterial(stackBlack: string, redHex: string): THREE.Materi
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   return new THREE.MeshStandardMaterial({
     map: tex,
-    roughness: 0.72,
-    metalness: 0.16,
+    roughness: stackPbr ? 1.0 : 0.72,
+    metalness: 0.18,
+    ...(stackPbr ? { normalMap: stackPbr.normal, normalScale: new THREE.Vector2(0.32, 0.32), roughnessMap: stackPbr.roughness } : {}),
   });
 }
 
@@ -782,9 +1394,14 @@ function makeLmcFunnelMaterial(stackBlack: string, redHex: string): THREE.Materi
  *   "LUDINGTON"
  *   + crisp white U.S. Route 10 highway shield on starboard side!
  */
-function makeSeaGateMaterial(hullBlack: string): THREE.Material {
+function makeSeaGateMaterial(hullBlack: string, stackPbr?: PbrTexSet): THREE.Material {
   if (typeof document === 'undefined') {
-    return new THREE.MeshStandardMaterial({ color: hullBlack, roughness: 0.68, metalness: 0.35 });
+    return new THREE.MeshStandardMaterial({
+      color: hullBlack,
+      roughness: stackPbr ? 1.0 : 0.68,
+      metalness: 0.30,
+      ...(stackPbr ? { normalMap: stackPbr.normal, normalScale: new THREE.Vector2(0.36, 0.36), roughnessMap: stackPbr.roughness } : {}),
+    });
   }
   const c = document.createElement('canvas');
   c.width = 1024;
@@ -794,13 +1411,23 @@ function makeSeaGateMaterial(hullBlack: string): THREE.Material {
     g.fillStyle = hullBlack;
     g.fillRect(0, 0, c.width, c.height);
 
-    // Subtle steel plate weld seams:
-    g.strokeStyle = 'rgba(255,255,255,0.04)';
+    // Recessed perimeter steel bevel framing & subtle welded plate seams:
+    g.strokeStyle = 'rgba(0,0,0,0.42)';
+    g.lineWidth = 18;
+    g.strokeRect(9, 9, c.width - 18, c.height - 18);
+    g.strokeStyle = 'rgba(255,255,255,0.05)';
     g.lineWidth = 3;
     for (let x = 128; x < c.width; x += 128) {
       g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke();
     }
     g.beginPath(); g.moveTo(0, 192); g.lineTo(c.width, 192); g.stroke();
+
+    // Subtle dock-apron wear & lower-edge rust scuffing (03_heading_east.jpg & 09_stern_loading.jpg):
+    const wear = g.createLinearGradient(0, c.height - 90, 0, c.height);
+    wear.addColorStop(0.0, 'rgba(92, 54, 34, 0.0)');
+    wear.addColorStop(1.0, 'rgba(92, 54, 34, 0.34)');
+    g.fillStyle = wear;
+    g.fillRect(0, c.height - 90, c.width, 90);
 
     // Text centered slightly left of shield (03_heading_east.jpg & 09_stern_loading.jpg):
     const tx = 472;
@@ -844,11 +1471,12 @@ function makeSeaGateMaterial(hullBlack: string): THREE.Material {
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   return new THREE.MeshStandardMaterial({
     map: tex,
-    roughness: 0.68,
-    metalness: 0.28,
+    roughness: stackPbr ? 1.0 : 0.68,
+    metalness: 0.30,
+    ...(stackPbr ? { normalMap: stackPbr.normal, normalScale: new THREE.Vector2(0.36, 0.36), roughnessMap: stackPbr.roughness } : {}),
   });
 }
 
@@ -949,8 +1577,8 @@ function addPipeRailingSegment(
 function buildLoungeChair(whiteMat: THREE.Material, blueMat: THREE.Material): THREE.Group {
   const g = new THREE.Group();
   // Reclined blue canvas seat + backrest oriented facing bow (-Z), matching 34_bowfull.jpg:
-  const seat = box(0.66, 0.06, 1.15, blueMat, 0, 0.28, -0.12);
-  const back = box(0.66, 0.06, 0.72, blueMat, 0, 0.52, 0.58);
+  const seat = box(0.66, 0.06, 1.15, blueMat, 0, 0.28, -0.12, 0.45, 0.45);
+  const back = box(0.66, 0.06, 0.72, blueMat, 0, 0.52, 0.58, 0.45, 0.45);
   back.rotation.x = 0.62;
   // White side tubular frame rails & legs:
   for (const s of [-1, 1]) {
@@ -1000,6 +1628,7 @@ function buildLifeboatAndWelinDavits(
   const nZ = 14;
   const nA = 10;
   const pos: number[] = [];
+  const uvs: number[] = [];
   const idx: number[] = [];
   for (let i = 0; i <= nZ; i++) {
     const t = i / nZ; // 0..1 stern-to-bow
@@ -1008,10 +1637,12 @@ function buildLifeboatAndWelinDavits(
     const taper = Math.pow(Math.max(0, 1 - uz * uz), 0.58);
     const sheer = 0.24 * uz * uz;
     for (let j = 0; j <= nA; j++) {
-      const ang = lerp(-Math.PI / 2, Math.PI / 2, j / nA);
+      const fv = j / nA;
+      const ang = lerp(-Math.PI / 2, Math.PI / 2, fv);
       const x = boatX + Math.sin(ang) * boatHalfW * taper;
       const y = boatY + sheer - Math.cos(ang) * boatH * (0.62 + 0.38 * taper);
       pos.push(x, y, z);
+      uvs.push(t * 1.9, fv);
     }
   }
   const stride = nA + 1;
@@ -1027,11 +1658,10 @@ function buildLifeboatAndWelinDavits(
   }
   const hullGeo = new THREE.BufferGeometry();
   hullGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  hullGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   hullGeo.setIndex(idx);
   hullGeo.computeVertexNormals();
-  const hullMat = m.superWhite.clone();
-  hullMat.side = THREE.DoubleSide;
-  g.add(new THREE.Mesh(hullGeo, hullMat));
+  g.add(new THREE.Mesh(hullGeo, m.lifeboatWhite));
 
   // Gunwale fender + interior dark thwart/tarp shadow:
   const coverShape = new THREE.Shape();
@@ -1268,23 +1898,52 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   const hs = createBadgerHull(L, B, D, T);
   const { sL, sB, sD, halfL, halfB } = hs;
 
+  const pbr = createBadgerPbrSuite();
+  const stdPbr = (
+    color: string,
+    metalness: number,
+    set: PbrTexSet,
+    normalScale: number,
+    side: THREE.Side = THREE.FrontSide,
+  ) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      roughness: 1.0, // roughnessMap encodes calibrated physical roughness
+      metalness,
+      map: set.albedo,
+      normalMap: set.normal,
+      normalScale: new THREE.Vector2(normalScale, normalScale),
+      roughnessMap: set.roughness,
+      side,
+    });
+
   const m: BadgerMaterials = {
-    hullBlack: new THREE.MeshStandardMaterial({ color: pal.hullBlack, roughness: 0.62, metalness: 0.26 }),
-    matteBlack: new THREE.MeshStandardMaterial({ color: '#14171a', roughness: 0.78, metalness: 0.22 }),
-    bottomOxide: new THREE.MeshStandardMaterial({ color: pal.bottomOxide, roughness: 0.80, metalness: 0.14 }),
-    superWhite: new THREE.MeshStandardMaterial({ color: pal.superWhite, roughness: 0.50, metalness: 0.08 }),
-    stripeRed: new THREE.MeshStandardMaterial({ color: pal.stripeRed, roughness: 0.48, metalness: 0.10 }),
-    fasciaGray: new THREE.MeshStandardMaterial({ color: pal.fasciaGray, roughness: 0.62, metalness: 0.14 }),
-    deckCharcoal: new THREE.MeshStandardMaterial({ color: pal.deckCharcoal, roughness: 0.88, metalness: 0.08 }),
-    steelGray: new THREE.MeshStandardMaterial({ color: pal.steelGray, roughness: 0.64, metalness: 0.32 }),
-    darkSteel: new THREE.MeshStandardMaterial({ color: '#262b30', roughness: 0.56, metalness: 0.48 }),
-    glassDark: new THREE.MeshStandardMaterial({ color: pal.glassDark, roughness: 0.12, metalness: 0.78 }),
-    safetyOrange: new THREE.MeshStandardMaterial({ color: pal.safetyOrange, roughness: 0.48, metalness: 0.12 }),
-    propBronze: new THREE.MeshStandardMaterial({ color: pal.propBronze, roughness: 0.36, metalness: 0.72 }),
-    chairBlue: new THREE.MeshStandardMaterial({ color: pal.chairBlue, roughness: 0.72, metalness: 0.05 }),
+    hullBlack: stdPbr(pal.hullBlack, 0.26, pbr.hull, 0.62),
+    matteBlack: stdPbr('#1a1e23', 0.20, pbr.stack, 0.34),
+    bottomOxide: stdPbr(pal.bottomOxide, 0.14, pbr.hull, 0.38),
+    superWhite: stdPbr(pal.superWhite, 0.08, pbr.cabin, 0.15),
+    lifeboatWhite: stdPbr(pal.superWhite, 0.08, pbr.lifeboat, 0.38, THREE.DoubleSide),
+    stripeRed: stdPbr(pal.stripeRed, 0.10, pbr.cabin, 0.14),
+    fasciaGray: stdPbr(pal.fasciaGray, 0.14, pbr.cabin, 0.18),
+    deckCharcoal: stdPbr(pal.deckCharcoal, 0.08, pbr.deck, 0.48),
+    carDeckSteel: stdPbr('#4f5760', 0.36, pbr.carDeck, 0.55),
+    steelGray: stdPbr(pal.steelGray, 0.32, pbr.stack, 0.32),
+    darkSteel: stdPbr('#262b30', 0.48, pbr.stack, 0.32),
+    glassDark: new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: pbr.glass.albedo,
+      normalMap: pbr.glass.normal,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      roughnessMap: pbr.glass.roughness,
+      roughness: 1.0,
+      metalness: 0.68,
+    }),
+    safetyOrange: stdPbr(pal.safetyOrange, 0.12, pbr.lifeboat, 0.34),
+    propBronze: new THREE.MeshStandardMaterial({ color: pal.propBronze, roughness: 0.34, metalness: 0.74 }),
+    chairBlue: stdPbr(pal.chairBlue, 0.04, pbr.canvas, 0.45),
     recessDark: new THREE.MeshStandardMaterial({ color: pal.recessDark, roughness: 0.96, metalness: 0.02 }),
-    brass: new THREE.MeshStandardMaterial({ color: pal.brass, roughness: 0.35, metalness: 0.76 }),
-    anchorSteel: new THREE.MeshStandardMaterial({ color: '#453b34', roughness: 0.76, metalness: 0.50 }),
+    brass: new THREE.MeshStandardMaterial({ color: pal.brass, roughness: 0.34, metalness: 0.76 }),
+    anchorSteel: stdPbr('#4a3d33', 0.48, pbr.hull, 0.45),
     radarBlue: new THREE.MeshStandardMaterial({ color: '#1b64a8', roughness: 0.42, metalness: 0.25 }),
     wireRope: new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.55, metalness: 0.55 }),
     warmGlow: new THREE.MeshStandardMaterial({
@@ -1306,28 +1965,51 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   // ===========================================================================
   // 1. LOFTED BLACK STEEL HULL SHELL, BOOT-TOP, RUB-RAILS & HULL DETAILS
   //    Strictly split at z = 0 (foreGroup z <= 0, aftGroup z >= 0).
+  //    World-metric hull plate UVs (11.4 m x 6.0 m) align seamlessly across z = 0.
   // ===========================================================================
   const zForeHull = makeZSamples(-halfL, 0, 40);
   const zAftHull = makeZSamples(0, 62.56 * sL, 40);
   const bootTopY = -0.35 * sD;
 
   foreGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zForeHull, () => -T, () => bootTopY, 8, 0, true),
+    buildHullBand(hs, zForeHull, () => -T, () => bootTopY, 8, 0, true, 'both', 11.4, 6.0),
     m.bottomOxide,
   ));
   foreGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zForeHull, () => bootTopY, (z) => hs.cabinDeckY(z), 10, 0, false),
+    buildHullBand(hs, zForeHull, () => bootTopY, (z) => hs.cabinDeckY(z), 10, 0, false, 'both', 11.4, 6.0),
     m.hullBlack,
   ));
 
   aftGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zAftHull, () => -T, () => bootTopY, 8, 0, true),
+    buildHullBand(hs, zAftHull, () => -T, () => bootTopY, 8, 0, true, 'both', 11.4, 6.0),
     m.bottomOxide,
   ));
   aftGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zAftHull, () => bootTopY, (z) => hs.cabinDeckY(z), 10, 0, false),
+    buildHullBand(hs, zAftHull, () => bootTopY, (z) => hs.cabinDeckY(z), 10, 0, false, 'both', 11.4, 6.0),
     m.hullBlack,
   ));
+
+  // Real-photo weathering overlays (strictly split at z = 0!):
+  // 1) Longitudinal Ludington/Manitowoc slip-piling scuffs, mineral waterline haze & scupper drips:
+  const hullWeatherMat = makeBadgerHullWeatheringMaterial();
+  if (hullWeatherMat) {
+    foreGroup.add(new THREE.Mesh(
+      buildHullBand(hs, makeZSamples(-59.5 * sL, 0, 32), () => bootTopY, (z) => hs.cabinDeckY(z), 4, 0.030, false, 'both'),
+      hullWeatherMat,
+    ));
+    aftGroup.add(new THREE.Mesh(
+      buildHullBand(hs, makeZSamples(0, 58.0 * sL, 30), () => bootTopY, (z) => hs.cabinDeckY(z), 4, 0.030, false, 'both'),
+      hullWeatherMat,
+    ));
+  }
+  // 2) Iron-oxide rust & mud waterfalls weeping beneath both recessed bow anchor pockets:
+  const anchorRustMat = makeBadgerAnchorRustMaterial();
+  if (anchorRustMat) {
+    foreGroup.add(new THREE.Mesh(
+      buildHullBand(hs, makeZSamples(-58.8 * sL, -55.6 * sL, 12), () => bootTopY, () => 3.9 * sD, 4, 0.035, false, 'both'),
+      anchorRustMat,
+    ));
+  }
 
   // Heavy bow stem bar rounding (sharp icebreaker prow, 22_badger_spartan.jpg):
   const stemPts: THREE.Vector3[] = [];
@@ -1437,7 +2119,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   const zForeWhiteSolid = makeZSamples(-halfL, -43.0 * sL, 18);
   // Solid flared white bow band (z = -62.56..-43.0 m):
   foreGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zForeWhiteSolid, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 4, 0),
+    buildHullBand(hs, zForeWhiteSolid, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 4, 0, false, 'both', 6.0, 4.0),
     m.superWhite,
   ));
   // Bow round portholes/hawse vents & big oval mooring chock opening (37_amenities_boat.jpg, 07_2025_manitowoc.jpg):
@@ -1516,11 +2198,11 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
 
   // Inner cabin white bulkhead running along full promenade zone (split at z = 0):
   foreGroup.add(new THREE.Mesh(
-    buildHullBand(hs, makeZSamples(promZ0, 0, 20), (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 2, -innerRecessM),
+    buildHullBand(hs, makeZSamples(promZ0, 0, 20), (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 2, -innerRecessM, false, 'both', 6.0, 4.0),
     m.superWhite,
   ));
   aftGroup.add(new THREE.Mesh(
-    buildHullBand(hs, makeZSamples(0, promZ1, 4), (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 2, -innerRecessM),
+    buildHullBand(hs, makeZSamples(0, promZ1, 4), (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 2, -innerRecessM, false, 'both', 6.0, 4.0),
     m.superWhite,
   ));
   // Dark recessed promenade deck floor & soffit ceiling:
@@ -1537,7 +2219,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   for (const [zA, zB, parent] of [[promZ0, 0, foreGroup], [0, promZ1, aftGroup]] as const) {
     const zs = makeZSamples(zA, zB, Math.max(4, Math.round((zB - zA) / 2.2)));
     parent.add(new THREE.Mesh(
-      buildHullBand(hs, zs, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + 0.34 * sD, 1, 0),
+      buildHullBand(hs, zs, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + 0.34 * sD, 1, 0, false, 'both', 6.0, 4.0),
       m.superWhite,
     ));
     parent.add(new THREE.Mesh(
@@ -1548,6 +2230,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
         (z) => hs.cabinDeckY(z) + hs.whiteBandH(z),
         1,
         0,
+        false,
+        'both',
+        6.0,
+        4.0,
       ),
       m.superWhite,
     ));
@@ -1611,7 +2297,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   // Solid white aft salon/lounge band (z = +2.8..+57.3 m, aftGroup):
   const zAftWhite = makeZSamples(promZ1, 57.3 * sL, 30);
   aftGroup.add(new THREE.Mesh(
-    buildHullBand(hs, zAftWhite, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 4, 0),
+    buildHullBand(hs, zAftWhite, (z) => hs.cabinDeckY(z), (z) => hs.cabinDeckY(z) + hs.whiteBandH(z), 4, 0, false, 'both', 6.0, 4.0),
     m.superWhite,
   ));
 
@@ -1653,6 +2339,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       (z) => hs.cabinDeckY(z) + hs.whiteBandH(z) + hs.redStripeH,
       2,
       0.025,
+      false,
+      'both',
+      6.0,
+      4.0,
     ),
     m.stripeRed,
   ));
@@ -1664,6 +2354,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       (z) => hs.cabinDeckY(z) + hs.whiteBandH(z) + hs.redStripeH,
       2,
       0.025,
+      false,
+      'both',
+      6.0,
+      4.0,
     ),
     m.stripeRed,
   ));
@@ -1677,6 +2371,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       (z) => hs.sheerTopY(z),
       3,
       0.02,
+      false,
+      'both',
+      6.0,
+      4.0,
     ),
     m.fasciaGray,
   ));
@@ -1688,6 +2386,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       (z) => hs.sheerTopY(z),
       2,
       0.02,
+      false,
+      'both',
+      6.0,
+      4.0,
     ),
     m.fasciaGray,
   ));
@@ -1701,6 +2403,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
       (z) => hs.sheerTopY(z) + 0.22 * sD,
       1,
       0.04,
+      false,
+      'both',
+      6.0,
+      4.0,
     ),
     m.superWhite,
   ));
@@ -1808,10 +2514,10 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   const texasH = 2.95 * sD;
 
   // Lower white curved wall + black toe-kick + middle red belt + wide upper gray band (35_bow1.jpg):
-  buildCurvedFrontBand(texasHW, texasBackZ, texasApexZ, texasBaseY, texasBaseY + 0.22 * sD, 24, m.hullBlack, foreGroup, 1.45);
-  buildCurvedFrontBand(texasHW, texasBackZ, texasApexZ, texasBaseY + 0.22 * sD, texasBaseY + 1.88 * sD, 24, m.superWhite, foreGroup, 1.45);
-  buildCurvedFrontBand(texasHW + 0.03, texasBackZ, texasApexZ - 0.03, texasBaseY + 1.88 * sD, texasBaseY + 2.15 * sD, 24, m.stripeRed, foreGroup, 1.45);
-  buildCurvedFrontBand(texasHW + 0.02, texasBackZ, texasApexZ - 0.02, texasBaseY + 2.15 * sD, texasBaseY + texasH, 24, m.fasciaGray, foreGroup, 1.45);
+  buildCurvedFrontBand(texasHW, texasBackZ, texasApexZ, texasBaseY, texasBaseY + 0.22 * sD, 24, m.hullBlack, foreGroup, 1.45, 0, 11.4, 6.0);
+  buildCurvedFrontBand(texasHW, texasBackZ, texasApexZ, texasBaseY + 0.22 * sD, texasBaseY + 1.88 * sD, 24, m.superWhite, foreGroup, 1.45, 0, 6.0, 4.0);
+  buildCurvedFrontBand(texasHW + 0.03, texasBackZ, texasApexZ - 0.03, texasBaseY + 1.88 * sD, texasBaseY + 2.15 * sD, 24, m.stripeRed, foreGroup, 1.45, 0, 6.0, 4.0);
+  buildCurvedFrontBand(texasHW + 0.02, texasBackZ, texasApexZ - 0.02, texasBaseY + 2.15 * sD, texasBaseY + texasH, 24, m.fasciaGray, foreGroup, 1.45, 0, 6.0, 4.0);
   buildCurvedFrontCap(texasHW + 0.04, texasBackZ, texasApexZ, texasBaseY + texasH, 0.14 * sD, 24, m.superWhite, foreGroup, 1.45);
 
   // Two recessed vertical windows, bronze National Historic Landmark plaque & 2 black park benches on Texas front (35_bow1.jpg):
@@ -1883,11 +2589,11 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   }
 
   // Pilothouse curved outer sill, header & 17-pane wraparound dark windows (35_bow1.jpg):
-  buildCurvedFrontBand(phHW, phBackZ, phApexZ, phY, phY + 1.05 * sD, 28, m.superWhite, foreGroup, 1.85);
+  buildCurvedFrontBand(phHW, phBackZ, phApexZ, phY, phY + 1.05 * sD, 28, m.superWhite, foreGroup, 1.85, 0, 6.0, 4.0);
   // Recessed dark wraparound glass core slightly inset from mullions:
   buildCurvedFrontBand(phHW - 0.14 * sB, phBackZ, phApexZ + 0.14 * sL, phY + 1.05 * sD, phY + 2.28 * sD, 28, m.glassDark, foreGroup, 1.85, 0.10 * sB);
   // Upper white header fascia around curved pilothouse:
-  buildCurvedFrontBand(phHW - 0.08 * sB, phBackZ, phApexZ + 0.08 * sL, phY + 2.28 * sD, phY + phH, 28, m.superWhite, foreGroup, 1.85);
+  buildCurvedFrontBand(phHW - 0.08 * sB, phBackZ, phApexZ + 0.08 * sL, phY + 2.28 * sD, phY + phH, 28, m.superWhite, foreGroup, 1.85, 0, 6.0, 4.0);
   // 18 crisp white vertical mullions separating 17 authentic panoramic front windows:
   for (let i = 0; i <= 17; i++) {
     const t = i / 17;
@@ -2092,7 +2798,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   const fZfTop = -5.65 * sL; // slight sleek forward taper & aft rake
   const fZaTop = 3.15 * sL;
 
-  const lmcMat = makeLmcFunnelMaterial('#181b1f', pal.stripeRed);
+  const lmcMat = makeLmcFunnelMaterial('#181b1f', pal.stripeRed, pbr.stack);
 
   /** Builds a watertight funnel half strictly bounded to `[zLo, zHi]` with continuous flank UVs. */
   const buildFunnelHalf = (zSplit: 'fore' | 'aft'): THREE.Group => {
@@ -2357,7 +3063,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   const bayDepth = bayBackZ - bayFrontZ;
 
   // Interior car-deck floor & solid lower stern counter hull apron closing off underside (zero gap!):
-  aftGroup.add(box(bayHalfW * 2 + 1.8, 0.34, bayDepth, m.steelGray, 0, hs.carDeckY - 0.34, (bayFrontZ + bayBackZ) * 0.5));
+  aftGroup.add(box(bayHalfW * 2 + 1.8, 0.34, bayDepth, m.carDeckSteel, 0, hs.carDeckY - 0.34, (bayFrontZ + bayBackZ) * 0.5, 6.0, 6.0));
   // Lower solid stern counter apron from waterline up to car-deck floor, closing transom seamlessly:
   aftGroup.add(box(bayHalfW * 2 + 3.2, hs.carDeckY - 0.2, 8.6 * sL, m.hullBlack, 0, 0.0, 56.8 * sL));
   aftGroup.add(box(bayHalfW * 2 + 2.4, hs.carDeckY * 0.72, 3.6 * sL, m.hullBlack, 0, hs.carDeckY * 0.18, 60.75 * sL));
@@ -2391,6 +3097,13 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
     if (side > 0) wingGeo.translate(bayHalfW + wingThickness, 0, 0);
     else wingGeo.translate(-bayHalfW, 0, 0);
     wingGeo.computeVertexNormals();
+    const wUv = wingGeo.getAttribute('uv');
+    if (wUv) {
+      for (let i = 0; i < wUv.count; i++) {
+        wUv.setXY(i, wUv.getX(i) / 11.4, wUv.getY(i) / 6.0);
+      }
+      wUv.needsUpdate = true;
+    }
     aftGroup.add(new THREE.Mesh(wingGeo, m.hullBlack));
     // Solid inner side wall extending deeper into dark car-deck recess:
     aftGroup.add(box(wingThickness, yHi - hs.carDeckY, 6.2 * sL, m.recessDark, side * (bayHalfW + wingThickness * 0.5), hs.carDeckY, 50.2 * sL));
@@ -2420,7 +3133,7 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
   seaGatePivot.name = 'SternSeaGatePivot';
   seaGatePivot.position.set(0, gatePivotY, gatePivotZ);
 
-  const seaGateMat = makeSeaGateMaterial(pal.hullBlack);
+  const seaGateMat = makeSeaGateMaterial(pal.hullBlack, pbr.stack);
   const gateLeaf = new THREE.Mesh(
     new THREE.BoxGeometry(gateW, gateH, 0.34),
     [m.hullBlack, m.hullBlack, m.hullBlack, m.hullBlack, seaGateMat, m.darkSteel],
@@ -2591,8 +3304,12 @@ export function createSsBadger(options: SsBadgerOptions = {}): THREE.Group {
         const arr = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mt of arr) {
           mats.add(mt);
-          const basic = mt as THREE.MeshBasicMaterial;
-          if (basic.map) texs.add(basic.map);
+          const std = mt as THREE.MeshStandardMaterial;
+          if (std.map) texs.add(std.map);
+          if (std.normalMap) texs.add(std.normalMap);
+          if (std.roughnessMap) texs.add(std.roughnessMap);
+          if (std.bumpMap) texs.add(std.bumpMap);
+          if (std.emissiveMap) texs.add(std.emissiveMap);
         }
       }
     });

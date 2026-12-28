@@ -84,6 +84,34 @@ describe('SS Badger (1953 Christy Corp. Hull No. 370 · real-photo model)', () =
     assertSplit(parts.foreGroup, -1);
     assertSplit(parts.aftGroup, 1);
 
+    // Every textured PBR mesh must carry valid finite UVs and paired normal/roughness maps on core surfaces:
+    let normalMappedCount = 0;
+    let roughMappedCount = 0;
+    let albedoMappedCount = 0;
+    ship.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const hasTex = mats.some((mt) => {
+        const s = mt as THREE.MeshStandardMaterial;
+        if (s.map) albedoMappedCount++;
+        if (s.normalMap) normalMappedCount++;
+        if (s.roughnessMap) roughMappedCount++;
+        return Boolean(s.map || s.normalMap || s.roughnessMap);
+      });
+      if (hasTex) {
+        const uv = mesh.geometry.getAttribute('uv');
+        expect(uv).toBeDefined();
+        expect(uv.count).toBeGreaterThan(0);
+        for (let i = 0; i < uv.count; i++) {
+          expect(Number.isFinite(uv.getX(i)) && Number.isFinite(uv.getY(i))).toBe(true);
+        }
+      }
+    });
+    expect(albedoMappedCount).toBeGreaterThan(50);
+    expect(normalMappedCount).toBeGreaterThan(50);
+    expect(roughMappedCount).toBeGreaterThan(50);
+
     const box = new THREE.Box3().setFromObject(ship);
     const size = box.getSize(new THREE.Vector3());
     expect(size.x).toBeGreaterThan(18.0);
