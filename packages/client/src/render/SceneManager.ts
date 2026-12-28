@@ -1021,6 +1021,31 @@ export class SceneManager {
         if (tregParts.fwdRadar) tregParts.fwdRadar.rotation.y += realDt * 1.85;
       }
 
+      const markVParts = g.userData.markV as
+        | {
+            primaryRadar?: THREE.Object3D;
+            impellers?: THREE.Object3D[];
+            mastFlag?: THREE.Object3D;
+            setReverseBucket?: (amount: number | [number, number]) => void;
+          }
+        | undefined;
+      if (markVParts && !v.damage.isSunk) {
+        const rpm0 = v.rpm[0] ?? 0;
+        const rpm1 = v.rpm[1] ?? rpm0;
+        if (markVParts.primaryRadar) markVParts.primaryRadar.rotation.y += realDt * 2.1;
+        if (markVParts.impellers?.[0]) markVParts.impellers[0].rotation.z -= ((rpm0 * Math.PI * 2) / 60) * realDt * 0.15;
+        if (markVParts.impellers?.[1]) markVParts.impellers[1].rotation.z += ((rpm1 * Math.PI * 2) / 60) * realDt * 0.15;
+        if (markVParts.setReverseBucket) {
+          const rev0 = THREE.MathUtils.clamp((-rpm0 - 40) / 380, 0, 1);
+          const rev1 = THREE.MathUtils.clamp((-rpm1 - 40) / 380, 0, 1);
+          markVParts.setReverseBucket([rev0, rev1]);
+        }
+        if (markVParts.mastFlag) {
+          const speedBoost = THREE.MathUtils.clamp(Math.abs(v.sog ?? 0) / 20, 0, 1);
+          markVParts.mastFlag.rotation.y = Math.sin(performance.now() * (0.006 + speedBoost * 0.008)) * (0.06 + speedBoost * 0.07);
+        }
+      }
+
       if (v.damage.isBroken) {
         const f = v.damage.floodFraction;
         const angle = 0.22 + 0.26 * f;

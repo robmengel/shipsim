@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefinition';
 
-import { buildMarkVMesh } from './MarkVMesh';
+import { buildMarkVMesh, createMarkV, type MarkVParts } from './MarkVMesh';
 import { NavLightRig, createStandardNavLightDefs } from './NavLights';
 import { SearchlightRig, WhistlePuffRig } from './SearchlightRig';
 import {
@@ -40,12 +40,14 @@ export {
   createUssSilversides,
   createSsBadger,
   createPaulRTregurtha,
+  createMarkV,
   type VesselMeshInfo,
   type EdmundFitzgeraldParts,
   type WilfredSykesParts,
   type UssSilversidesParts,
   type SsBadgerParts,
   type TregurthaParts,
+  type MarkVParts,
 };
 
 interface VesselMeshInfo {
@@ -199,7 +201,7 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
   const deckY = Math.max(1.0, D - T);
   const eye = info.bridgeEye;
   const isBarge = style === 'barge';
-  const isPlaning = style === 'mark-v' || def.id === 'clair-runner';
+  const isPlaning = style === 'mark-v';
   const isTug = style === 'tug';
   const isSub = style === 'silversides';
 
@@ -285,6 +287,26 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
     const puffGroup = eq.whistleOrigin.z < 0 ? info.foreGroup : info.aftGroup;
     info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 1.0);
     info.whistlePuff = new WhistlePuffRig(eq.whistleOrigin.clone(), puffGroup, 1.05);
+    return info;
+  }
+
+  const markVParts = info.group.userData.markV as MarkVParts | undefined;
+  if (markVParts) {
+    const eq = markVParts.equipment;
+    const defs = createStandardNavLightDefs({
+      beamM: eq.sideSpanM / 0.96,
+      lengthM: L,
+      sideZ: eq.sideZ,
+      sideY: eq.sideY,
+      mastForeY: eq.mastForeY,
+      mastForeZ: eq.mastForeZ,
+      sternY: eq.sternY,
+      sternZ: eq.sternZ,
+    });
+    info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+    const slGroup = eq.searchlightOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 0.48);
+    info.whistlePuff = null;
     return info;
   }
 

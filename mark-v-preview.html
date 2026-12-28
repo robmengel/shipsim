@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>US Navy Mark V SOC — Geometry & PBR Preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #9db0c4; font-family: system-ui, sans-serif; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; max-width: calc(100vw - 20px); }
+      button { padding: 5px 9px; border: 0; border-radius: 5px; background: #1d2731; color: #eef; cursor: pointer; font-size: 12px; }
+      button.active { background: #de4e1e; }
+      button.toggle { background: #364552; }
+      button.toggle.on { background: #2c6d4e; }
+      label.ctrl { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 5px; background: #1d2731; color: #eef; font-size: 12px; }
+      label.ctrl input { width: 100px; accent-color: #de4e1e; }
+    </style>
+  </head>
+  <body>
+    <div id="ui"></div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+      import { createMarkV } from '/packages/client/src/render/vessels/MarkVMesh.ts';
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#b4c4d4');
+      scene.add(new THREE.HemisphereLight('#eef5fc', '#464d54', 1.75));
+      const sun = new THREE.DirectionalLight('#fff5e4', 2.45);
+      sun.position.set(22, 26, -18);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.03;
+      scene.add(sun);
+      const fill = new THREE.DirectionalLight('#b9d2ee', 1.05);
+      fill.position.set(-24, 12, 20);
+      scene.add(fill);
+      const bounce = new THREE.DirectionalLight('#a8c0d8', 0.72);
+      bounce.position.set(14, -10, 24);
+      scene.add(bounce);
+
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(400, 400),
+        new THREE.MeshStandardMaterial({ color: '#355167', roughness: 0.48, metalness: 0.08, transparent: true, opacity: 0.84 }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      scene.add(water);
+
+      const params = new URLSearchParams(location.search);
+      const wParam = parseFloat(params.get('w') ?? '68');
+      const initialW = Number.isFinite(wParam) ? Math.max(0, Math.min(100, wParam)) : 68;
+      const boat = createMarkV({ weathering: initialW / 100, camo: 1.0 });
+      scene.add(boat);
+      const parts = boat.userData.markV;
+
+      const camera = new THREE.PerspectiveCamera(34, innerWidth / innerHeight, 0.1, 800);
+      const controls = new OrbitControls(camera, renderer.domElement);
+
+      const views = {
+        'Stbd Bow 3/4 (Bandito)': { pos: [14.5, 4.2, -19.5], target: [0, 1.8, -1.5], fov: 32 },
+        'Port Broadside (Liberty)': { pos: [-29.0, 3.0, 0.0], target: [0, 1.8, 0.0], fov: 32 },
+        'Stbd Stern 3/4 (ScanEagle)': { pos: [14.5, 4.6, 20.5], target: [0, 1.6, 3.5], fov: 32 },
+        'Dead Ahead Bow (C-5)': { pos: [0.6, 2.2, -20.5], target: [0, 1.4, -3.5], fov: 30, hideWater: true },
+        'Cockpit & Helm Close': { pos: [4.2, 3.1, -0.4], target: [0, 2.35, -2.5], fov: 46 },
+        'Aft Weapons & CRRC Close': { pos: [7.6, 4.2, 6.2], target: [0, 1.9, 6.5], fov: 42 },
+        'A-Frame Mast & FLIR Close': { pos: [5.4, 4.9, -2.2], target: [0, 4.4, 1.4], fov: 38 },
+        'Drydock Underbody & Waterjets': { pos: [5.8, -1.1, 17.6], target: [0, -0.35, 11.4], fov: 36, hideWater: true },
+        'Aerial Top-Down': { pos: [2.0, 28.0, 2.0], target: [0, 0.5, 0.0], fov: 40 },
+        'Bridge View': { pos: [parts.bridgeEye.x, parts.bridgeEye.y, parts.bridgeEye.z], target: [0, 2.1, -18.0], fov: 62 },
+      };
+
+      const ui = document.getElementById('ui');
+      let camoOn = true;
+      let bucketsDown = false;
+      let steerState = 0; // 0 center, 1 stbd, -1 port
+
+      function setView(name) {
+        const v = views[name];
+        if (!v) return;
+        camera.position.set(...v.pos);
+        controls.target.set(...v.target);
+        camera.fov = v.fov ?? 34;
+        camera.updateProjectionMatrix();
+        controls.update();
+        if (typeof v.hideWater === 'boolean') water.visible = !v.hideWater;
+        else water.visible = true;
+        [...ui.querySelectorAll('button.view-btn')].forEach((b) => b.classList.toggle('active', b.textContent === name));
+      }
+
+      for (const name of Object.keys(views)) {
+        const b = document.createElement('button');
+        b.className = 'view-btn';
+        b.textContent = name;
+        b.onclick = () => setView(name);
+        ui.appendChild(b);
+      }
+
+      const wLabel = document.createElement('label');
+      wLabel.className = 'ctrl';
+      const wText = document.createElement('span');
+      wText.textContent = `Weathering ${Math.round(initialW)}%`;
+      const wSlider = document.createElement('input');
+      wSlider.type = 'range';
+      wSlider.min = '0';
+      wSlider.max = '100';
+      wSlider.value = String(Math.round(initialW));
+      wSlider.oninput = () => {
+        const val = Number(wSlider.value);
+        wText.textContent = `Weathering ${val}%`;
+        parts.setWeathering(val / 100);
+      };
+      wLabel.append(wText, wSlider);
+      ui.appendChild(wLabel);
+
+      const camoBtn = document.createElement('button');
+      camoBtn.className = 'toggle on';
+      camoBtn.textContent = 'Toggle Splinter Camo';
+      camoBtn.onclick = () => {
+        camoOn = !camoOn;
+        camoBtn.classList.toggle('on', camoOn);
+        parts.setCamo(camoOn ? 1 : 0);
+      };
+      ui.appendChild(camoBtn);
+
+      const bucketBtn = document.createElement('button');
+      bucketBtn.className = 'toggle';
+      bucketBtn.textContent = 'Toggle Astern Buckets';
+      bucketBtn.onclick = () => {
+        bucketsDown = !bucketsDown;
+        bucketBtn.classList.toggle('on', bucketsDown);
+        parts.setReverseBucket(bucketsDown ? 1 : 0);
+      };
+      ui.appendChild(bucketBtn);
+
+      const steerBtn = document.createElement('button');
+      steerBtn.className = 'toggle';
+      steerBtn.textContent = 'Steer Jets: Center';
+      steerBtn.onclick = () => {
+        steerState = steerState === 0 ? 1 : steerState === 1 ? -1 : 0;
+        const ang = steerState * 0.45;
+        parts.rudders.forEach((r) => (r.rotation.y = ang));
+        steerBtn.textContent = `Steer Jets: ${steerState === 0 ? 'Center' : steerState > 0 ? 'Stbd' : 'Port'}`;
+      };
+      ui.appendChild(steerBtn);
+
+      const waterBtn = document.createElement('button');
+      waterBtn.className = 'toggle';
+      waterBtn.textContent = 'Toggle Water/Drydock';
+      waterBtn.onclick = () => {
+        water.visible = !water.visible;
+      };
+      ui.appendChild(waterBtn);
+
+      const hashIdx = parseInt(location.hash.slice(1), 10);
+      setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
+      if (Number.isFinite(hashIdx)) ui.style.display = 'none';
+
+      window.setView = setView;
+      window.setWeathering = (pct) => {
+        wSlider.value = String(pct);
+        wText.textContent = `Weathering ${Math.round(pct)}%`;
+        parts.setWeathering(pct / 100);
+      };
+      window.setCamo = (val) => {
+        camoOn = Boolean(val);
+        camoBtn.classList.toggle('on', camoOn);
+        parts.setCamo(camoOn ? 1 : 0);
+      };
+      window.setReverseBucket = (val) => {
+        bucketsDown = Number(val) > 0.5;
+        bucketBtn.classList.toggle('on', bucketsDown);
+        parts.setReverseBucket(Number(val));
+      };
+
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      let last = performance.now();
+      renderer.setAnimationLoop((now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        parts.primaryRadar.rotation.y += dt * 2.1;
+        parts.mastFlag.rotation.y = Math.sin(now * 0.005) * 0.08;
+        parts.impellers[0].rotation.z -= dt * 8.0;
+        parts.impellers[1].rotation.z += dt * 8.0;
+        controls.update();
+        renderer.render(scene, camera);
+      });
+    </script>
+  </body>
+</html>

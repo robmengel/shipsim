@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildVesselMesh } from '../../packages/client/src/render/vessels/VesselMesh';
+import { buildVesselMesh, createMarkV, type MarkVParts } from '../../packages/client/src/render/vessels/VesselMesh';
 import { DEG, KNOT } from '@shipsim/sim-core/shared/units';
 import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
 import { computePlaningState, computeVesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
@@ -24,6 +24,38 @@ function runVessel(v: Vessel, seconds: number, env?: Environment, geo?: Geo): vo
   for (let i = 0; i < steps; i++) {
     v.step(DT, geo, null, env, i * DT);
   }
+}
+
+/** Every vertex must be finite and lie on the correct side of the z = 0 midship break. */
+function assertSplit(group: THREE.Object3D, sign: -1 | 1): void {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+  const inst = new THREE.Matrix4();
+  const fin = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+  group.traverse((o) => {
+    const mesh = o as THREE.Mesh | THREE.LineSegments;
+    if (!(mesh as THREE.Mesh).isMesh && !(mesh as THREE.LineSegments).isLineSegments) return;
+    if (!mesh.geometry) return;
+    const pos = mesh.geometry.getAttribute('position');
+    if (!pos || pos.count === 0) return;
+    rel.multiplyMatrices(inv, mesh.matrixWorld);
+    const im = mesh as THREE.InstancedMesh;
+    const n = im.isInstancedMesh ? im.count : 1;
+    for (let k = 0; k < n; k++) {
+      if (im.isInstancedMesh) {
+        im.getMatrixAt(k, inst);
+        fin.multiplyMatrices(rel, inst);
+      } else fin.copy(rel);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(fin);
+        expect(Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)).toBe(true);
+        if (sign < 0) expect(v.z).toBeLessThanOrEqual(0.05);
+        else expect(v.z).toBeGreaterThanOrEqual(-0.05);
+      }
+    }
+  });
 }
 
 describe('US Navy Mark V SOC (82 ft · 50 kt Planing Hull)', () => {
@@ -209,5 +241,95 @@ describe('US Navy Mark V SOC (82 ft · 50 kt Planing Hull)', () => {
     expect(size.z).toBeLessThan(27.0);
     expect(size.x).toBeGreaterThan(5.0);
     expect(size.x).toBeLessThan(6.0);
+    expect(meshInfo.navLights).toBeTruthy();
+    expect(meshInfo.searchlight).toBeTruthy();
+    expect(meshInfo.whistlePuff).toBeNull();
+    (meshInfo.group.userData.markV as MarkVParts).dispose();
+  });
+
+  it('builds photo-accurate high-fidelity mesh strictly split at z = 0 with PBR maps, splinter camo shader, and articulated waterjets', () => {
+    const boat = createMarkV({ weathering: 0, camo: 0 });
+    const parts = boat.userData.markV as MarkVParts;
+    expect(parts).toBeDefined();
+    expect(parts.rudders).toHaveLength(2);
+    expect(parts.impellers).toHaveLength(2);
+    expect(parts.reversingBuckets).toHaveLength(2);
+    expect(parts.primaryRadar.children.length).toBeGreaterThan(0);
+    expect(parts.flirTurret.children.length).toBeGreaterThan(0);
+
+    assertSplit(parts.foreGroup, -1);
+    assertSplit(parts.aftGroup, 1);
+
+    const box = new THREE.Box3().setFromObject(boat);
+    const size = box.getSize(new THREE.Vector3());
+    expect(size.x).toBeGreaterThan(5.0);
+    expect(size.x).toBeLessThan(6.0);
+    expect(size.z).toBeGreaterThan(24.5);
+    expect(size.z).toBeLessThan(27.0);
+    expect(box.min.y).toBeCloseTo(-1.3, 1);
+    expect(box.max.y).toBeGreaterThan(5.4);
+
+    // Reversing bucket articulation
+    const upRot = parts.reversingBuckets[0]!.rotation.x;
+    parts.setReverseBucket(1);
+    const downRot = parts.reversingBuckets[0]!.rotation.x;
+    expect(Math.abs(downRot - upRot)).toBeGreaterThan(0.6);
+    parts.setReverseBucket(0);
+    expect(parts.reversingBuckets[0]!.rotation.x).toBeCloseTo(upRot, 5);
+
+    const texturedMats = new Set<THREE.MeshStandardMaterial>();
+    let uvMeshCount = 0;
+    let shaderMeshCount = 0;
+    boat.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const raw of mats) {
+        const mat = raw as THREE.MeshStandardMaterial;
+        if (mat && mat.normalMap && mat.roughnessMap) {
+          texturedMats.add(mat);
+          const uv = mesh.geometry.getAttribute('uv');
+          expect(uv, `missing uv on mesh with color #${mat.color.getHexString()}`).toBeTruthy();
+          for (let i = 0; i < uv.count; i++) {
+            expect(Number.isFinite(uv.getX(i)) && Number.isFinite(uv.getY(i))).toBe(true);
+          }
+          uvMeshCount++;
+        }
+        if (mat && mat.userData?.markVWeatherShader === true) {
+          expect(typeof mat.customProgramCacheKey).toBe('function');
+          expect(mat.customProgramCacheKey()).toBeTruthy();
+          const pos = mesh.geometry.getAttribute('position');
+          const shipPos = mesh.geometry.getAttribute('aShipPos');
+          const shipNorm = mesh.geometry.getAttribute('aShipNorm');
+          expect(shipPos).toBeDefined();
+          expect(shipNorm).toBeDefined();
+          expect(shipPos.count).toBe(pos.count);
+          expect(shipNorm.count).toBe(pos.count);
+          for (let i = 0; i < shipPos.count; i++) {
+            expect(Number.isFinite(shipPos.getX(i)) && Number.isFinite(shipPos.getY(i)) && Number.isFinite(shipPos.getZ(i))).toBe(true);
+            expect(Number.isFinite(shipNorm.getX(i)) && Number.isFinite(shipNorm.getY(i)) && Number.isFinite(shipNorm.getZ(i))).toBe(true);
+          }
+          shaderMeshCount++;
+        }
+      }
+    });
+    expect(uvMeshCount).toBeGreaterThan(80);
+    expect(texturedMats.size).toBeGreaterThanOrEqual(6);
+    expect(shaderMeshCount).toBeGreaterThan(20);
+
+    const before = new Map<THREE.MeshStandardMaterial, { r: number; n: number }>();
+    for (const mat of texturedMats) {
+      before.set(mat, { r: mat.roughness, n: mat.normalScale.x });
+    }
+    parts.setWeathering(1);
+    for (const mat of texturedMats) {
+      const b = before.get(mat)!;
+      expect(mat.roughness).toBeGreaterThan(b.r);
+      expect(mat.normalScale.x).toBeGreaterThan(b.n);
+    }
+
+    parts.setCamo(1);
+    parts.setCamo(0);
+    parts.dispose();
   });
 });
