@@ -55,9 +55,24 @@ export class ShorelineChunkStreamer<TParsed> {
   private lastCheckZ = Number.NaN;
   private lastCamX = Number.NaN;
   private lastCamZ = Number.NaN;
+  private revision = 0;
 
   constructor(private readonly opts: ShorelineChunkStreamerOptions<TParsed>) {
     this.group.name = opts.groupName;
+  }
+
+  getLoadedRevision(): number {
+    return this.revision;
+  }
+
+  getLoadedParsedChunks(): ReadonlyArray<{ key: string; east: number; north: number; parsed: TParsed }> {
+    const out: Array<{ key: string; east: number; north: number; parsed: TParsed }> = [];
+    for (const entry of this.entries) {
+      if (entry.loaded && entry.parsed !== null) {
+        out.push({ key: entry.key, east: entry.east, north: entry.north, parsed: entry.parsed });
+      }
+    }
+    return out;
   }
 
   setLake(_lake: LakeId, geo: Geo, baseUrl: string | null): void {
@@ -114,6 +129,7 @@ export class ShorelineChunkStreamer<TParsed> {
         this.group.add(obj);
       }
     }
+    this.revision++;
   }
 
   setWaterLevel(waterLevelM: number): void {
@@ -145,6 +161,7 @@ export class ShorelineChunkStreamer<TParsed> {
     for (const entry of this.entries) {
       const dist = Math.hypot(entry.east - camEast, entry.north - camNorth);
       if (dist > this.opts.unloadRadiusM) {
+        const hadEntry = entry.loaded || entry.object !== null || entry.parsed !== null;
         if (entry.object) {
           this.group.remove(entry.object);
           disposeObjectGeometries(entry.object);
@@ -152,6 +169,7 @@ export class ShorelineChunkStreamer<TParsed> {
         }
         entry.parsed = null;
         entry.loaded = false;
+        if (hadEntry) this.revision++;
         continue;
       }
       if (dist <= this.opts.loadRadiusM && !entry.loaded && !this.inFlight.has(entry.key)) {
@@ -189,6 +207,7 @@ export class ShorelineChunkStreamer<TParsed> {
             obj.name = `${this.opts.meshPrefix}-${key}`;
             this.group.add(obj);
           }
+          this.revision++;
         })
         .catch(() => {})
         .finally(() => {
@@ -213,6 +232,7 @@ export class ShorelineChunkStreamer<TParsed> {
       entry.loaded = false;
     }
     this.group.clear();
+    this.revision++;
   }
 
   dispose(): void {

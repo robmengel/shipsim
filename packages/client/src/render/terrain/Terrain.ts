@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import { GLSL_GRASS_BIOME_PARS } from './GrassBiome';
 import type { PolygonMask, ShorelineClip } from './ShorelineClip';
 import { TerrainDraper } from './TerrainDraper';
 
@@ -93,51 +94,154 @@ export function applyOrganicGrain(
   material: THREE.MeshStandardMaterial,
   amplitude = 0.1,
 ): THREE.MeshStandardMaterial {
-  material.customProgramCacheKey = () => `shipsim-grain-${amplitude.toFixed(2)}`;
+  material.customProgramCacheKey = () => `shipsim-terrain-grain-v2-${amplitude.toFixed(2)}`;
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vGrainPos;`,
+        varying vec3 vGrainPos;
+        varying float vWorldNormY;
+        varying vec3 vViewEast;
+        varying vec3 vViewSouth;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vGrainPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        vGrainPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vec3 wn = mat3(modelMatrix) * objectNormal;
+        float wnLen = length(wn);
+        vWorldNormY = wnLen > 1e-4 ? wn.y / wnLen : 1.0;
+        vViewEast = (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+        vViewSouth = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vGrainPos;
-        float sgHash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-        }
-        float sgNoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(sgHash(i), sgHash(i + vec2(1.0, 0.0)), u.x),
-            mix(sgHash(i + vec2(0.0, 1.0)), sgHash(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
-        }`,
+        varying float vWorldNormY;
+        varying vec3 vViewEast;
+        varying vec3 vViewSouth;
+        ${GLSL_GRASS_BIOME_PARS}`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        vec2 tgSlopeXZ = vec2(0.0);
+        float tgRoughDelta = 0.0;
+        float tgVegMask = 0.0;
+        float tgDryness = 0.35;
         if (vGrainPos.y > -0.15) {
           vec2 gp = vGrainPos.xz;
           vec2 gfw = max(fwidth(gp), vec2(0.01));
-          float gFade = 1.0 - smoothstep(0.6, 2.8, max(gfw.x, gfw.y));
-          float gn = 0.65 * sgNoise(gp * 0.045) + 0.35 * sgNoise(gp * 0.28) * gFade + 0.35 * 0.5 * (1.0 - gFade);
-          diffuseColor.rgb *= 1.0 + (gn - 0.5) * ${amplitude.toFixed(3)};
+          float gPx = max(gfw.x, gfw.y);
+          float gDetailFade = 1.0 - smoothstep(0.6, 2.8, gPx);
+          float gBladeFade = 1.0 - smoothstep(0.16, 0.85, gPx);
+
+          float gDom = diffuseColor.g - max(diffuseColor.r * 0.94, diffuseColor.b * 1.05);
+          tgVegMask = smoothstep(0.015, 0.085, gDom)
+            * smoothstep(0.72, 0.90, vWorldNormY)
+            * smoothstep(-0.05, 0.22, vGrainPos.y);
+          float tgCliffMask = (1.0 - smoothstep(0.80, 0.96, vWorldNormY))
+            * smoothstep(1.8, 5.0, vGrainPos.y);
+          float tgSandMask = (1.0 - tgVegMask) * (1.0 - tgCliffMask)
+            * smoothstep(-0.10, 0.12, vGrainPos.y)
+            * smoothstep(2.4, 0.7, vGrainPos.y);
+
+          if (tgVegMask > 0.001) {
+            float gStr = tgVegMask * clamp(${amplitude.toFixed(3)} * 10.0, 0.5, 1.35);
+            vec2 gSlope = vec2(0.0);
+            float gRough = 0.0;
+            float gDry = 0.35;
+            vec3 grassRgb = gbEvaluateGrass(gp, diffuseColor.rgb, gDetailFade, gBladeFade, gStr, gSlope, gRough, gDry);
+            diffuseColor.rgb = mix(diffuseColor.rgb, grassRgb, tgVegMask);
+            tgSlopeXZ += gSlope;
+            tgRoughDelta += gRough * tgVegMask;
+            tgDryness = gDry;
+          }
+
+          if (tgSandMask > 0.001) {
+            float wetShore = smoothstep(0.0, 0.45, vGrainPos.y);
+            float sRipple = sin(gp.x * 0.42 + gp.y * 0.28 + gbNoise(gp * 0.09) * 3.8);
+            float sPebble = gbNoise(gp * 1.15) * 0.55 + gbNoise(gp * 2.9 + vec2(4.1, -7.2)) * 0.45;
+            diffuseColor.rgb *= mix(0.68, 1.0, wetShore);
+            diffuseColor.rgb *= 1.0 + (sRipple * 0.035 + (sPebble - 0.5) * 0.14) * gDetailFade * tgSandMask;
+            tgSlopeXZ += vec2(
+              cos(gp.x * 0.42 + gp.y * 0.28) * 0.035,
+              cos(gp.x * 0.42 + gp.y * 0.28) * 0.022
+            ) * gBladeFade * tgSandMask;
+            tgRoughDelta += mix(-0.34, 0.04, wetShore) * tgSandMask;
+          }
+
+          if (tgCliffMask > 0.001) {
+            float strata = sin(vGrainPos.y * 1.65 + gbNoise(gp * 0.08) * 3.0);
+            float fissure = gbNoise(vec2(gp.x * 0.22 + gp.y * 0.14, vGrainPos.y * 0.35));
+            diffuseColor.rgb *= 1.0 + (strata * 0.085 + (fissure - 0.5) * 0.18) * tgCliffMask;
+            float fdx = gbNoise(vec2(gp.x * 0.22 + gp.y * 0.14 + 0.18, vGrainPos.y * 0.35)) - fissure;
+            float fdz = gbNoise(vec2(gp.x * 0.22 + gp.y * 0.14, vGrainPos.y * 0.35 + 0.18)) - fissure;
+            tgSlopeXZ += vec2(fdx, fdz) * 1.15 * tgCliffMask;
+          }
+
+          float minMask = 1.0 - tgVegMask;
+          if (minMask > 0.001) {
+            float gn = 0.62 * gbRotFbm(gp * 0.045) + 0.38 * mix(0.5, gbNoise(gp * 0.28), gDetailFade);
+            diffuseColor.rgb *= 1.0 + (gn - 0.5) * ${amplitude.toFixed(3)} * minMask;
+          }
+        }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + tgRoughDelta, 0.28, 1.0);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (dot(tgSlopeXZ, tgSlopeXZ) > 1e-6) {
+          normal = normalize(normal - tgSlopeXZ.x * vViewEast - tgSlopeXZ.y * vViewSouth);
+        }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        if (tgVegMask > 0.01) {
+          totalEmissiveRadiance += gbBotanicalSheen(normal, vViewPosition, tgDryness, tgVegMask * 0.55) * diffuseColor.rgb;
         }`,
       );
   };
   return material;
+}
+
+/** Lightweight O(1) 2-octave rotated arithmetic value noise in [-1, 1] for coastal shore variation. */
+function coastalHash(ix: number, iy: number): number {
+  const x = ((ix % 4096) + 4096) % 4096;
+  const y = ((iy % 4096) + 4096) % 4096;
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 2147483648 - 1;
+}
+
+function coastalValueNoise(x: number, y: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = coastalHash(ix, iy);
+  const b = coastalHash(ix + 1, iy);
+  const c = coastalHash(ix, iy + 1);
+  const d = coastalHash(ix + 1, iy + 1);
+  return (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy;
+}
+
+function coastalBiomeNoise(east: number, north: number): number {
+  const n1 = coastalValueNoise(east / 90, north / 90);
+  const rx = 0.8 * east - 0.6 * north;
+  const ry = 0.6 * east + 0.8 * north;
+  const n2 = coastalValueNoise(rx / 240 + 17.3, ry / 240 - 9.1);
+  return n1 * 0.58 + n2 * 0.42;
 }
 
 export function buildTerrainMeshWithDraper(
@@ -166,14 +270,17 @@ export function buildTerrainMeshWithDraper(
   const gridY = new Float32Array(nr * nc);
 
   const colBed = new THREE.Color('#1c2d2b');
-  const colSand = new THREE.Color('#b9ae82');
-  const colMarsh = new THREE.Color('#7e8c5c');
-  const colGrass = new THREE.Color('#557248');
+  const colSand = new THREE.Color('#c4b78a');
+  const colPebble = new THREE.Color('#77756c');
+  const colMarsh = new THREE.Color('#62744a');
+  const colGrass = new THREE.Color('#597847');
+  const colGrassDeep = new THREE.Color('#385334');
   const colUpland = new THREE.Color('#3f5939');
   const colHighland = new THREE.Color('#334a31');
   const colClayBluff = new THREE.Color('#7f7769');
   const colRockCliff = new THREE.Color('#6b6a67');
   const tmpCol = new THREE.Color();
+  const tmpCol2 = new THREE.Color();
   const bluffCol = new THREE.Color();
   const relElevs = new Float32Array(nr * nc);
   for (let ir = 0; ir < nr; ir++) {
@@ -243,12 +350,28 @@ export function buildTerrainMeshWithDraper(
 
       if (colorElev < 0) {
         tmpCol.copy(colBed);
-      } else if (colorElev < 0.7) {
-        tmpCol.copy(colSand).lerp(colMarsh, colorElev / 0.7);
-      } else if (colorElev < 12) {
-        tmpCol.copy(colGrass).lerp(colUpland, Math.min((colorElev - 0.7) / 11.3, 1));
       } else {
-        tmpCol.copy(colUpland).lerp(colHighland, Math.min((colorElev - 12) / 73, 1));
+        const bn = coastalBiomeNoise(east, north);
+        const shoreTop = Math.max(0.28, Math.min(1.20, 0.72 + bn * 0.46));
+        const meadowT = Math.max(0, Math.min(1, 0.5 - bn * 0.45));
+        if (colorElev < shoreTop) {
+          const shoreT = colorElev / shoreTop;
+          if (bn >= 0) {
+            tmpCol.copy(colSand).lerp(colMarsh, shoreT * 0.65);
+          } else {
+            tmpCol.copy(colPebble).lerp(colMarsh, Math.min(1, shoreT * 1.15));
+          }
+        } else if (colorElev < 12) {
+          const elT = Math.min((colorElev - shoreTop) / (12 - shoreTop), 1);
+          tmpCol.copy(colGrass).lerp(colGrassDeep, meadowT * 0.58);
+          tmpCol2.copy(colUpland).lerp(colHighland, meadowT * 0.45);
+          tmpCol.lerp(tmpCol2, elT);
+        } else {
+          tmpCol.copy(colUpland).lerp(colHighland, Math.min((colorElev - 12) / 73, 1));
+          if (meadowT > 0.5) {
+            tmpCol.lerp(colHighland, (meadowT - 0.5) * 0.4);
+          }
+        }
       }
       colors[idx * 3] = tmpCol.r;
       colors[idx * 3 + 1] = tmpCol.g;
@@ -408,10 +531,17 @@ export function buildTerrainMeshWithDraper(
         tmpCol.copy(colBed);
       } else {
         const rel = landY - landLift - 0.28;
-        if (rel < 0.7) {
-          tmpCol.copy(colSand).lerp(colMarsh, Math.max(0, rel / 0.7));
+        const bn = coastalBiomeNoise(seLand, snLand);
+        const shoreTop = Math.max(0.28, Math.min(1.20, 0.72 + bn * 0.46));
+        if (rel < shoreTop) {
+          const shoreT = Math.max(0, rel / shoreTop);
+          if (bn >= 0) {
+            tmpCol.copy(colSand).lerp(colMarsh, shoreT * 0.65);
+          } else {
+            tmpCol.copy(colPebble).lerp(colMarsh, Math.min(1, shoreT * 1.15));
+          }
         } else {
-          tmpCol.copy(colGrass);
+          tmpCol.copy(colGrass).lerp(colGrassDeep, Math.max(0, Math.min(1, 0.5 - bn * 0.45)) * 0.55);
         }
       }
       const sLand = addVert(seLand, landY, snLand, tmpCol, 0);

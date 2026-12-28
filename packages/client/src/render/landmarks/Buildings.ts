@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { LatLon } from './Bridges';
 import { addPart, MeshBuf } from './MeshBuf';
+import { applyOrganicGrain } from '../terrain/Terrain';
 
 interface BuildingLandmarkSpec {
   id: string;
@@ -80,7 +81,7 @@ function buildRenaissanceCenter(): THREE.Group {
     steelBands.addCylinder(96, tz, 56, 58, 15.4, 15.4, 24);
   }
 
-  addPart(group, concrete, new THREE.MeshStandardMaterial({ color: '#b8b4aa', roughness: 0.84 }));
+  addPart(group, concrete, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#b8b4aa', roughness: 0.84 }), 0.09));
   addPart(
     group,
     glass,
@@ -153,8 +154,8 @@ function buildCoboHall(): THREE.Group {
   roofAsphalt.addCylinder(84, 36, 25.0, 27.5, 38.5, 31.0, 24);
   roofAsphalt.addCylinder(84, 36, 27.5, 28.8, 31.0, 22.0, 24);
 
-  addPart(group, precastConcrete, new THREE.MeshStandardMaterial({ color: '#cbc7be', roughness: 0.85 }));
-  addPart(group, roofAsphalt, new THREE.MeshStandardMaterial({ color: '#393d42', roughness: 0.9 }));
+  addPart(group, precastConcrete, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#cbc7be', roughness: 0.85 }), 0.09));
+  addPart(group, roofAsphalt, applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#393d42', roughness: 0.9 }), 0.09));
   addPart(
     group,
     atriumGlass,

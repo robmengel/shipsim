@@ -398,3 +398,8 @@ export function buildShorelineDeckMask(data: ShorelineData | null | undefined, g
   if (polys.length === 0) return null;
   return new PolygonMask(polys, geo);
 }
+
+export function buildShorelineStructureMask(data: ShorelineData | null | undefined, geo: Geo): PolygonMask | null {
+  if (!data?.structures || data.structures.length === 0) return null;
+  return new PolygonMask(data.structures, geo);
+}

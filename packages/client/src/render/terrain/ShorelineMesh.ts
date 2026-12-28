@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
+import { GLSL_GRASS_BIOME_PARS } from './GrassBiome';
 import { applyOrganicGrain, type TerrainPoolSplit } from './Terrain';
 
 export interface ShorelinePolygon {
@@ -104,18 +105,26 @@ function appendWallPolyline(
   ring: readonly [number, number][],
   geo: Geo,
   topY: number,
+  kind: number,
   wallPos: number[],
+  wallUV: number[],
+  wallKind: number[],
   wallIdx: number[],
   poolSplit?: TerrainPoolSplit,
 ): void {
   if (ring.length < 2) return;
   const localPts = ring.map(([lat, lon]) => geo.toLocal({ lat, lon }));
+  let uAccum = 0;
   for (let i = 0; i < localPts.length - 1; i++) {
     const [e0, n0] = localPts[i]!;
     const [e1, n1] = localPts[i + 1]!;
-    if (Math.hypot(e1 - e0, n1 - n0) < 0.5) continue;
+    const segLen = Math.hypot(e1 - e0, n1 - n0);
+    if (segLen < 0.5) continue;
     const l0 = poolLiftY(e0, n0, poolSplit);
     const l1 = poolLiftY(e1, n1, poolSplit);
+    const u0 = uAccum;
+    const u1 = uAccum + segLen;
+    uAccum = u1;
     const wb = wallPos.length / 3;
     wallPos.push(
       e0,
@@ -131,8 +140,216 @@ function appendWallPolyline(
       topY + l0,
       -n0,
     );
+    // Datum Y (without poolLiftY) so modelMatrix[3][1] (-waterLevelM) gives live height above water.
+    wallUV.push(u0, WALL_BOT_M, u1, WALL_BOT_M, u1, topY, u0, topY);
+    wallKind.push(kind, kind, kind, kind);
     wallIdx.push(wb, wb + 1, wb + 2, wb, wb + 2, wb + 3);
   }
+}
+
+export function createPierConcreteMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ color: '#959b97', roughness: 0.86, metalness: 0.02 });
+  mat.customProgramCacheKey = () => 'shipsim-pier-concrete-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vPierPos;
+        varying vec3 vViewEast;
+        varying vec3 vViewSouth;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vPierPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vViewEast = (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+        vViewSouth = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vPierPos;
+        varying vec3 vViewEast;
+        varying vec3 vViewSouth;
+        ${GLSL_GRASS_BIOME_PARS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 pp = vPierPos.xz;
+        vec2 pfw = max(fwidth(pp), vec2(0.01));
+        float pDetail = 1.0 - smoothstep(0.5, 2.5, max(pfw.x, pfw.y));
+        float pMacro = gbRotFbm(pp * 0.055);
+        float pAgg = gbNoise(pp * 1.45) * 0.6 + gbNoise(pp * 3.8 + vec2(5.2, -3.1)) * 0.4;
+        vec2 pGrid = fract(pp / 6.5);
+        float pJoint = max(
+          smoothstep(0.965, 0.995, pGrid.x) + (1.0 - smoothstep(0.005, 0.035, pGrid.x)),
+          smoothstep(0.965, 0.995, pGrid.y) + (1.0 - smoothstep(0.005, 0.035, pGrid.y))
+        );
+        pJoint = clamp(pJoint, 0.0, 1.0) * pDetail;
+        float rustPatch = smoothstep(0.62, 0.86, gbNoise(pp * 0.14 + vec2(-11.4, 8.2))) * 0.24;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.36, 0.27), rustPatch);
+        diffuseColor.rgb *= (0.90 + 0.18 * pMacro) * (1.0 + (pAgg - 0.5) * 0.11 * pDetail);
+        diffuseColor.rgb *= 1.0 - 0.22 * pJoint;
+        vec2 pSlope = vec2(
+          gbNoise(pp * 1.45 + vec2(0.25, 0.0)) - gbNoise(pp * 1.45 - vec2(0.25, 0.0)),
+          gbNoise(pp * 1.45 + vec2(0.0, 0.25)) - gbNoise(pp * 1.45 - vec2(0.0, 0.25))
+        ) * 0.14 * pDetail;
+        float pRough = (pMacro - 0.5) * 0.12 - rustPatch * 0.08;`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + pRough, 0.55, 1.0);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (dot(pSlope, pSlope) > 1e-6) {
+          normal = normalize(normal - pSlope.x * vViewEast - pSlope.y * vViewSouth);
+        }`,
+      );
+  };
+  return mat;
+}
+
+export function createSeawallMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#8e9490',
+    roughness: 0.86,
+    metalness: 0.06,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => 'shipsim-seawall-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec2 aSeawallUV;
+        attribute float aSeawallKind;
+        varying vec2 vSeawallUV;
+        varying float vSeawallKind;
+        varying float vHeightAboveWater;
+        varying vec3 vWallWorldPos;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vSeawallUV = aSeawallUV;
+        vSeawallKind = aSeawallKind;
+        vHeightAboveWater = aSeawallUV.y + modelMatrix[3][1];
+        vWallWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vSeawallUV;
+        varying float vSeawallKind;
+        varying float vHeightAboveWater;
+        varying vec3 vWallWorldPos;
+        ${GLSL_GRASS_BIOME_PARS}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float swU = vSeawallUV.x;
+        float swV = vSeawallUV.y;
+        float hWater = vHeightAboveWater;
+        float swFw = max(fwidth(swU), 0.01);
+        float swDetail = 1.0 - smoothstep(0.35, 1.8, swFw);
+
+        float segHash = gbHash12(floor(vWallWorldPos.xz / 48.0));
+        float isEngineered = vSeawallKind > 0.5 ? 1.0 : step(0.55, segHash);
+        float isSheetPile = step(0.42, gbHash12(floor(vWallWorldPos.xz / 48.0) + vec2(3.7, 9.1)));
+        float swSlopeU = 0.0;
+        float swSlopeV = 0.0;
+        float swMetal = 0.04;
+        float swRough = 0.86;
+
+        if (isEngineered > 0.5) {
+          if (isSheetPile > 0.5) {
+            // Corrugated steel sheet-pile bulkhead (0.62 m pitch flutes + rust patina).
+            float phase = swU * (6.2831853 / 0.62);
+            float flute = sin(phase);
+            float dFlute = cos(phase);
+            float rustN = gbRotFbm(vec2(swU * 0.25, swV * 0.8));
+            vec3 steelCol = vec3(0.34, 0.36, 0.38);
+            vec3 rustCol = vec3(0.44, 0.27, 0.17);
+            diffuseColor.rgb = mix(steelCol, rustCol, smoothstep(0.38, 0.72, rustN) * 0.75);
+            diffuseColor.rgb *= 1.0 + 0.14 * flute * swDetail;
+            swSlopeU = dFlute * 0.45 * swDetail;
+            swMetal = mix(0.42, 0.12, smoothstep(0.38, 0.72, rustN));
+            swRough = mix(0.58, 0.88, smoothstep(0.38, 0.72, rustN));
+          } else {
+            // Formed concrete quay panels (3.2 m joints + tie-rod bolts + overhang shadow).
+            float panelU = fract(swU / 3.2);
+            float joint = (smoothstep(0.955, 0.99, panelU) + (1.0 - smoothstep(0.01, 0.045, panelU))) * swDetail;
+            float bolt = step(0.46, panelU) * step(panelU, 0.54) * step(0.45, fract(swV / 1.4)) * step(fract(swV / 1.4), 0.55) * swDetail;
+            float stain = gbRotFbm(vec2(swU * 0.35, swV * 0.55));
+            diffuseColor.rgb = vec3(0.54, 0.56, 0.54) * (0.86 + 0.22 * stain);
+            diffuseColor.rgb *= 1.0 - 0.28 * clamp(joint, 0.0, 1.0) - 0.32 * bolt;
+            swSlopeU = (smoothstep(0.95, 0.98, panelU) - (1.0 - smoothstep(0.02, 0.05, panelU))) * 0.35 * swDetail;
+            swRough = 0.88;
+          }
+          // Coping overhang shadow near wall top (2.55 m / 2.60 m).
+          float copeAO = smoothstep(2.15, 2.58, swV);
+          diffuseColor.rgb *= 1.0 - 0.22 * copeAO;
+        } else {
+          // Stacked riprap armor-stone / weathered boulder revetment.
+          vec2 stA = vec2(swU * 0.65, swV * 1.15);
+          vec2 cell = floor(stA);
+          float rowOff = fract(cell.y * 0.5);
+          vec2 f = fract(vec2(stA.x + rowOff, stA.y));
+          float edgeDist = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+          float crevice = (1.0 - smoothstep(0.02, 0.16, edgeDist + (gbNoise(stA * 2.2) - 0.5) * 0.08)) * swDetail;
+          float stoneId = gbHash12(cell + floor(vWallWorldPos.xz * 0.01));
+          vec3 stoneLight = vec3(0.54, 0.53, 0.49);
+          vec3 stoneWarm = vec3(0.47, 0.43, 0.37);
+          vec3 stoneDark = vec3(0.32, 0.33, 0.31);
+          vec3 rockCol = stoneId < 0.5
+            ? mix(stoneDark, stoneWarm, stoneId * 2.0)
+            : mix(stoneWarm, stoneLight, (stoneId - 0.5) * 2.0);
+          float lichen = smoothstep(0.64, 0.84, gbNoise(vec2(swU * 0.5, swV * 0.8))) * smoothstep(0.75, 1.6, hWater);
+          rockCol = mix(rockCol, vec3(0.38, 0.43, 0.28), lichen * 0.45);
+          diffuseColor.rgb = rockCol * (1.0 - 0.52 * crevice);
+          swSlopeU = (f.x - 0.5) * 0.55 * swDetail;
+          swSlopeV = (f.y - 0.5) * 0.55 * swDetail;
+          swRough = 0.90;
+        }
+
+        // Live waterline algae, capillary wet splash, and iron-oxide tide band.
+        float subMask = 1.0 - smoothstep(0.04, 0.20, hWater);
+        float splashMask = (1.0 - smoothstep(0.18, 0.82, hWater)) * (0.65 + 0.35 * gbNoise(vec2(swU * 0.7, hWater * 2.5)));
+        vec3 algaeCol = diffuseColor.rgb * vec3(0.38, 0.50, 0.34);
+        diffuseColor.rgb = mix(diffuseColor.rgb, algaeCol, subMask * 0.82);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.66, 0.62, 0.56), splashMask * 0.55);
+        swRough = mix(swRough, 0.38, max(subMask, splashMask * 0.65));`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(swRough, 0.28, 1.0);`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = swMetal;`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (abs(swSlopeU) + abs(swSlopeV) > 1e-4) {
+          vec3 tx = normalize(dFdx(vViewPosition) + vec3(1e-6));
+          vec3 ty = normalize(dFdy(vViewPosition) + vec3(1e-6));
+          normal = normalize(normal - tx * (swSlopeU * 0.25) - ty * (swSlopeV * 0.25));
+        }`,
+      );
+  };
+  return mat;
 }
 
 export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: TerrainPoolSplit): THREE.Group {
@@ -142,13 +359,15 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
   const structPos: number[] = [];
   const structIdx: number[] = [];
   const wallPos: number[] = [];
+  const wallUV: number[] = [];
+  const wallKind: number[] = [];
   const wallIdx: number[] = [];
 
   for (const island of data.islands ?? []) {
     appendPolygonDeck(island, geo, DECK_TOP_M, deckPos, deckIdx, poolSplit);
-    appendWallPolyline(island.outer, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
+    appendWallPolyline(island.outer, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
     for (const hole of island.holes ?? []) {
-      appendWallPolyline(hole, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
+      appendWallPolyline(hole, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
     }
   }
 
@@ -158,14 +377,14 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
 
   for (const structure of data.structures ?? []) {
     appendPolygonDeck(structure, geo, STRUCT_TOP_M, structPos, structIdx, poolSplit);
-    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, wallPos, wallIdx, poolSplit);
+    appendWallPolyline(structure.outer, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
     for (const hole of structure.holes ?? []) {
-      appendWallPolyline(hole, geo, STRUCT_TOP_M, wallPos, wallIdx, poolSplit);
+      appendWallPolyline(hole, geo, STRUCT_TOP_M, 1.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
     }
   }
 
   for (const wall of data.mainlandWalls ?? []) {
-    appendWallPolyline(wall, geo, DECK_TOP_M, wallPos, wallIdx, poolSplit);
+    appendWallPolyline(wall, geo, DECK_TOP_M, 0.0, wallPos, wallUV, wallKind, wallIdx, poolSplit);
   }
 
   if (deckPos.length > 0 && deckIdx.length > 0) {
@@ -173,7 +392,7 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
     dGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
     dGeo.setIndex(deckIdx);
     dGeo.computeVertexNormals();
-    const dMat = applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#536d48', roughness: 0.92 }), 0.09);
+    const dMat = applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#536d48', roughness: 0.90 }), 0.11);
     const dMesh = new THREE.Mesh(dGeo, dMat);
     dMesh.receiveShadow = true;
     group.add(dMesh);
@@ -184,7 +403,7 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
     sGeo.setAttribute('position', new THREE.Float32BufferAttribute(structPos, 3));
     sGeo.setIndex(structIdx);
     sGeo.computeVertexNormals();
-    const sMat = applyOrganicGrain(new THREE.MeshStandardMaterial({ color: '#959b97', roughness: 0.85 }), 0.08);
+    const sMat = createPierConcreteMaterial();
     const sMesh = new THREE.Mesh(sGeo, sMat);
     sMesh.receiveShadow = true;
     group.add(sMesh);
@@ -193,13 +412,11 @@ export function buildShorelineGroup(data: ShorelineData, geo: Geo, poolSplit?: T
   if (wallPos.length > 0 && wallIdx.length > 0) {
     const wGeo = new THREE.BufferGeometry();
     wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    wGeo.setAttribute('aSeawallUV', new THREE.Float32BufferAttribute(wallUV, 2));
+    wGeo.setAttribute('aSeawallKind', new THREE.Float32BufferAttribute(wallKind, 1));
     wGeo.setIndex(wallIdx);
     wGeo.computeVertexNormals();
-    const wMat = new THREE.MeshStandardMaterial({
-      color: '#8e9490',
-      roughness: 0.85,
-      side: THREE.DoubleSide,
-    });
+    const wMat = createSeawallMaterial();
     group.add(new THREE.Mesh(wGeo, wMat));
   }
 

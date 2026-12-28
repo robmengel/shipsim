@@ -34,7 +34,14 @@ import {
 } from '@shipsim/sim-core/sim/locks/WellandLocksSpec';
 import { ChicagoLockVisual, type LockVisual, SooLocksVisual, WellandLocksVisual } from './locks/LockMesh';
 import { HAZE_COLOR, Sky } from './sky/Sky';
-import { buildShorelineClip, buildShorelineDeckMask, type PolygonMask, type ShorelineClip } from './terrain/ShorelineClip';
+import {
+  buildShorelineClip,
+  buildShorelineDeckMask,
+  buildShorelineStructureMask,
+  type PolygonMask,
+  type ShorelineClip,
+} from './terrain/ShorelineClip';
+import { ShorelineGrass } from './terrain/ShorelineGrass';
 import {
   buildShorelineGroup,
   DECK_TOP_M,
@@ -107,10 +114,12 @@ export class SceneManager {
   private readonly shorelineSurfaces = new ShorelineSurfaceStreamer();
   private readonly shorelineBuildings = new ShorelineBuildingStreamer();
   private readonly shorelineRoads = new ShorelineRoadStreamer();
+  private readonly shorelineGrass: ShorelineGrass;
   private terrainMesh: THREE.Mesh | null = null;
   private shorelineGroup: THREE.Group | null = null;
   private shorelineClip: ShorelineClip | null = null;
   private shorelineDeckMask: PolygonMask | null = null;
+  private shorelineStructureMask: PolygonMask | null = null;
   private bridgeGroup: THREE.Group | null = null;
   private buildingGroup: THREE.Group | null = null;
   private bridgesBuiltForLake: LakeId | null = null;
@@ -144,6 +153,7 @@ export class SceneManager {
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
     this.waveSpray = new WaveSpray(this.scene, isCoarse);
+    this.shorelineGrass = new ShorelineGrass(isCoarse);
     for (let i = 0; i < MAX_SPOTLIGHTS; i++) {
       const spot = new THREE.SpotLight(0xfff4d8, 12, 420, 0.28, 0.45, 1.35);
       spot.castShadow = false;
@@ -155,6 +165,7 @@ export class SceneManager {
     this.scene.add(this.shorelineSurfaces.group);
     this.scene.add(this.shorelineRoads.group);
     this.scene.add(this.shorelineBuildings.group);
+    this.scene.add(this.shorelineGrass.group);
   }
 
   private updateAtmosphere(atmo: AtmosphereState, simTime: number, timeScale: number): void {
@@ -197,6 +208,7 @@ export class SceneManager {
     this.shorelineSurfaces.setWaterLevel(waterLevelM);
     this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.shorelineRoads.setWaterLevel(waterLevelM);
+    this.shorelineGrass.setWaterLevel(waterLevelM);
     if (this.shorelineGroup) {
       this.shorelineGroup.position.y = -waterLevelM;
     }
@@ -226,6 +238,7 @@ export class SceneManager {
     }
     this.shorelineClip = data ? buildShorelineClip(data, geo) : null;
     this.shorelineDeckMask = data ? buildShorelineDeckMask(data, geo) : null;
+    this.shorelineStructureMask = data ? buildShorelineStructureMask(data, geo) : null;
     this.encMarkers = data?.markers ?? [];
     this.encMarkersGeo = data ? geo : null;
     if (data) {
@@ -263,6 +276,7 @@ export class SceneManager {
     this.shorelineSurfaces.setWaterLevel(waterLevelM);
     this.shorelineBuildings.setWaterLevel(waterLevelM);
     this.shorelineRoads.setWaterLevel(waterLevelM);
+    this.shorelineGrass.setWaterLevel(waterLevelM);
     if (this.shorelineGroup) {
       this.shorelineGroup.position.y = -waterLevelM;
     }
@@ -434,6 +448,7 @@ export class SceneManager {
     this.scene.add(this.terrainMesh);
     this.shorelineSurfaces.setTerrainDraper(draper);
     this.shorelineRoads.setTerrainDraper(draper);
+    this.shorelineGrass.setTerrain(draper, this.lake, this.geo, this.shorelineStructureMask);
     this.ocean.setBathymetry(this.depthField, this.geo, this.waterLevelM, this.bathyBounds, this.lake);
     this.rebuildMarkers();
   }
@@ -980,6 +995,14 @@ export class SceneManager {
     this.shorelineSurfaces.updateCamera(camera);
     this.shorelineRoads.updateCamera(camera);
     this.shorelineBuildings.updateCamera(camera);
+    this.shorelineGrass.update(
+      camera,
+      simTime / Math.max(1, timeScale),
+      this.openHsM,
+      this.shorelineSurfaces,
+      this.shorelineRoads,
+      this.shorelineBuildings,
+    );
     this.updateHawserVisual(couplings);
     this.updateChallengeGateVisual(challengeGate, simTime);
     this.sky.follow(camera);
