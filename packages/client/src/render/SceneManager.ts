@@ -1002,6 +1002,25 @@ export class SceneManager {
         if (badgerParts.auxRadar) badgerParts.auxRadar.rotation.y += realDt * 2.1;
       }
 
+      const tregParts = g.userData.paulRTregurtha as
+        | {
+            propellers?: THREE.Object3D[];
+            primaryRadar?: THREE.Object3D;
+            auxRadar?: THREE.Object3D;
+            fwdRadar?: THREE.Object3D;
+          }
+        | undefined;
+      if (tregParts && !v.damage.isSunk) {
+        const rpm0 = v.rpm[0] ?? 0;
+        const rpm1 = v.rpm[1] ?? rpm0;
+        const props = tregParts.propellers;
+        if (props?.[0]) props[0].rotation.z -= ((rpm0 * Math.PI * 2) / 60) * realDt * 0.35;
+        if (props?.[1]) props[1].rotation.z += ((rpm1 * Math.PI * 2) / 60) * realDt * 0.35;
+        if (tregParts.primaryRadar) tregParts.primaryRadar.rotation.y += realDt * 1.4;
+        if (tregParts.auxRadar) tregParts.auxRadar.rotation.y += realDt * 2.0;
+        if (tregParts.fwdRadar) tregParts.fwdRadar.rotation.y += realDt * 1.85;
+      }
+
       if (v.damage.isBroken) {
         const f = v.damage.floodFraction;
         const angle = 0.22 + 0.26 * f;

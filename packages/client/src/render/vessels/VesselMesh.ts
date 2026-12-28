@@ -8,7 +8,11 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 import { buildMarkVMesh } from './MarkVMesh';
 import { NavLightRig, createStandardNavLightDefs } from './NavLights';
 import { SearchlightRig, WhistlePuffRig } from './SearchlightRig';
-import { buildTregurthaMesh } from './TregurthaMesh';
+import {
+  buildTregurthaMesh,
+  createPaulRTregurtha,
+  type TregurthaParts,
+} from './TregurthaMesh';
 import {
   buildEdmundFitzgeraldMesh,
   createEdmundFitzgerald,
@@ -35,11 +39,13 @@ export {
   createWilfredSykes,
   createUssSilversides,
   createSsBadger,
+  createPaulRTregurtha,
   type VesselMeshInfo,
   type EdmundFitzgeraldParts,
   type WilfredSykesParts,
   type UssSilversidesParts,
   type SsBadgerParts,
+  type TregurthaParts,
 };
 
 interface VesselMeshInfo {
@@ -256,6 +262,29 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
     const puffGroup = eq.whistleOrigin.z < 0 ? info.foreGroup : info.aftGroup;
     info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 0.95);
     info.whistlePuff = new WhistlePuffRig(eq.whistleOrigin.clone(), puffGroup, 1.0);
+    return info;
+  }
+
+  const tregParts = info.group.userData.paulRTregurtha as TregurthaParts | undefined;
+  if (tregParts) {
+    const eq = tregParts.equipment;
+    const defs = createStandardNavLightDefs({
+      beamM: eq.sideSpanM / 0.96,
+      lengthM: L,
+      sideZ: eq.sideZ,
+      sideY: eq.sideY,
+      mastForeY: eq.mastForeY,
+      mastForeZ: eq.mastForeZ,
+      mastAftY: eq.mastAftY,
+      mastAftZ: eq.mastAftZ,
+      sternY: eq.sternY,
+      sternZ: eq.sternZ,
+    });
+    info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+    const slGroup = eq.searchlightOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    const puffGroup = eq.whistleOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 1.0);
+    info.whistlePuff = new WhistlePuffRig(eq.whistleOrigin.clone(), puffGroup, 1.05);
     return info;
   }
 
