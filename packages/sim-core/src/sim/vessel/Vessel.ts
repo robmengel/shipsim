@@ -85,6 +85,7 @@ export interface LockStepContext {
   inLockId: LockId | null;
   waterDepth: number | null;
   pistonSurgeScale: number;
+  nearWalls: boolean;
 }
 
 export interface BerthStepContext {
@@ -213,8 +214,10 @@ export class Vessel {
     const { draft: designDraft, depth: depthMoulded, blockCoefficient: Cb } = this.def.dimensions;
     const st = this.state;
 
+    let rawCenterDepth: number | null | undefined;
     if (depthField && geo) {
-      this.depth = depthField.sampleDepthLocal(geo, st.east, st.north);
+      rawCenterDepth = depthField.sampleDepthLocal(geo, st.east, st.north);
+      this.depth = rawCenterDepth;
     }
 
     const lockWater = lockSystem
@@ -284,8 +287,23 @@ export class Vessel {
     let girderStress = 0;
     let girderHogging = true;
 
+    let hasNearbyWake = false;
+    if (env && dt > 0 && env.wakeSources.length > 0) {
+      const wakePad = 0.5 * this.L + 0.5 * this.B + 2;
+      for (let wi = 0; wi < env.wakeSources.length; wi++) {
+        const src = env.wakeSources[wi]!;
+        if (src.groupId === this.wakeGroupId) continue;
+        const reach = Math.max(src.lengthM * 4.2, 160) + wakePad;
+        const de = st.east - src.east;
+        const dn = st.north - src.north;
+        if (de * de + dn * dn <= reach * reach) {
+          hasNearbyWake = true;
+          break;
+        }
+      }
+    }
     const wakeForces =
-      env && dt > 0 && env.wakeSources.length > 0
+      hasNearbyWake && env
         ? computeWakeInteractionForces(
             this.L,
             this.B,
@@ -357,7 +375,17 @@ export class Vessel {
     this.roll = waveRoll + planingBankRoll;
 
     if (depthField && geo) {
-      const sample = sampleGrounding(depthField, geo, st.east, st.north, st.psi, this.L, this.B);
+      const sample = sampleGrounding(
+        depthField,
+        geo,
+        st.east,
+        st.north,
+        st.psi,
+        this.L,
+        this.B,
+        true,
+        rawCenterDepth,
+      );
       if (lockSystem || berthSystem) {
         const sinP = Math.sin(st.psi);
         const cosP = Math.cos(st.psi);
@@ -414,15 +442,31 @@ export class Vessel {
       this.pitch = wavePitch + planing.planingTrimRad + diveTrimRad + sq.trimRad + geom.groundPitch;
       this.roll = waveRoll + planingBankRoll + geom.groundRoll;
 
-      groundingCtx = {
-        sample,
-        effectiveDraft: Math.max(effectiveDraft - planing.dynamicLiftM, 0.15),
-        heaveMotion,
-        pitch: this.pitch,
-        roll: this.roll,
-      };
+      const effGroundDraft = Math.max(effectiveDraft - planing.dynamicLiftM, 0.15);
+      const sinP = Math.sin(st.psi);
+      const cosP = Math.cos(st.psi);
+      let hasGroundingContact = false;
+      for (const s of sample.stations) {
+        const keelDepth = effGroundDraft - heaveMotion - s.x * this.pitch + s.y * this.roll;
+        if (keelDepth > s.waterDepth) {
+          hasGroundingContact = true;
+          const se = st.east + s.x * sinP + s.y * cosP;
+          const sn = st.north + s.x * cosP - s.y * sinP;
+          [s.gradEast, s.gradNorth] = depthField.sampleGradientLocal(geo, se, sn, 30);
+        }
+      }
+      groundingCtx = hasGroundingContact
+        ? {
+            sample,
+            effectiveDraft: effGroundDraft,
+            heaveMotion,
+            pitch: this.pitch,
+            roll: this.roll,
+          }
+        : null;
     }
 
+    const stepTravelMargin = Math.hypot(st.u, st.v) * Math.max(dt, 0.02) * 3 + 25;
     const pistonSurgeScale =
       lockWater?.inLockId !== null && lockWater?.inLockId !== undefined
         ? computePistonDragMultiplier(
@@ -438,10 +482,16 @@ export class Vessel {
           inLockId: lockWater?.inLockId ?? null,
           waterDepth: lockWater?.waterDepthM ?? this.depth,
           pistonSurgeScale,
+          nearWalls:
+            Boolean(lockWater?.inLockId) ||
+            lockSystem.hasNearbyWallInteraction(this.id, st.east, st.north, this.L, this.B, stepTravelMargin),
         }
       : null;
 
-    const berthCtx: BerthStepContext | null = berthSystem ? { system: berthSystem } : null;
+    const berthCtx: BerthStepContext | null =
+      berthSystem && berthSystem.hasNearbyInteraction(this.id, st.east, st.north, this.L, this.B, stepTravelMargin)
+        ? { system: berthSystem }
+        : null;
 
     this.heave = -floodSinkage - this.submergeDepthM + heaveMotion;
     return {
@@ -499,7 +549,7 @@ export class Vessel {
         )
       : { scrapePowerW: 0, maxLocalSpeed: 0 };
 
-    const lockRes = ctx.lockCtx
+    const lockRes = ctx.lockCtx?.nearWalls
       ? ctx.lockCtx.system.computeVesselLockForces(
           {
             id: this.id,
@@ -654,7 +704,7 @@ export class Vessel {
       f.Y += gf.Y;
       f.N += gf.N;
     }
-    if (lockCtx) {
+    if (lockCtx?.nearWalls) {
       const lf = lockCtx.system.computeVesselLockForces(
         { id: this.id, east, north, psi, u, v, r, L: this.L, B: this.B, massKg: this.mass },
         lockCtx.waterDepth,

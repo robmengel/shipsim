@@ -241,11 +241,24 @@ export class Hud {
   private readonly teleFill: HTMLElement;
   private readonly teleCmd: HTMLElement;
   private readonly teleTxt: HTMLElement;
+  private readonly thrPanel: HTMLElement;
   private readonly thrFill: HTMLElement;
   private readonly thrVal: HTMLElement;
+  private bowThrusterSupported = true;
   private readonly noticeEl: HTMLElement;
   private noticeTimer: number | null = null;
   private helpVisible: boolean;
+  private lastTelemetryMs = -Infinity;
+  private lastTimeScale = -1;
+  private lastPaused: boolean | null = null;
+  private lastCameraMode = '';
+  private lastSummaryHtml = '';
+  private lastNavHtml = '';
+  private lastStatusHtml = '';
+  private lastThrHtml = '';
+  private lastTeleHtml = '';
+  private lastRudderTxt = '';
+  private lastUpdateArgs: { world: WorldSnapshot; v: VesselSnapshot; cameraMode: string; pingMs: number } | null = null;
 
   constructor(
     parent: HTMLElement,
@@ -271,6 +284,15 @@ export class Hud {
     this.menuToggle = makeButton('MENU ▾', 'btn btn-mini menu-toggle', tlHead, () => {
       const open = this.tlPanel.classList.toggle('open');
       this.menuToggle.textContent = open ? 'HIDE ▴' : 'MENU ▾';
+      if (open && this.lastUpdateArgs) {
+        this.lastTelemetryMs = -Infinity;
+        this.update(
+          this.lastUpdateArgs.world,
+          this.lastUpdateArgs.v,
+          this.lastUpdateArgs.cameraMode,
+          this.lastUpdateArgs.pingMs,
+        );
+      }
     });
     this.summaryEl = el('div', 'tl-summary', this.tlPanel);
     const drawer = el('div', 'tl-drawer', this.tlPanel);
@@ -405,11 +427,11 @@ export class Hud {
     col.style.flexDirection = 'column';
     col.style.gap = '8px';
 
-    const thr = el('div', 'panel gauge', col);
-    const thrHead = el('div', 'row', thr);
+    this.thrPanel = el('div', 'panel gauge', col);
+    const thrHead = el('div', 'row', this.thrPanel);
     el('span', 'lbl', thrHead).textContent = 'BOW THRUSTER';
     this.thrVal = el('span', '', thrHead);
-    const thrRow = el('div', 'thr-row', thr);
+    const thrRow = el('div', 'thr-row', this.thrPanel);
     const portBtn = el('button', 'btn btn-nudge', thrRow);
     portBtn.type = 'button';
     portBtn.textContent = '◄';
@@ -457,10 +479,16 @@ export class Hud {
     });
   }
 
-  setVesselSpecs(vesselName: string, maxRudderRad: number, maxRpm: number): void {
+  setBowThrusterSupported(supported: boolean): void {
+    this.bowThrusterSupported = supported;
+    this.thrPanel.style.display = supported ? '' : 'none';
+  }
+
+  setVesselSpecs(vesselName: string, maxRudderRad: number, maxRpm: number, hasBowThruster = true): void {
     this.titleEl.textContent = vesselName;
     this.maxRudderRad = maxRudderRad;
     this.maxRpm = maxRpm;
+    this.setBowThrusterSupported(hasBowThruster);
   }
 
   setContractsSupported(supported: boolean): void {
@@ -527,127 +555,155 @@ export class Hud {
 
   update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, pingMs = 0): void {
     if (!world || !v) return;
-
-    const rotDegMin = radToDeg(v.r) * 60;
-    const waterFt = world.waterLevelM / FOOT;
-    const lwdTag = Math.abs(waterFt) < 0.05 ? 'LWD' : `${waterFt >= 0 ? '+' : ''}${waterFt.toFixed(1)}ft LWD`;
-    const depthStr = v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${lwdTag})`;
+    this.lastUpdateArgs = { world, v, cameraMode, pingMs };
 
     const coupling = world.couplings?.find((c) => c.tugId === v.id);
-    const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
-    const loadShort = LOAD_PRESETS[world.loadId]?.shortLabel ?? world.loadId;
-    const draftStr = bargeSnap
-      ? `${mToFt(bargeSnap.draft).toFixed(1)} ft barge · ${loadShort}`
-      : `${mToFt(v.draft).toFixed(1)} ft · ${loadShort}`;
-    const minUkcVal =
-      bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc)
-        ? bargeSnap.ukc
-        : v.ukc;
-    const minUkcIsBarge = Boolean(
-      bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc),
-    );
-    const anyGrounded = v.damage.isGrounded || Boolean(bargeSnap?.damage.isGrounded);
+    const nowMs = performance.now();
+    const forceTelemetry =
+      world.timeScale !== this.lastTimeScale ||
+      world.paused !== this.lastPaused ||
+      cameraMode !== this.lastCameraMode ||
+      v.damage.isGrounded ||
+      v.damage.isBroken;
 
-    let ukcStr = '--';
-    let ukcShort = '--';
-    if (minUkcVal !== null) {
-      const ft = mToFt(minUkcVal).toFixed(1);
-      const sqMax = Math.max(v.squat, bargeSnap?.squat ?? 0);
-      const sqStr = sqMax >= 0.05 ? ` · sq ${mToFt(sqMax).toFixed(1)}ft` : '';
-      const who = minUkcIsBarge ? ' (barge)' : '';
-      if (anyGrounded) {
-        ukcStr = `<span class="bad">${ft} ft AGROUND${who}</span>`;
-        ukcShort = '<span class="bad">AGROUND</span>';
-      } else if (minUkcVal < 0.6) {
-        ukcStr = `<span class="warn">${ft} ft SHOAL${who}</span>${sqStr}`;
-        ukcShort = `<span class="warn">${ft}ft</span>`;
-      } else {
-        ukcStr = `${ft} ft${who}${sqStr}`;
-        ukcShort = `${ft}ft`;
+    if (forceTelemetry || nowMs - this.lastTelemetryMs >= 55) {
+      this.lastTelemetryMs = nowMs;
+      this.lastTimeScale = world.timeScale;
+      this.lastPaused = world.paused;
+      this.lastCameraMode = cameraMode;
+
+      const mobileCompact = window.innerWidth <= 680 || window.innerHeight <= 500;
+      const drawerOpen = !mobileCompact || this.tlPanel.classList.contains('open');
+
+      const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
+      const minUkcVal =
+        bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc)
+          ? bargeSnap.ukc
+          : v.ukc;
+      const minUkcIsBarge = Boolean(
+        bargeSnap && bargeSnap.ukc !== null && (v.ukc === null || bargeSnap.ukc < v.ukc),
+      );
+      const anyGrounded = v.damage.isGrounded || Boolean(bargeSnap?.damage.isGrounded);
+
+      let ukcStr = '--';
+      let ukcShort = '--';
+      if (minUkcVal !== null) {
+        const ft = mToFt(minUkcVal).toFixed(1);
+        const sqMax = Math.max(v.squat, bargeSnap?.squat ?? 0);
+        const sqStr = sqMax >= 0.05 ? ` · sq ${mToFt(sqMax).toFixed(1)}ft` : '';
+        const who = minUkcIsBarge ? ' (barge)' : '';
+        if (anyGrounded) {
+          ukcStr = `<span class="bad">${ft} ft AGROUND${who}</span>`;
+          ukcShort = '<span class="bad">AGROUND</span>';
+        } else if (minUkcVal < 0.6) {
+          ukcStr = `<span class="warn">${ft} ft SHOAL${who}</span>${sqStr}`;
+          ukcShort = `<span class="warn">${ft}ft</span>`;
+        } else {
+          ukcStr = `${ft} ft${who}${sqStr}`;
+          ukcShort = `${ft}ft`;
+        }
       }
-    }
 
-    const seasStr = `${mToFt(world.hsM).toFixed(1)} ft · ${world.windKn.toFixed(0)} kn @ ${String(world.windFromDeg).padStart(3, '0')}°`;
-    const attStr = `${radToDeg(v.roll).toFixed(1)}° / ${radToDeg(v.pitch).toFixed(1)}°`;
-
-    let couplingRow = '';
-    if (coupling) {
-      const pct = (coupling.loadRatio * 100).toFixed(0);
-      let txt: string;
-      if (coupling.status === 'parted') {
-        txt = '<span class="bad">HAWSER PARTED</span>';
-      } else if (coupling.status === 'disconnected') {
-        const tag = coupling.type === 'hawser' ? 'SLIPPED' : 'DISCONNECTED';
-        txt = `<span class="bad">${tag}</span>`;
+      if (coupling) {
+        this.couplingBtn.style.display = '';
+        const active = coupling.status === 'coupled' || coupling.status === 'warning';
+        const btnTxt = active ? 'UNCOUPLE' : 'COUPLE';
+        if (this.couplingBtn.textContent !== btnTxt) this.couplingBtn.textContent = btnTxt;
       } else {
-        const raw =
-          coupling.type === 'itb'
-            ? `ITB NOTCH · ${pct}%`
-            : coupling.type === 'atb'
-              ? `ATB PINS · ${pct}% · Δ${Math.abs(radToDeg(coupling.relPitchRad)).toFixed(1)}°`
-              : `HAWSER · ${pct}% · ${(coupling.forceN / 1000).toFixed(0)} kN`;
-        txt =
-          coupling.status === 'warning' || coupling.loadRatio >= 0.72
-            ? `<span class="warn">${raw}</span>`
-            : raw;
+        this.couplingBtn.style.display = 'none';
       }
-      couplingRow = `<div class="row"><span class="lbl">COUPLING</span><span>${txt}</span></div>`;
-      this.couplingBtn.style.display = '';
-      const active = coupling.status === 'coupled' || coupling.status === 'warning';
-      this.couplingBtn.textContent = active ? 'UNCOUPLE' : 'COUPLE';
-    } else {
-      this.couplingBtn.style.display = 'none';
-    }
 
-    let stressStr: string;
-    if (v.damage.isBroken) {
-      stressStr = '<span class="bad">BROKEN IN TWO</span>';
-    } else {
-      const pct = (v.damage.girderStress * 100).toFixed(0);
-      const mode = v.damage.girderHogging ? 'HOG' : 'SAG';
-      const fat = v.damage.structuralFatigue >= 1 ? ` · fat ${v.damage.structuralFatigue.toFixed(0)}%` : '';
-      const raw = `${pct}% ${mode}${fat}`;
-      if (v.damage.girderStress >= 1.0 || v.damage.structuralFatigue >= 40) {
-        stressStr = `<span class="bad">${raw}</span>`;
-      } else if (v.damage.girderStress >= 0.75 || v.damage.structuralFatigue >= 10) {
-        stressStr = `<span class="warn">${raw}</span>`;
-      } else {
-        stressStr = raw;
+      if (mobileCompact && !drawerOpen) {
+        const summaryHtml = `<strong>${msToKn(v.sog).toFixed(1)} kn</strong> · ${fmtDeg(v.heading)} · UKC ${ukcShort}`;
+        if (summaryHtml !== this.lastSummaryHtml) {
+          this.lastSummaryHtml = summaryHtml;
+          this.summaryEl.innerHTML = summaryHtml;
+        }
       }
-    }
 
-    let hullStr = '100%';
-    if (v.damage.isSunk) {
-      hullStr = '<span class="bad">SUNK</span>';
-    } else if (v.damage.isBroken) {
-      hullStr = `<span class="bad">BROKEN · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
-    } else if (v.damage.floodFraction > 0) {
-      hullStr = `<span class="bad">${v.damage.hullIntegrity.toFixed(0)}% · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
-    } else if (v.damage.hullIntegrity < 99.5) {
-      hullStr = `<span class="warn">${v.damage.hullIntegrity.toFixed(0)}%</span>`;
-    }
+      if (drawerOpen) {
+        const rotDegMin = radToDeg(v.r) * 60;
+        const waterFt = world.waterLevelM / FOOT;
+        const lwdTag = Math.abs(waterFt) < 0.05 ? 'LWD' : `${waterFt >= 0 ? '+' : ''}${waterFt.toFixed(1)}ft LWD`;
+        const depthStr = v.depth === null ? '--' : `${mToFt(v.depth).toFixed(1)} ft (${lwdTag})`;
+        const loadShort = LOAD_PRESETS[world.loadId]?.shortLabel ?? world.loadId;
+        const draftStr = bargeSnap
+          ? `${mToFt(bargeSnap.draft).toFixed(1)} ft barge · ${loadShort}`
+          : `${mToFt(v.draft).toFixed(1)} ft · ${loadShort}`;
+        const seasStr = `${mToFt(world.hsM).toFixed(1)} ft · ${world.windKn.toFixed(0)} kn @ ${String(world.windFromDeg).padStart(3, '0')}°`;
+        const attStr = `${radToDeg(v.roll).toFixed(1)}° / ${radToDeg(v.pitch).toFixed(1)}°`;
 
-    this.summaryEl.innerHTML = `<strong>${msToKn(v.sog).toFixed(1)} kn</strong> · ${fmtDeg(v.heading)} · UKC ${ukcShort}`;
+        let couplingRow = '';
+        if (coupling) {
+          const pct = (coupling.loadRatio * 100).toFixed(0);
+          let txt: string;
+          if (coupling.status === 'parted') {
+            txt = '<span class="bad">HAWSER PARTED</span>';
+          } else if (coupling.status === 'disconnected') {
+            const tag = coupling.type === 'hawser' ? 'SLIPPED' : 'DISCONNECTED';
+            txt = `<span class="bad">${tag}</span>`;
+          } else {
+            const raw =
+              coupling.type === 'itb'
+                ? `ITB NOTCH · ${pct}%`
+                : coupling.type === 'atb'
+                  ? `ATB PINS · ${pct}% · Δ${Math.abs(radToDeg(coupling.relPitchRad)).toFixed(1)}°`
+                  : `HAWSER · ${pct}% · ${(coupling.forceN / 1000).toFixed(0)} kN`;
+            txt =
+              coupling.status === 'warning' || coupling.loadRatio >= 0.72
+                ? `<span class="warn">${raw}</span>`
+                : raw;
+          }
+          couplingRow = `<div class="row"><span class="lbl">COUPLING</span><span>${txt}</span></div>`;
+        }
 
-    const ctr = world.contracts?.active;
-    let contractRow = '';
-    if (ctr) {
-      const comm = getCommoditySpec(ctr.spec.commodityId).shortLabel;
-      const cls = ctr.status === 'failed' ? 'bad' : 'warn';
-      const stageTxt =
-        ctr.status === 'accepted'
-          ? `Load ${comm}`
-          : ctr.status === 'loading'
-            ? `Loading ${comm}`
-            : ctr.status === 'in_transit'
-              ? `Deliver ${comm} (${ctr.spec.distanceNm}nm)`
-              : ctr.status === 'unloading'
-                ? `Unload ${comm}`
-                : ctr.status.toUpperCase();
-      contractRow = `<div class="row"><span class="lbl">CONTRACT</span><span class="${cls}">${stageTxt}</span></div>`;
-    }
+        let stressStr: string;
+        if (v.damage.isBroken) {
+          stressStr = '<span class="bad">BROKEN IN TWO</span>';
+        } else {
+          const pct = (v.damage.girderStress * 100).toFixed(0);
+          const mode = v.damage.girderHogging ? 'HOG' : 'SAG';
+          const fat = v.damage.structuralFatigue >= 1 ? ` · fat ${v.damage.structuralFatigue.toFixed(0)}%` : '';
+          const raw = `${pct}% ${mode}${fat}`;
+          if (v.damage.girderStress >= 1.0 || v.damage.structuralFatigue >= 40) {
+            stressStr = `<span class="bad">${raw}</span>`;
+          } else if (v.damage.girderStress >= 0.75 || v.damage.structuralFatigue >= 10) {
+            stressStr = `<span class="warn">${raw}</span>`;
+          } else {
+            stressStr = raw;
+          }
+        }
 
-    this.navBody.innerHTML = `
+        let hullStr = '100%';
+        if (v.damage.isSunk) {
+          hullStr = '<span class="bad">SUNK</span>';
+        } else if (v.damage.isBroken) {
+          hullStr = `<span class="bad">BROKEN · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
+        } else if (v.damage.floodFraction > 0) {
+          hullStr = `<span class="bad">${v.damage.hullIntegrity.toFixed(0)}% · FLOOD ${(v.damage.floodFraction * 100).toFixed(0)}%</span>`;
+        } else if (v.damage.hullIntegrity < 99.5) {
+          hullStr = `<span class="warn">${v.damage.hullIntegrity.toFixed(0)}%</span>`;
+        }
+
+        const ctr = world.contracts?.active;
+        let contractRow = '';
+        if (ctr) {
+          const comm = getCommoditySpec(ctr.spec.commodityId).shortLabel;
+          const cls = ctr.status === 'failed' ? 'bad' : 'warn';
+          const stageTxt =
+            ctr.status === 'accepted'
+              ? `Load ${comm}`
+              : ctr.status === 'loading'
+                ? `Loading ${comm}`
+                : ctr.status === 'in_transit'
+                  ? `Deliver ${comm} (${ctr.spec.distanceNm}nm)`
+                  : ctr.status === 'unloading'
+                    ? `Unload ${comm}`
+                    : ctr.status.toUpperCase();
+          contractRow = `<div class="row"><span class="lbl">CONTRACT</span><span class="${cls}">${stageTxt}</span></div>`;
+        }
+
+        const navHtml = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
       <div class="row"><span class="lbl">COG</span><span>${fmtDeg(v.cog)}</span></div>
@@ -663,31 +719,46 @@ export class Hud {
       ${contractRow}
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;
+        if (navHtml !== this.lastNavHtml) {
+          this.lastNavHtml = navHtml;
+          this.navBody.innerHTML = navHtml;
+        }
+      }
 
-    const t = Math.floor(world.simTime);
-    const hh = String(Math.floor(t / 3600)).padStart(2, '0');
-    const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
-    const ss = String(t % 60).padStart(2, '0');
-    const atmoTag = world.atmosphere
-      ? ` · ${world.atmosphere.resolvedTimeOfDay.toUpperCase()}${world.atmosphere.resolvedFog !== 'clear' ? ` / ${world.atmosphere.resolvedFog === 'dense_fog' ? 'FOG' : 'HAZE'}` : ''}`
-      : '';
-    if (this.isOnline) {
-      const shipCount =
-        world.aisContacts && world.aisContacts.length > 0
-          ? world.aisContacts.filter((c) => !c.isBarge).length
-          : world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
-      const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
-      this.status.innerHTML = `
+      const t = Math.floor(world.simTime);
+      const hh = String(Math.floor(t / 3600)).padStart(2, '0');
+      const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
+      const ss = String(t % 60).padStart(2, '0');
+      const atmoTag = world.atmosphere
+        ? ` · ${world.atmosphere.resolvedTimeOfDay.toUpperCase()}${world.atmosphere.resolvedFog !== 'clear' ? ` / ${world.atmosphere.resolvedFog === 'dense_fog' ? 'FOG' : 'HAZE'}` : ''}`
+        : '';
+      let statusHtml: string;
+      if (this.isOnline) {
+        const shipCount =
+          world.aisContacts && world.aisContacts.length > 0
+            ? world.aisContacts.filter((c) => !c.isBarge).length
+            : world.vessels.filter((x) => x.id !== 'player-barge' && !x.id.endsWith(':barge')).length;
+        const pingTag = pingMs > 0 ? ` · ${Math.round(pingMs)} ms` : '';
+        statusHtml = `
         <div><span style="color:#66efb0;font-weight:600">● ONLINE</span> · ${world.timeScale}× · ${shipCount} ${shipCount === 1 ? 'SHIP' : 'SHIPS'}</div>
         <div class="lbl">${hh}:${mm}:${ss}${pingTag}${atmoTag} · ${cameraMode}</div>`;
-    } else {
-      this.status.innerHTML = `
+      } else {
+        statusHtml = `
         <div>SOLO · ${hh}:${mm}:${ss} · ${world.timeScale}×${world.paused ? ' <span class="paused">PAUSED</span>' : ''}</div>
         <div class="lbl">cam: ${cameraMode}${atmoTag}</div>`;
+      }
+      if (statusHtml !== this.lastStatusHtml) {
+        this.lastStatusHtml = statusHtml;
+        this.status.innerHTML = statusHtml;
+      }
+
+      const camTxt = `CAM:${cameraMode.slice(0, 3).toUpperCase()}`;
+      if (this.camBtn.textContent !== camTxt) this.camBtn.textContent = camTxt;
+      const timeTxt = `${world.timeScale}×`;
+      if (this.timeBtn.textContent !== timeTxt) this.timeBtn.textContent = timeTxt;
+      const pauseTxt = world.paused ? '▶' : '⏸';
+      if (this.pauseBtn.textContent !== pauseTxt) this.pauseBtn.textContent = pauseTxt;
     }
-    this.camBtn.textContent = `CAM:${cameraMode.slice(0, 3).toUpperCase()}`;
-    this.timeBtn.textContent = `${world.timeScale}×`;
-    this.pauseBtn.textContent = world.paused ? '▶' : '⏸';
 
     // Rudder (average of units), centre = midships.
     const rAct = v.rudder.reduce((a, b) => a + b, 0) / Math.max(v.rudder.length, 1);
@@ -697,21 +768,31 @@ export class Hud {
     this.rudderFill.style.width = `${Math.abs(a)}%`;
     this.rudderCmd.style.left = `calc(${50 + pct(v.input.rudder)}% - 1px)`;
     const side = (x: number) => (Math.abs(x) < 0.005 ? 'MID' : x > 0 ? 'STBD' : 'PORT');
-    this.rudderVal.textContent = `${side(rAct)} ${Math.abs(radToDeg(rAct)).toFixed(0)}° (${Math.abs(radToDeg(v.input.rudder)).toFixed(0)}°)`;
+    const rudderTxt = `${side(rAct)} ${Math.abs(radToDeg(rAct)).toFixed(0)}° (${Math.abs(radToDeg(v.input.rudder)).toFixed(0)}°)`;
+    if (rudderTxt !== this.lastRudderTxt) {
+      this.lastRudderTxt = rudderTxt;
+      this.rudderVal.textContent = rudderTxt;
+    }
 
     // Bow thruster (shows NO LINK when tug-barge is hawser-towing or uncoupled).
-    const thrusterLinked =
-      !coupling ||
-      ((coupling.type === 'itb' || coupling.type === 'atb') &&
-        (coupling.status === 'coupled' || coupling.status === 'warning'));
-    const th = thrusterLinked ? v.thruster * 50 : 0;
-    this.thrFill.style.left = `${50 + Math.min(0, th)}%`;
-    this.thrFill.style.width = `${Math.abs(th)}%`;
-    this.thrVal.innerHTML = !thrusterLinked
-      ? '<span class="lbl">NO LINK</span>'
-      : Math.abs(v.thruster) < 0.02
-        ? 'OFF'
-        : `${(Math.abs(v.thruster) * 100).toFixed(0)}% ${v.thruster > 0 ? 'STBD' : 'PORT'}`;
+    if (this.bowThrusterSupported) {
+      const thrusterLinked =
+        !coupling ||
+        ((coupling.type === 'itb' || coupling.type === 'atb') &&
+          (coupling.status === 'coupled' || coupling.status === 'warning'));
+      const th = thrusterLinked ? v.thruster * 50 : 0;
+      this.thrFill.style.left = `${50 + Math.min(0, th)}%`;
+      this.thrFill.style.width = `${Math.abs(th)}%`;
+      const thrHtml = !thrusterLinked
+        ? '<span class="lbl">NO LINK</span>'
+        : Math.abs(v.thruster) < 0.02
+          ? 'OFF'
+          : `${(Math.abs(v.thruster) * 100).toFixed(0)}% ${v.thruster > 0 ? 'STBD' : 'PORT'}`;
+      if (thrHtml !== this.lastThrHtml) {
+        this.lastThrHtml = thrHtml;
+        this.thrVal.innerHTML = thrHtml;
+      }
+    }
 
     // Engine order (yellow) vs actual RPM (blue).
     const rpm = v.rpm.reduce((x, y) => x + y, 0) / Math.max(v.rpm.length, 1);
@@ -721,6 +802,10 @@ export class Hud {
     this.teleCmd.style.top = `calc(${50 - v.input.throttle * 50}% - 1px)`;
     const order = v.input.throttle;
     const orderTxt = order === 0 ? 'STOP' : `${Math.abs(order * 100).toFixed(0)}% ${order > 0 ? 'AHD' : 'AST'}`;
-    this.teleTxt.innerHTML = `<div>${orderTxt}</div><div class="lbl">${rpm.toFixed(0)} rpm</div>`;
+    const teleHtml = `<div>${orderTxt}</div><div class="lbl">${rpm.toFixed(0)} rpm</div>`;
+    if (teleHtml !== this.lastTeleHtml) {
+      this.lastTeleHtml = teleHtml;
+      this.teleTxt.innerHTML = teleHtml;
+    }
   }
 }

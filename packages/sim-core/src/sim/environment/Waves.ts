@@ -133,3 +133,64 @@ export function sampleWave(
     velUp: velUp * atten,
   };
 }
+
+export interface PreparedWaveField {
+  count: number;
+  readonly dirEast: Float64Array;
+  readonly dirNorth: Float64Array;
+  readonly k: Float64Array;
+  readonly timePhase: Float64Array;
+  readonly smithAmp: Float64Array;
+}
+
+export function createPreparedWaveField(capacity = N_WAVE_COMPONENTS): PreparedWaveField {
+  const cap = Math.max(1, capacity);
+  return {
+    count: 0,
+    dirEast: new Float64Array(cap),
+    dirNorth: new Float64Array(cap),
+    k: new Float64Array(cap),
+    timePhase: new Float64Array(cap),
+    smithAmp: new Float64Array(cap),
+  };
+}
+
+/** Precomputes time phase offsets and Smith-attenuated amplitudes for fast multi-station eta sampling. */
+export function prepareWaveField(
+  components: readonly WaveComponent[],
+  time: number,
+  smithDepthM: number,
+  out: PreparedWaveField,
+): PreparedWaveField {
+  const n = components.length;
+  const target = out.dirEast.length >= n ? out : createPreparedWaveField(n);
+  target.count = n;
+  const useSmith = smithDepthM > 0;
+  for (let i = 0; i < n; i++) {
+    const c = components[i]!;
+    target.dirEast[i] = c.dirEast;
+    target.dirNorth[i] = c.dirNorth;
+    target.k[i] = c.k;
+    target.timePhase[i] = -c.omega * time + c.phase;
+    target.smithAmp[i] = useSmith ? c.amp * Math.exp(-c.k * smithDepthM) : c.amp;
+  }
+  return target;
+}
+
+export function samplePreparedWaveEta(
+  field: PreparedWaveField,
+  east: number,
+  north: number,
+  depthM: number | null = null,
+): number {
+  const n = field.count;
+  if (n === 0) return 0;
+  const atten = shoreWaveAttenuation(depthM);
+  if (atten <= 0) return 0;
+  let eta = 0;
+  for (let i = 0; i < n; i++) {
+    const ph = field.k[i]! * (field.dirEast[i]! * east + field.dirNorth[i]! * north) + field.timePhase[i]!;
+    eta += field.smithAmp[i]! * Math.sin(ph);
+  }
+  return eta * atten;
+}

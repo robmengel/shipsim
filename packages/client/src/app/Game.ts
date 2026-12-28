@@ -93,6 +93,7 @@ interface ResolvedVessel {
   focusForwardM: number;
   isPlaning: boolean;
   isSubmersible: boolean;
+  hasBowThruster: boolean;
 }
 
 export class Game {
@@ -227,6 +228,10 @@ export class Game {
           focusForwardM: isHawser ? 0 : 45,
           isPlaning: false,
           isSubmersible: false,
+          hasBowThruster: Boolean(
+            tug.bowThruster ||
+              ((choice.tugBarge.coupling === 'itb' || choice.tugBarge.coupling === 'atb') && barge.bowThruster),
+          ),
         });
       } else if (choice.file) {
         const def = this.vesselDefsByFile.get(choice.file);
@@ -241,6 +246,7 @@ export class Game {
           focusForwardM: 0,
           isPlaning: def.hullType === 'planing' || def.planing?.regime === 'planing',
           isSubmersible: Boolean(def.submersible),
+          hasBowThruster: Boolean(def.bowThruster),
         });
       }
     }
@@ -417,6 +423,7 @@ export class Game {
       this.syncHealthPolling(online);
     };
     syncOnlineUi();
+    this.hud.setBowThrusterSupported(this.currentResolved.hasBowThruster);
     this.menu.setLoadSupported(!this.currentResolved.isPlaning && !this.currentResolved.isSubmersible);
     this.hud.setContractsSupported(
       !this.currentResolved.isPlaning && !this.currentResolved.isSubmersible && this.currentChoice.id !== 'great-lakes-tug',
@@ -667,7 +674,8 @@ export class Game {
     this.currentChoice = choice;
     this.currentResolved = resolved;
     this.controls.setMaxRudder(resolved.maxRudder);
-    this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
+    if (!resolved.hasBowThruster) this.controls.setTouchThruster(null);
+    this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.menu.setLoadSupported(!resolved.isPlaning && !resolved.isSubmersible);
     this.syncContractsModalVessel();
     this.hud.setContractsSupported(!resolved.isPlaning && !resolved.isSubmersible && choice.id !== 'great-lakes-tug');
@@ -1155,7 +1163,7 @@ export class Game {
     this.depthField = null;
     this.windowCenter = null;
 
-    this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm);
+    this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.hud.setContractsSupported(false);
     this.hud.setChallengeMode(true);
     this.menu.vesselSelect.value = choice.id;

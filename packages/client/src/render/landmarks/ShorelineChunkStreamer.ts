@@ -51,6 +51,7 @@ export class ShorelineChunkStreamer<TParsed> {
   private draper: TerrainDraper | null = null;
   private entries: LoadedChunkEntry<TParsed>[] = [];
   private readonly inFlight = new Set<string>();
+  private readonly pendingRebuilds = new Set<string>();
   private lastCheckX = Number.NaN;
   private lastCheckZ = Number.NaN;
   private lastCamX = Number.NaN;
@@ -66,6 +67,7 @@ export class ShorelineChunkStreamer<TParsed> {
   }
 
   getLoadedParsedChunks(): ReadonlyArray<{ key: string; east: number; north: number; parsed: TParsed }> {
+    if (!this.opts.retainParsed) return [];
     const out: Array<{ key: string; east: number; north: number; parsed: TParsed }> = [];
     for (const entry of this.entries) {
       if (entry.loaded && entry.parsed !== null) {
@@ -116,20 +118,56 @@ export class ShorelineChunkStreamer<TParsed> {
     this.draper = draper;
     if (!this.geo || !this.opts.retainParsed) return;
     for (const entry of this.entries) {
-      if (!entry.parsed) continue;
-      if (entry.object) {
-        this.group.remove(entry.object);
-        disposeObjectGeometries(entry.object);
-        entry.object = null;
-      }
-      const obj = this.opts.buildObject(entry.parsed, this.geo, draper);
-      if (obj) {
-        entry.object = obj;
-        obj.name = `${this.opts.meshPrefix}-${entry.key}`;
-        this.group.add(obj);
+      if (entry.loaded && entry.parsed !== null) {
+        this.pendingRebuilds.add(entry.key);
       }
     }
-    this.revision++;
+  }
+
+  private buildEntryObject(entry: LoadedChunkEntry<TParsed>): void {
+    if (!this.geo || !entry.parsed) return;
+    if (entry.object) {
+      this.group.remove(entry.object);
+      disposeObjectGeometries(entry.object);
+      entry.object = null;
+    }
+    const obj = this.opts.buildObject(entry.parsed, this.geo, this.draper);
+    if (obj) {
+      entry.object = obj;
+      obj.name = `${this.opts.meshPrefix}-${entry.key}`;
+      this.group.add(obj);
+    }
+    if (!this.opts.retainParsed) {
+      entry.parsed = null;
+    }
+  }
+
+  private drainPendingBuilds(camEast: number, camNorth: number): void {
+    if (this.pendingRebuilds.size === 0 || !this.geo) return;
+    const candidates: Array<{ entry: LoadedChunkEntry<TParsed>; dist: number }> = [];
+    const seen = new Set<string>();
+    for (const entry of this.entries) {
+      if (!this.pendingRebuilds.has(entry.key)) continue;
+      seen.add(entry.key);
+      if (!entry.loaded || entry.parsed === null) {
+        this.pendingRebuilds.delete(entry.key);
+        continue;
+      }
+      candidates.push({ entry, dist: Math.hypot(entry.east - camEast, entry.north - camNorth) });
+    }
+    for (const key of this.pendingRebuilds) {
+      if (!seen.has(key)) this.pendingRebuilds.delete(key);
+    }
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => a.dist - b.dist);
+    const t0 = performance.now();
+    const limit = Math.min(2, candidates.length);
+    for (let i = 0; i < limit; i++) {
+      if (i > 0 && performance.now() - t0 >= 3.2) break;
+      const entry = candidates[i]!.entry;
+      this.pendingRebuilds.delete(entry.key);
+      this.buildEntryObject(entry);
+    }
   }
 
   setWaterLevel(waterLevelM: number): void {
@@ -143,6 +181,8 @@ export class ShorelineChunkStreamer<TParsed> {
     this.lastCamZ = camZ;
 
     if (this.entries.length === 0) return;
+
+    this.drainPendingBuilds(camX, -camZ);
 
     if (Number.isFinite(this.lastCheckX) && Number.isFinite(this.lastCheckZ)) {
       const moved = Math.hypot(camX - this.lastCheckX, camZ - this.lastCheckZ);
@@ -169,6 +209,7 @@ export class ShorelineChunkStreamer<TParsed> {
         }
         entry.parsed = null;
         entry.loaded = false;
+        this.pendingRebuilds.delete(entry.key);
         if (hadEntry) this.revision++;
         continue;
       }
@@ -198,15 +239,8 @@ export class ShorelineChunkStreamer<TParsed> {
           if (gen !== this.loadGen) return;
           const parsed = this.opts.parseChunk(buf);
           entry.loaded = true;
-          if (this.opts.retainParsed) {
-            entry.parsed = parsed;
-          }
-          const obj = this.opts.buildObject(parsed, geo, this.draper);
-          if (obj) {
-            entry.object = obj;
-            obj.name = `${this.opts.meshPrefix}-${key}`;
-            this.group.add(obj);
-          }
+          entry.parsed = parsed;
+          this.pendingRebuilds.add(key);
           this.revision++;
         })
         .catch(() => {})
@@ -222,6 +256,7 @@ export class ShorelineChunkStreamer<TParsed> {
   }
 
   private clearMeshes(): void {
+    this.pendingRebuilds.clear();
     for (const entry of this.entries) {
       if (entry.object) {
         this.group.remove(entry.object);

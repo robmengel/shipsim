@@ -135,6 +135,9 @@ export class ChartOverlay {
   private readonly rosterList: HTMLDivElement;
 
   private chartBitmap: HTMLCanvasElement | null = null;
+  private chartBitmapDirty = false;
+  private lastCompactRenderMs = -Infinity;
+  private lastCompactRangeIdx = -1;
   private df: DepthField | null = null;
   private geo: Geo | null = null;
   private bathyBounds: GridBounds | undefined;
@@ -483,13 +486,23 @@ export class ChartOverlay {
     this.geo = geo;
     this.waterLevelM = waterLevelM;
     this.bathyBounds = bounds;
-    this.rebuildChartBitmap();
+    const m = df.manifest;
+    const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
+    [this.westE, this.northN] = geo.toLocal({ lat: m.ulLat - b.r0 * m.dLat, lon: m.ulLon + b.c0 * m.dLon });
+    [this.eastE, this.southN] = geo.toLocal({ lat: m.ulLat - b.r1 * m.dLat, lon: m.ulLon + b.c1 * m.dLon });
+    this.chartBitmapDirty = true;
+    if (this.visible || this.expanded) {
+      this.rebuildChartBitmap();
+    }
     this.recomputeLakeBounds();
   }
 
   setWaterLevel(waterLevelM: number): void {
     this.waterLevelM = waterLevelM;
-    if (this.df && this.geo) this.rebuildChartBitmap();
+    this.chartBitmapDirty = true;
+    if ((this.visible || this.expanded) && this.df && this.geo) {
+      this.rebuildChartBitmap();
+    }
   }
 
   setShoreline(data: ShorelineData | null, geo: Geo): void {
@@ -553,7 +566,7 @@ export class ChartOverlay {
     for (const p of this.shorePolys) include(p.minE, p.maxE, p.minN, p.maxN);
     for (const w of this.shoreWalls) include(w.minE, w.maxE, w.minN, w.maxN);
     for (const s of this.structPolys) include(s.minE, s.maxE, s.minN, s.maxN);
-    if (this.chartBitmap && this.eastE > this.westE && this.northN > this.southN) {
+    if ((this.chartBitmap || this.df) && this.eastE > this.westE && this.northN > this.southN) {
       include(this.westE, this.eastE, this.southN, this.northN);
     }
     this.lakeBounds = Number.isFinite(minE) && maxE > minE && maxN > minN ? { minE, maxE, minN, maxN } : null;
@@ -613,6 +626,7 @@ export class ChartOverlay {
     const df = this.df;
     const geo = this.geo;
     if (!df || !geo) return;
+    this.chartBitmapDirty = false;
     const m = df.manifest;
     const b = this.bathyBounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
     const rows = b.r1 - b.r0 + 1;
@@ -623,18 +637,22 @@ export class ChartOverlay {
       lon: m.ulLon + b.c1 * m.dLon,
     });
 
+    const stride = Math.max(1, Math.ceil(Math.max(rows, cols) / 768));
+    const outRows = Math.max(1, Math.ceil(rows / stride));
+    const outCols = Math.max(1, Math.ceil(cols / stride));
+
     const bmp = document.createElement('canvas');
-    bmp.width = cols;
-    bmp.height = rows;
+    bmp.width = outCols;
+    bmp.height = outRows;
     const bctx = bmp.getContext('2d');
     if (!bctx) return;
 
-    const img = bctx.createImageData(cols, rows);
+    const img = bctx.createImageData(outCols, outRows);
     const d = img.data;
-    for (let ir = 0; ir < rows; ir++) {
-      const r = b.r0 + ir;
-      for (let ic = 0; ic < cols; ic++) {
-        const c = b.c0 + ic;
+    for (let ir = 0; ir < outRows; ir++) {
+      const r = Math.min(b.r1, b.r0 + ir * stride);
+      for (let ic = 0; ic < outCols; ic++) {
+        const c = Math.min(b.c1, b.c0 + ic * stride);
         const vis = df.sampleCellForVisual(r, c, this.waterLevelM);
         const relElev = vis.anyWater
           ? -vis.maxWaterDepth
@@ -666,7 +684,7 @@ export class ChartOverlay {
             }
           }
         }
-        const i = (ir * cols + ic) * 4;
+        const i = (ir * outCols + ic) * 4;
         d[i] = R;
         d[i + 1] = G;
         d[i + 2] = B;
@@ -700,6 +718,12 @@ export class ChartOverlay {
   setVisible(v: boolean): void {
     this.visible = v;
     this.root.style.display = this.visible ? '' : 'none';
+    if (this.visible && this.chartBitmapDirty && this.df && this.geo) {
+      this.rebuildChartBitmap();
+    }
+    if (this.visible) {
+      this.lastCompactRenderMs = -Infinity;
+    }
   }
 
   toggle(): void {
@@ -725,6 +749,9 @@ export class ChartOverlay {
       }
     }
     this.syncPresetButtons();
+    if (open && this.chartBitmapDirty && this.df && this.geo) {
+      this.rebuildChartBitmap();
+    }
     if (open && this.lastPlayer) {
       this.renderExpanded(this.lastPlayer, this.lastWorld, this.lastContacts);
     }
@@ -835,13 +862,22 @@ export class ChartOverlay {
 
     if (!this.visible && !this.expanded) return;
 
+    if (this.chartBitmapDirty && this.df && this.geo) {
+      this.rebuildChartBitmap();
+    }
+
     const contacts = this.mergeContacts(v, world);
     this.lastContacts = contacts;
 
     if (this.visible) {
-      const rangeKm = COMPACT_RANGES_KM[this.rangeIdx]!;
-      this.renderChart(this.ctx, SIZE_PX, SIZE_PX, v.east, v.north, rangeKm, v, world, contacts, false);
-      this.rangeTxt.textContent = `${rangeKm} km`;
+      const now = performance.now();
+      if (now - this.lastCompactRenderMs >= 40 || this.lastCompactRangeIdx !== this.rangeIdx) {
+        this.lastCompactRenderMs = now;
+        this.lastCompactRangeIdx = this.rangeIdx;
+        const rangeKm = COMPACT_RANGES_KM[this.rangeIdx]!;
+        this.renderChart(this.ctx, SIZE_PX, SIZE_PX, v.east, v.north, rangeKm, v, world, contacts, false);
+        this.rangeTxt.textContent = `${rangeKm} km`;
+      }
     }
 
     if (this.expanded) {

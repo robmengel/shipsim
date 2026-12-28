@@ -64,6 +64,8 @@ export class LockHud {
   private readonly gridEl: HTMLElement;
   private readonly actionBtn: HTMLButtonElement;
   private activeSnap: LockComplexSnapshot | undefined;
+  private lastPhaseHtml = '';
+  private lastGridHtml = '';
 
   constructor(parent: HTMLElement, private readonly onAction: LockHudAction) {
     const style = document.createElement('style');
@@ -212,7 +214,11 @@ export class LockHud {
       };
     }
 
-    this.phaseTxt.innerHTML = this.formatPhase(snap, ch, clr);
+    const phaseHtml = this.formatPhase(snap, ch, clr);
+    if (phaseHtml !== this.lastPhaseHtml) {
+      this.lastPhaseHtml = phaseHtml;
+      this.phaseTxt.innerHTML = phaseHtml;
+    }
     const elevFt = mToFt(ch.waterElevationM);
     this.lvlTxt.textContent =
       Math.abs(elevFt) < 0.05 ? 'LVL 0.0 ft' : elevFt > 0 ? `LVL +${elevFt.toFixed(1)} ft` : `LVL ${elevFt.toFixed(1)} ft`;
@@ -240,16 +246,24 @@ export class LockHud {
         : clr.wallContact
           ? '<span class="warn">WALL RUB</span>'
           : '<span class="ok">CLEAR</span>';
-      this.gridEl.innerHTML = `
+      const gridHtml = `
         <div class="lh-row"><span class="lh-lbl">PORT</span><span class="${clrClass(clr.portClearanceM)}">${fmtFt(clr.portClearanceM)}</span></div>
         <div class="lh-row"><span class="lh-lbl">STBD</span><span class="${clrClass(clr.stbdClearanceM)}">${fmtFt(clr.stbdClearanceM)}</span></div>
         <div class="lh-row"><span class="lh-lbl">FWD STOP</span><span class="${clrClass(clr.fwdStopMarginM, 2)}">${fmtFt(clr.fwdStopMarginM)}</span></div>
         <div class="lh-row"><span class="lh-lbl">AFT STOP</span><span class="${clrClass(clr.aftStopMarginM, 2)}">${fmtFt(clr.aftStopMarginM)}</span></div>
         <div class="lh-row"><span class="lh-lbl">APPROACH</span><span class="${clr.approachSpeedMs > 0.45 && clr.insideChamber ? 'warn' : ''}">${msToKn(clr.approachSpeedMs).toFixed(1)} kn</span></div>
         <div class="lh-row"><span class="lh-lbl">CONTACT</span>${wallBadge}</div>`;
+      if (gridHtml !== this.lastGridHtml) {
+        this.lastGridHtml = gridHtml;
+        this.gridEl.innerHTML = gridHtml;
+      }
     } else if (clr && !clr.fits) {
       this.gridEl.style.display = 'grid';
-      this.gridEl.innerHTML = `<div class="lh-row bad" style="grid-column:span 2">${clr.fitReason ?? 'Vessel exceeds lock dimensions'}</div>`;
+      const gridHtml = `<div class="lh-row bad" style="grid-column:span 2">${clr.fitReason ?? 'Vessel exceeds lock dimensions'}</div>`;
+      if (gridHtml !== this.lastGridHtml) {
+        this.lastGridHtml = gridHtml;
+        this.gridEl.innerHTML = gridHtml;
+      }
     }
 
     this.updateActionButton(snap, ch, clr);

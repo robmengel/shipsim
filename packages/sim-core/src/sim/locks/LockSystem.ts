@@ -78,8 +78,14 @@ const sm = (t: number): number => {
 export class LockSystem {
   private readonly staticWalls: WallSegment[];
   private readonly wallFrameGroups: readonly WallFrameGroup[] | null;
+  private readonly wallMinE: number;
+  private readonly wallMaxE: number;
+  private readonly wallMinN: number;
+  private readonly wallMaxN: number;
   private activeWalls: WallSegment[];
   private activeFrameWallGroups: WallFrameGroup[] = [];
+  private wallsInitialized = false;
+  private lastGateStateKey = '';
   private readonly chambers: Partial<Record<LockId, ChamberRuntime>> = {};
   private readonly actorActiveLock = new Map<string, LockId>();
   private activeLockId: LockId;
@@ -87,6 +93,8 @@ export class LockSystem {
   private readonly wallContactVessels = new Set<string>();
   private readonly gateStrikeVessels = new Set<string>();
   private cachedMooringLines: [number, number, number, number, number, number][] = [];
+  private lastStepPoses: readonly LockVesselPose[] = [];
+  private mooringLinesDirty = false;
 
   constructor(readonly config: LockComplexConfig = SOO_LOCK_CONFIG) {
     this.staticWalls = config.buildStaticWalls();
@@ -96,6 +104,50 @@ export class LockSystem {
       const spec = config.specs[id];
       if (spec) this.chambers[id] = this.makeChamber(spec);
     }
+
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    const includePoint = (e: number, n: number) => {
+      if (e < minE) minE = e;
+      if (e > maxE) maxE = e;
+      if (n < minN) minN = n;
+      if (n > maxN) maxN = n;
+    };
+    const includeFrameSegs = (frame: LockFrame, segs: readonly WallSegment[]) => {
+      for (const seg of segs) {
+        const [e0, n0] = lockToWorldWithFrame(seg.s0, seg.t0, frame);
+        const [e1, n1] = lockToWorldWithFrame(seg.s1, seg.t1, frame);
+        includePoint(e0, n0);
+        includePoint(e1, n1);
+      }
+    };
+    if (this.wallFrameGroups) {
+      for (const grp of this.wallFrameGroups) {
+        includeFrameSegs(grp.frame, grp.staticWalls);
+      }
+    } else {
+      includeFrameSegs(config, this.staticWalls);
+    }
+    for (const id of config.lockIds) {
+      const ch = this.chambers[id];
+      if (!ch) continue;
+      const frame = this.chamberFrame(ch.spec);
+      const hs = ch.spec.lengthM / 2 + 250;
+      const hw = ch.spec.widthM / 2 + 250;
+      for (const s of [-hs, hs]) {
+        for (const t of [ch.spec.tCenterM - hw, ch.spec.tCenterM + hw]) {
+          const [e, n] = lockToWorldWithFrame(s, t, frame);
+          includePoint(e, n);
+        }
+      }
+    }
+    this.wallMinE = Number.isFinite(minE) ? minE - 250 : -Infinity;
+    this.wallMaxE = Number.isFinite(maxE) ? maxE + 250 : Infinity;
+    this.wallMinN = Number.isFinite(minN) ? minN - 250 : -Infinity;
+    this.wallMaxN = Number.isFinite(maxN) ? maxN + 250 : Infinity;
+
     this.activeWalls = [];
     this.rebuildActiveWalls();
   }
@@ -125,6 +177,15 @@ export class LockSystem {
   }
 
   private rebuildActiveWalls(): void {
+    let gateKey = '';
+    for (const id of this.config.lockIds) {
+      const ch = this.chambers[id];
+      if (ch) gateKey += `${id}:${ch.westGateOpen},${ch.eastGateOpen}|`;
+    }
+    if (this.wallsInitialized && gateKey === this.lastGateStateKey) return;
+    this.wallsInitialized = true;
+    this.lastGateStateKey = gateKey;
+
     if (!this.wallFrameGroups) {
       this.activeWalls = [...this.staticWalls, ...buildDynamicGateWallsForConfig(this.config, this.chambers)];
       this.activeFrameWallGroups = [];
@@ -187,6 +248,39 @@ export class LockSystem {
     for (const id of this.config.lockIds) {
       const ch = this.chambers[id];
       if (ch && ch.moored && ch.moorVesselId === vesselId) return true;
+    }
+    return false;
+  }
+
+  hasNearbyWallInteraction(
+    vesselId: string,
+    east: number,
+    north: number,
+    L: number,
+    B: number,
+    marginM = 25,
+  ): boolean {
+    if (this.isVesselMoored(vesselId)) return true;
+    const pad = 0.5 * L + B + marginM;
+    return (
+      east >= this.wallMinE - pad &&
+      east <= this.wallMaxE + pad &&
+      north >= this.wallMinN - pad &&
+      north <= this.wallMaxN + pad
+    );
+  }
+
+  isAnyPoseInsideChamber(vessels: readonly LockVesselPose[]): boolean {
+    if (vessels.length === 0) return false;
+    for (const id of this.config.lockIds) {
+      const ch = this.chambers[id];
+      if (!ch) continue;
+      const pose = this.combinedUnitPose(vessels, ch.spec);
+      if (!pose) continue;
+      const [s, t] = this.worldToLock(pose.east, pose.north, ch.spec);
+      if (Math.abs(s) < ch.spec.lengthM / 2 && Math.abs(t - ch.spec.tCenterM) < ch.spec.widthM / 2 + 1.0) {
+        return true;
+      }
     }
     return false;
   }
@@ -736,15 +830,8 @@ export class LockSystem {
       }
     }
 
-    const activeCh = this.chambers[this.activeLockId];
-    const primaryPoses = poseGroups.get('player') ?? allPoses;
-    const pose = this.combinedUnitPose(primaryPoses, activeCh?.spec);
-    if (pose && activeCh) {
-      this.lastClearance = this.computeClearance(activeCh, pose, primaryPoses, 'player');
-    } else {
-      this.lastClearance = null;
-    }
-    this.rebuildMooringLines(allPoses);
+    this.lastStepPoses = allPoses;
+    this.mooringLinesDirty = true;
   }
 
   /** Compute wall collision, mooring hold, and piston blockage factor for one Vessel. */
@@ -1061,9 +1148,14 @@ export class LockSystem {
     const pose = this.combinedUnitPose(vessels, activeCh?.spec);
     this.lastClearance = pose && activeCh ? this.computeClearance(activeCh, pose, vessels, 'player') : null;
     this.rebuildMooringLines(vessels);
+    this.mooringLinesDirty = false;
   }
 
   snapshotForActor(actorId: string, vessels: readonly LockVesselPose[]): LockComplexSnapshot {
+    if (this.mooringLinesDirty) {
+      this.rebuildMooringLines(this.lastStepPoses.length > 0 ? this.lastStepPoses : vessels);
+      this.mooringLinesDirty = false;
+    }
     const activeId = this.getActiveLockId(actorId);
     const activeCh = this.chambers[activeId];
     const pose = this.combinedUnitPose(vessels, activeCh?.spec);

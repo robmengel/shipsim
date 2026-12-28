@@ -64,8 +64,11 @@ export function sampleGrounding(
   psi: number,
   L: number,
   B: number,
+  skipGradients = false,
+  preSampledCenterDepth?: number | null,
 ): GroundingSample {
-  const depthAtCenter = df.sampleDepthLocal(geo, east, north);
+  const depthAtCenter =
+    preSampledCenterDepth !== undefined ? preSampledCenterDepth : df.sampleDepthLocal(geo, east, north);
   const sinP = Math.sin(psi);
   const cosP = Math.cos(psi);
   const stations: SampledStation[] = [];
@@ -77,8 +80,12 @@ export function sampleGrounding(
     const sn = north + x * cosP - y * sinP;
     const h = df.sampleDepthLocal(geo, se, sn);
     if (h === null) continue;
-    const [ge, gn] = df.sampleGradientLocal(geo, se, sn, 30);
-    stations.push({ x, y, waterDepth: h, gradEast: ge, gradNorth: gn });
+    if (skipGradients) {
+      stations.push({ x, y, waterDepth: h, gradEast: 0, gradNorth: 0 });
+    } else {
+      const [ge, gn] = df.sampleGradientLocal(geo, se, sn, 30);
+      stations.push({ x, y, waterDepth: h, gradEast: ge, gradNorth: gn });
+    }
   }
   return { depthAtCenter, stations };
 }

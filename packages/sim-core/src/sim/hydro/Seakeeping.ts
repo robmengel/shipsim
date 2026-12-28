@@ -10,6 +10,13 @@ import { G, RHO_FRESH } from '../../shared/units';
 import type { DepthField } from '../bathymetry/DepthField';
 import { clamp, wrapPi } from '../core/math';
 import type { Environment } from '../environment/Environment';
+import {
+  createPreparedWaveField,
+  prepareWaveField,
+  samplePreparedWaveEta,
+  sampleWave,
+} from '../environment/Waves';
+import { sampleWakeField, type VesselWakeSource } from './WakePhysics';
 import type { VesselDefinition } from '../vessel/VesselDefinition';
 import type { Geo } from '../world/Geo';
 
@@ -18,6 +25,8 @@ export const SEAKEEPING_STATIONS = 11;
 /** Longitudinal station fractions [-0.48 .. +0.48] and matching laker beam factors. */
 export const STATION_FRACS = [-0.48, -0.384, -0.288, -0.192, -0.096, 0, 0.096, 0.192, 0.288, 0.384, 0.48] as const;
 export const STATION_BEAM_FACTORS = [0.45, 0.78, 0.96, 1.0, 1.0, 1.0, 1.0, 1.0, 0.96, 0.72, 0.35] as const;
+
+let scratchWaveField = createPreparedWaveField(32);
 
 export interface SeakeepingState {
   heave: number;
@@ -91,6 +100,24 @@ export function stepSeakeeping(
   const smithDepth = 0.65 * dEff;
   const sinH = Math.sin(heading);
   const cosH = Math.cos(heading);
+  const shelterScale = env.lake && geo ? env.shelterScaleAt(geo, east, north) : 1;
+  scratchWaveField = prepareWaveField(env.waveComponents, simTime, smithDepth, scratchWaveField);
+
+  let nearbyWakes: VesselWakeSource[] | null = null;
+  if (env.wakeSources.length > 0) {
+    const vesselPad = 0.5 * L + 0.5 * B + 2;
+    for (let wi = 0; wi < env.wakeSources.length; wi++) {
+      const src = env.wakeSources[wi]!;
+      if (excludeWakeGroupId && src.groupId === excludeWakeGroupId) continue;
+      const reach = Math.max(src.lengthM * 4.2, 160) + vesselPad;
+      const de = east - src.east;
+      const dn = north - src.north;
+      if (de * de + dn * dn <= reach * reach) {
+        if (!nearbyWakes) nearbyWakes = [];
+        nearbyWakes.push(src);
+      }
+    }
+  }
 
   const stationEta: number[] = new Array(SEAKEEPING_STATIONS);
   let wSum = 0;
@@ -118,8 +145,12 @@ export function stepSeakeeping(
 
     const hPort = depthField && geo ? depthField.sampleDepthLocal(geo, pe, pn) : null;
     const hStbd = depthField && geo ? depthField.sampleDepthLocal(geo, se, sn) : null;
-    const etaPort = env.sampleWave(pe, pn, simTime, hPort, smithDepth, geo, excludeWakeGroupId).eta;
-    const etaStbd = env.sampleWave(se, sn, simTime, hStbd, smithDepth, geo, excludeWakeGroupId).eta;
+    let etaPort = samplePreparedWaveEta(scratchWaveField, pe, pn, hPort) * shelterScale;
+    let etaStbd = samplePreparedWaveEta(scratchWaveField, se, sn, hStbd) * shelterScale;
+    if (nearbyWakes) {
+      etaPort += sampleWakeField(nearbyWakes, pe, pn, simTime, hPort, smithDepth).eta;
+      etaStbd += sampleWakeField(nearbyWakes, se, sn, simTime, hStbd, smithDepth).eta;
+    }
     const etaCenter = 0.5 * (etaPort + etaStbd);
 
     stationEta[i] = etaCenter;
@@ -134,10 +165,19 @@ export function stepSeakeeping(
 
     if (i === SEAKEEPING_STATIONS - 2) {
       const hCenter = depthField && geo ? depthField.sampleDepthLocal(geo, cx, cy) : null;
-      const wSurf = env.sampleWave(cx, cy, simTime, hCenter, 0, geo, excludeWakeGroupId);
-      forefootSurfaceEta = wSurf.eta;
-      forefootVelUp = wSurf.velUp;
-      forefootSlopeLong = wSurf.slopeEast * sinH + wSurf.slopeNorth * cosH;
+      const wBase = sampleWave(env.waveComponents, cx, cy, simTime, hCenter, 0);
+      forefootSurfaceEta = wBase.eta * shelterScale;
+      forefootVelUp = wBase.velUp * shelterScale;
+      let slE = wBase.slopeEast * shelterScale;
+      let slN = wBase.slopeNorth * shelterScale;
+      if (nearbyWakes) {
+        const wake = sampleWakeField(nearbyWakes, cx, cy, simTime, hCenter, 0);
+        forefootSurfaceEta += wake.eta;
+        forefootVelUp += wake.velUp;
+        slE += wake.slopeEast;
+        slN += wake.slopeNorth;
+      }
+      forefootSlopeLong = slE * sinH + slN * cosH;
     }
   }
 
@@ -202,7 +242,7 @@ export function stepSeakeeping(
   // Added wave resistance opposing forward motion, stronger in head/bow seas.
   const waveComingFrom = wrapPi(env.waveDirTowardRad + Math.PI);
   const encounterAngle = wrapPi(waveComingFrom - heading);
-  const hs = env.localHsM(geo, east, north);
+  const hs = env.preset.hsM * shelterScale;
   const speedScale = Math.tanh(Math.abs(uMs) / 0.8) * Math.sign(uMs);
   const addedResistanceX =
     -0.35 *

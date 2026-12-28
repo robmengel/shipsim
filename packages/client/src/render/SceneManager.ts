@@ -1005,12 +1005,11 @@ export class SceneManager {
       this.shorelineSurfaces,
       this.shorelineRoads,
       this.shorelineBuildings,
+      false,
+      timeScale,
     );
     this.updateHawserVisual(couplings);
     this.updateChallengeGateVisual(challengeGate, simTime);
-    this.sky.follow(camera);
-    const focusPos = this.vessels.get('player')?.group.position;
-    this.ocean.update(simTime, camera, focusPos);
   }
 
   private ensureChallengeGateVisual(): void {

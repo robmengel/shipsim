@@ -1,7 +1,7 @@
 // Cubic Hermite snapshot interpolation buffer for smooth C1 vessel motion across 20-60 Hz snapshots.
 
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
-import { clamp, lerp, lerpAngle } from '@shipsim/sim-core/sim/core/math';
+import { clamp, lerp, lerpAngle, wrap2Pi } from '@shipsim/sim-core/sim/core/math';
 
 interface StampedSnapshot {
   snap: WorldSnapshot;
@@ -37,7 +37,15 @@ export class SnapshotBuffer {
     if (!this.prev || this.curr.snap.paused) return this.curr.snap.simTime;
     const span = this.curr.at - this.prev.at;
     const t = span > 0 ? clamp((nowMs - this.curr.at) / span, 0, 1) : 1;
-    return lerp(this.prev.snap.simTime, this.curr.snap.simTime, t);
+    let simTime = lerp(this.prev.snap.simTime, this.curr.snap.simTime, t);
+    if (span > 0 && span <= 250 && nowMs > this.curr.at + span) {
+      const spanSimS = Math.max(this.curr.snap.simTime - this.prev.snap.simTime, 0);
+      if (spanSimS > 0) {
+        const overMs = clamp(nowMs - (this.curr.at + span), 0, Math.min(span * 0.5, 35));
+        simTime += (overMs / span) * spanSimS;
+      }
+    }
+    return simTime;
   }
 
   interpolated(nowMs: number): VesselSnapshot[] {
@@ -47,10 +55,25 @@ export class SnapshotBuffer {
     const spanMs = this.curr.at - this.prev.at;
     const t = spanMs > 0 ? clamp((nowMs - this.curr.at) / spanMs, 0, 1) : 1;
     const spanSimS = Math.max(this.curr.snap.simTime - this.prev.snap.simTime, 0);
+    const overMs =
+      spanMs > 0 && spanMs <= 250 && nowMs > this.curr.at + spanMs
+        ? clamp(nowMs - (this.curr.at + spanMs), 0, Math.min(spanMs * 0.5, 35))
+        : 0;
+    const extraSimS = overMs > 0 && spanSimS > 0 ? (overMs / spanMs) * spanSimS : 0;
     const prevById = new Map<string, VesselSnapshot>();
     for (const v of this.prev.snap.vessels) prevById.set(v.id, v);
 
     return this.curr.snap.vessels.map((c) => {
+      if (extraSimS > 0) {
+        const cSin = Math.sin(c.heading);
+        const cCos = Math.cos(c.heading);
+        return {
+          ...c,
+          east: c.east + (c.u * cSin + c.v * cCos) * extraSimS,
+          north: c.north + (c.u * cCos - c.v * cSin) * extraSimS,
+          heading: wrap2Pi(c.heading + c.r * extraSimS),
+        };
+      }
       const p = prevById.get(c.id);
       if (!p) return c;
 

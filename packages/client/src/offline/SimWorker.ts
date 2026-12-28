@@ -435,7 +435,8 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
 
 function loop(): void {
   const now = performance.now();
-  const realDt = Math.min((now - last) / 1000, 0.25);
+  const maxRealDt = timeScale >= 16 ? 0.035 : timeScale >= 8 ? 0.05 : 0.12;
+  const realDt = Math.min((now - last) / 1000, maxRealDt);
   last = now;
   if (world) {
     if (!paused) {
@@ -509,6 +510,7 @@ function loop(): void {
     };
     post({ type: 'binarySnapshot', frame, meta }, [frame]);
   }
-  setTimeout(loop, POST_INTERVAL_MS);
+  const elapsedMs = performance.now() - now;
+  setTimeout(loop, Math.max(1, POST_INTERVAL_MS - elapsedMs));
 }
 loop();

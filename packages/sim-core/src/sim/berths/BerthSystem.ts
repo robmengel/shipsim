@@ -184,6 +184,28 @@ export class BerthSystem {
   }
 
   /** Dredged harbor slip water depth floor so coarse coastal tiles near vertical seawalls don't falsely ground vessels. */
+  hasNearbyInteraction(
+    vesselId: string,
+    east: number,
+    north: number,
+    L: number,
+    B: number,
+    marginM = 25,
+  ): boolean {
+    if (this.isVesselMoored(vesselId)) return true;
+    const halfL = 0.5 * L + 50 + marginM;
+    const r2 = B + 40 + marginM;
+    const r2Sq = r2 * r2;
+    for (const b of this.berths) {
+      if (b.walls.length === 0) continue;
+      const de = east - b.frame.originEast;
+      const dn = north - b.frame.originNorth;
+      const r1 = b.frame.boundsS + halfL;
+      if (de * de + dn * dn <= r1 * r1 + r2Sq) return true;
+    }
+    return false;
+  }
+
   queryWaterDepth(
     east: number,
     north: number,

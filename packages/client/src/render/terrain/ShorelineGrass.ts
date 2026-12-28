@@ -25,7 +25,6 @@ const CELL_SIZE_M = 64;
 const ACTIVE_RADIUS_M = 490;
 const EVICT_RADIUS_M = 720;
 const SAMPLE_STEP_M = 2.7;
-const CHUNK_GATHER_RADIUS_M = 3_200;
 const MAX_CELLS_PER_UPDATE = 12;
 const REPACK_MOVE_M = 22;
 const FLOATS_PER_TUFT = 9; // (e, y, n, yaw, scaleXZ, scaleY, r, g, b)
@@ -153,7 +152,7 @@ export function createGrassTuftMaterial(
         vec3 gsRootWorld = (modelMatrix * gsOrigin).xyz;
         float gsHorizDist = length(gsRootWorld.xz - cameraPosition.xz);
         float gsAltFade = 1.0 - smoothstep(520.0, 920.0, cameraPosition.y - gsRootWorld.y);
-        float gsDistScale = (1.0 - smoothstep(310.0, uMaxDist, gsHorizDist)) * gsAltFade;
+        float gsDistScale = (1.0 - smoothstep(uMaxDist * 0.6326, uMaxDist, gsHorizDist)) * gsAltFade;
         transformed *= gsDistScale;`,
       )
       .replace(
@@ -207,6 +206,152 @@ interface LocalBuilding {
   verts: [number, number][];
 }
 
+interface IndexedSurfChunk {
+  east: number;
+  north: number;
+  minE: number;
+  maxE: number;
+  minN: number;
+  maxN: number;
+  polys: LocalPoly[];
+}
+
+interface IndexedRoadChunk {
+  east: number;
+  north: number;
+  minE: number;
+  maxE: number;
+  minN: number;
+  maxN: number;
+  segs: LocalRoadSeg[];
+}
+
+interface IndexedBuildingChunk {
+  east: number;
+  north: number;
+  minE: number;
+  maxE: number;
+  minN: number;
+  maxN: number;
+  buildings: LocalBuilding[];
+}
+
+const surfChunkCache = new WeakMap<ParsedSurfaceChunk, IndexedSurfChunk>();
+const roadChunkCache = new WeakMap<ParsedRoadChunk, IndexedRoadChunk>();
+const buildingChunkCache = new WeakMap<ParsedBuildingChunk, IndexedBuildingChunk>();
+
+function indexSurfaceChunk(parsed: ParsedSurfaceChunk, east: number, north: number): IndexedSurfChunk {
+  const cached = surfChunkCache.get(parsed);
+  if (cached && cached.east === east && cached.north === north) return cached;
+  let cMinE = Infinity;
+  let cMaxE = -Infinity;
+  let cMinN = Infinity;
+  let cMaxN = -Infinity;
+  const polys: LocalPoly[] = [];
+  for (const p of parsed.polygons) {
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    const outer: [number, number][] = [];
+    for (const pt of p.outer) {
+      const pe = east + pt[0];
+      const pn = north + pt[1];
+      outer.push([pe, pn]);
+      if (pe < minE) minE = pe;
+      if (pe > maxE) maxE = pe;
+      if (pn < minN) minN = pn;
+      if (pn > maxN) maxN = pn;
+    }
+    if (outer.length === 0) continue;
+    const holes: [number, number][][] = [];
+    for (const h of p.holes) {
+      const hr: [number, number][] = [];
+      for (const pt of h) hr.push([east + pt[0], north + pt[1]]);
+      if (hr.length >= 3) holes.push(hr);
+    }
+    polys.push({ surfaceClass: p.surfaceClass, minE, maxE, minN, maxN, outer, holes });
+    if (minE < cMinE) cMinE = minE;
+    if (maxE > cMaxE) cMaxE = maxE;
+    if (minN < cMinN) cMinN = minN;
+    if (maxN > cMaxN) cMaxN = maxN;
+  }
+  const indexed: IndexedSurfChunk = { east, north, minE: cMinE, maxE: cMaxE, minN: cMinN, maxN: cMaxN, polys };
+  surfChunkCache.set(parsed, indexed);
+  return indexed;
+}
+
+function indexRoadChunk(parsed: ParsedRoadChunk, east: number, north: number): IndexedRoadChunk {
+  const cached = roadChunkCache.get(parsed);
+  if (cached && cached.east === east && cached.north === north) return cached;
+  let cMinE = Infinity;
+  let cMaxE = -Infinity;
+  let cMinN = Infinity;
+  let cMaxN = -Infinity;
+  const segs: LocalRoadSeg[] = [];
+  for (const r of parsed.roads) {
+    if ((r.tier & ROAD_FLAG_ELEVATED_DECK) !== 0) continue;
+    const halfW = ROAD_TIER_HALF_W[r.tier & 0x1f] ?? 2.8;
+    const pad = halfW + 1.25;
+    const padSq = pad * pad;
+    for (let i = 0; i < r.verts.length - 1; i++) {
+      const a = r.verts[i]!;
+      const b = r.verts[i + 1]!;
+      const e0 = east + a[0];
+      const n0 = north + a[1];
+      const e1 = east + b[0];
+      const n1 = north + b[1];
+      const minE = Math.min(e0, e1) - pad;
+      const maxE = Math.max(e0, e1) + pad;
+      const minN = Math.min(n0, n1) - pad;
+      const maxN = Math.max(n0, n1) + pad;
+      segs.push({ e0, n0, e1, n1, minE, maxE, minN, maxN, padSq });
+      if (minE < cMinE) cMinE = minE;
+      if (maxE > cMaxE) cMaxE = maxE;
+      if (minN < cMinN) cMinN = minN;
+      if (maxN > cMaxN) cMaxN = maxN;
+    }
+  }
+  const indexed: IndexedRoadChunk = { east, north, minE: cMinE, maxE: cMaxE, minN: cMinN, maxN: cMaxN, segs };
+  roadChunkCache.set(parsed, indexed);
+  return indexed;
+}
+
+function indexBuildingChunk(parsed: ParsedBuildingChunk, east: number, north: number): IndexedBuildingChunk {
+  const cached = buildingChunkCache.get(parsed);
+  if (cached && cached.east === east && cached.north === north) return cached;
+  let cMinE = Infinity;
+  let cMaxE = -Infinity;
+  let cMinN = Infinity;
+  let cMaxN = -Infinity;
+  const buildings: LocalBuilding[] = [];
+  for (const b of parsed.buildings) {
+    let minE = Infinity;
+    let maxE = -Infinity;
+    let minN = Infinity;
+    let maxN = -Infinity;
+    const verts: [number, number][] = [];
+    for (const pt of b.verts) {
+      const pe = east + pt[0];
+      const pn = north + pt[1];
+      verts.push([pe, pn]);
+      if (pe < minE) minE = pe;
+      if (pe > maxE) maxE = pe;
+      if (pn < minN) minN = pn;
+      if (pn > maxN) maxN = pn;
+    }
+    if (verts.length === 0) continue;
+    buildings.push({ minE, maxE, minN, maxN, verts });
+    if (minE < cMinE) cMinE = minE;
+    if (maxE > cMaxE) cMaxE = maxE;
+    if (minN < cMinN) cMinN = minN;
+    if (maxN > cMaxN) cMaxN = maxN;
+  }
+  const indexed: IndexedBuildingChunk = { east, north, minE: cMinE, maxE: cMaxE, minN: cMinN, maxN: cMaxN, buildings };
+  buildingChunkCache.set(parsed, indexed);
+  return indexed;
+}
+
 interface BerthBox {
   originE: number;
   originN: number;
@@ -250,9 +395,16 @@ export class ShorelineGrass {
   readonly mesh: THREE.InstancedMesh;
   readonly uniforms: GrassMaterialUniforms;
   private readonly maxInstances: number;
+  private readonly isCoarse: boolean;
+  private readonly activeRadiusM: number;
+  private readonly evictRadiusM: number;
+  private readonly sampleStepM: number;
+  private readonly baseMaxCellsPerUpdate: number;
+  private readonly baseRepackMoveM: number;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly geometry: THREE.BufferGeometry;
   private readonly cells = new Map<string, Float32Array>();
+  private readonly loadedChunkBounds = new Map<string, [number, number, number, number]>();
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
 
@@ -270,11 +422,17 @@ export class ShorelineGrass {
 
   constructor(isCoarse = false) {
     this.group.name = 'shoreline-grass';
+    this.isCoarse = isCoarse;
     this.maxInstances = isCoarse ? 7_000 : 18_000;
+    this.activeRadiusM = isCoarse ? 360 : ACTIVE_RADIUS_M;
+    this.evictRadiusM = isCoarse ? 560 : EVICT_RADIUS_M;
+    this.sampleStepM = isCoarse ? 3.6 : SAMPLE_STEP_M;
+    this.baseMaxCellsPerUpdate = isCoarse ? 4 : MAX_CELLS_PER_UPDATE;
+    this.baseRepackMoveM = isCoarse ? 34 : REPACK_MOVE_M;
     this.uniforms = {
       uGrassTime: { value: 0 },
       uWindAmp: { value: 0.14 },
-      uMaxDist: { value: ACTIVE_RADIUS_M },
+      uMaxDist: { value: this.activeRadiusM },
     };
     this.geometry = buildGrassTuftGeometry();
     this.material = createGrassTuftMaterial(this.uniforms);
@@ -326,11 +484,30 @@ export class ShorelineGrass {
 
   invalidate(): void {
     this.cells.clear();
+    this.loadedChunkBounds.clear();
+    this.lastRevSum = -1;
     this.mesh.count = 0;
     this.lastPackCamX = Number.NaN;
     this.lastPackCamZ = Number.NaN;
     this.lastCheckCamX = Number.NaN;
     this.lastCheckCamZ = Number.NaN;
+  }
+
+  private evictCellsInBounds(minE: number, maxE: number, minN: number, maxN: number): boolean {
+    if (minE > maxE || minN > maxN) return false;
+    const minCx = Math.floor(minE / CELL_SIZE_M);
+    const maxCx = Math.floor(maxE / CELL_SIZE_M);
+    const minCz = Math.floor(minN / CELL_SIZE_M);
+    const maxCz = Math.floor(maxN / CELL_SIZE_M);
+    let evicted = false;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        if (this.cells.delete(cellKey(cx, cz))) {
+          evicted = true;
+        }
+      }
+    }
+    return evicted;
   }
 
   private isInLockApron(e: number, n: number): boolean {
@@ -384,36 +561,15 @@ export class ShorelineGrass {
     const cMaxE = cMinE + CELL_SIZE_M;
     const cMinN = cz * CELL_SIZE_M;
     const cMaxN = cMinN + CELL_SIZE_M;
-    const cenE = cMinE + CELL_SIZE_M * 0.5;
-    const cenN = cMinN + CELL_SIZE_M * 0.5;
 
     const localSurfs: LocalPoly[] = [];
     if (surfaces) {
       for (const ch of surfaces.getLoadedParsedChunks()) {
-        if (Math.hypot(ch.east - cenE, ch.north - cenN) > CHUNK_GATHER_RADIUS_M) continue;
-        for (const p of ch.parsed.polygons) {
-          let minE = Infinity;
-          let maxE = -Infinity;
-          let minN = Infinity;
-          let maxN = -Infinity;
-          const outer: [number, number][] = [];
-          for (const pt of p.outer) {
-            const pe = ch.east + pt[0];
-            const pn = ch.north + pt[1];
-            outer.push([pe, pn]);
-            if (pe < minE) minE = pe;
-            if (pe > maxE) maxE = pe;
-            if (pn < minN) minN = pn;
-            if (pn > maxN) maxN = pn;
-          }
-          if (maxE < cMinE || minE > cMaxE || maxN < cMinN || minN > cMaxN) continue;
-          const holes: [number, number][][] = [];
-          for (const h of p.holes) {
-            const hr: [number, number][] = [];
-            for (const pt of h) hr.push([ch.east + pt[0], ch.north + pt[1]]);
-            if (hr.length >= 3) holes.push(hr);
-          }
-          localSurfs.push({ surfaceClass: p.surfaceClass, minE, maxE, minN, maxN, outer, holes });
+        const idx = indexSurfaceChunk(ch.parsed, ch.east, ch.north);
+        if (idx.maxE < cMinE || idx.minE > cMaxE || idx.maxN < cMinN || idx.minN > cMaxN) continue;
+        for (const p of idx.polys) {
+          if (p.maxE < cMinE || p.minE > cMaxE || p.maxN < cMinN || p.minN > cMaxN) continue;
+          localSurfs.push(p);
         }
       }
     }
@@ -421,26 +577,11 @@ export class ShorelineGrass {
     const localRoads: LocalRoadSeg[] = [];
     if (roads) {
       for (const ch of roads.getLoadedParsedChunks()) {
-        if (Math.hypot(ch.east - cenE, ch.north - cenN) > CHUNK_GATHER_RADIUS_M) continue;
-        for (const r of ch.parsed.roads) {
-          if ((r.tier & ROAD_FLAG_ELEVATED_DECK) !== 0) continue;
-          const halfW = ROAD_TIER_HALF_W[r.tier & 0x1f] ?? 2.8;
-          const pad = halfW + 1.25;
-          const padSq = pad * pad;
-          for (let i = 0; i < r.verts.length - 1; i++) {
-            const a = r.verts[i]!;
-            const b = r.verts[i + 1]!;
-            const e0 = ch.east + a[0];
-            const n0 = ch.north + a[1];
-            const e1 = ch.east + b[0];
-            const n1 = ch.north + b[1];
-            const minE = Math.min(e0, e1) - pad;
-            const maxE = Math.max(e0, e1) + pad;
-            const minN = Math.min(n0, n1) - pad;
-            const maxN = Math.max(n0, n1) + pad;
-            if (maxE < cMinE || minE > cMaxE || maxN < cMinN || minN > cMaxN) continue;
-            localRoads.push({ e0, n0, e1, n1, minE, maxE, minN, maxN, padSq });
-          }
+        const idx = indexRoadChunk(ch.parsed, ch.east, ch.north);
+        if (idx.maxE < cMinE || idx.minE > cMaxE || idx.maxN < cMinN || idx.minN > cMaxN) continue;
+        for (const seg of idx.segs) {
+          if (seg.maxE < cMinE || seg.minE > cMaxE || seg.maxN < cMinN || seg.minN > cMaxN) continue;
+          localRoads.push(seg);
         }
       }
     }
@@ -448,33 +589,21 @@ export class ShorelineGrass {
     const localBuildings: LocalBuilding[] = [];
     if (buildings) {
       for (const ch of buildings.getLoadedParsedChunks()) {
-        if (Math.hypot(ch.east - cenE, ch.north - cenN) > CHUNK_GATHER_RADIUS_M) continue;
-        for (const b of ch.parsed.buildings) {
-          let minE = Infinity;
-          let maxE = -Infinity;
-          let minN = Infinity;
-          let maxN = -Infinity;
-          const verts: [number, number][] = [];
-          for (const pt of b.verts) {
-            const pe = ch.east + pt[0];
-            const pn = ch.north + pt[1];
-            verts.push([pe, pn]);
-            if (pe < minE) minE = pe;
-            if (pe > maxE) maxE = pe;
-            if (pn < minN) minN = pn;
-            if (pn > maxN) maxN = pn;
-          }
-          if (maxE < cMinE || minE > cMaxE || maxN < cMinN || minN > cMaxN) continue;
-          localBuildings.push({ minE, maxE, minN, maxN, verts });
+        const idx = indexBuildingChunk(ch.parsed, ch.east, ch.north);
+        if (idx.maxE < cMinE || idx.minE > cMaxE || idx.maxN < cMinN || idx.minN > cMaxN) continue;
+        for (const b of idx.buildings) {
+          if (b.maxE < cMinE || b.minE > cMaxE || b.maxN < cMinN || b.minN > cMaxN) continue;
+          localBuildings.push(b);
         }
       }
     }
 
     const out: number[] = [];
     const deckMask = draper.deckMask;
+    const step = this.sampleStepM;
 
-    for (let ge = cMinE + SAMPLE_STEP_M * 0.5; ge < cMaxE; ge += SAMPLE_STEP_M) {
-      for (let gn = cMinN + SAMPLE_STEP_M * 0.5; gn < cMaxN; gn += SAMPLE_STEP_M) {
+    for (let ge = cMinE + step * 0.5; ge < cMaxE; ge += step) {
+      for (let gn = cMinN + step * 0.5; gn < cMaxN; gn += step) {
         const jE = (gbHash12Cpu(ge * 0.73 + 11.4, gn * 0.91 - 5.2) - 0.5) * 2.3;
         const jN = (gbHash12Cpu(gn * 0.87 - 7.3, ge * 0.61 + 19.8) - 0.5) * 2.3;
         const e = ge + jE;
@@ -594,6 +723,7 @@ export class ShorelineGrass {
     roads: ParsedChunkSource<ParsedRoadChunk> | null,
     buildings: ParsedChunkSource<ParsedBuildingChunk> | null,
     flushAll = false,
+    timeScale = 1,
   ): void {
     this.uniforms.uGrassTime.value = realClockS;
     this.uniforms.uWindAmp.value = THREE.MathUtils.clamp(0.10 + openHsM * 0.06, 0.10, 0.30);
@@ -614,27 +744,81 @@ export class ShorelineGrass {
       return;
     }
 
+    const activeRadiusM = this.activeRadiusM;
+    const evictRadiusM = this.evictRadiusM;
     const revSum =
       (surfaces?.getLoadedRevision() ?? 0) +
       (roads?.getLoadedRevision() ?? 0) +
       (buildings?.getLoadedRevision() ?? 0);
     if (revSum !== this.lastRevSum) {
       this.lastRevSum = revSum;
-      this.cells.clear();
-      this.lastPackCamX = Number.NaN;
-      this.lastPackCamZ = Number.NaN;
-      this.lastCheckCamX = Number.NaN;
-      this.lastCheckCamZ = Number.NaN;
+      const nextBounds = new Map<string, [number, number, number, number]>();
+      if (surfaces) {
+        for (const ch of surfaces.getLoadedParsedChunks()) {
+          const idx = indexSurfaceChunk(ch.parsed, ch.east, ch.north);
+          nextBounds.set(`s:${ch.key}:${ch.east}:${ch.north}`, [idx.minE, idx.maxE, idx.minN, idx.maxN]);
+        }
+      }
+      if (roads) {
+        for (const ch of roads.getLoadedParsedChunks()) {
+          const idx = indexRoadChunk(ch.parsed, ch.east, ch.north);
+          nextBounds.set(`r:${ch.key}:${ch.east}:${ch.north}`, [idx.minE, idx.maxE, idx.minN, idx.maxN]);
+        }
+      }
+      if (buildings) {
+        for (const ch of buildings.getLoadedParsedChunks()) {
+          const idx = indexBuildingChunk(ch.parsed, ch.east, ch.north);
+          nextBounds.set(`b:${ch.key}:${ch.east}:${ch.north}`, [idx.minE, idx.maxE, idx.minN, idx.maxN]);
+        }
+      }
+
+      const camMinE = camEast - activeRadiusM;
+      const camMaxE = camEast + activeRadiusM;
+      const camMinN = camNorth - activeRadiusM;
+      const camMaxN = camNorth + activeRadiusM;
+      let evictedAny = false;
+      let overlapsActive = false;
+
+      const handleChanged = (b: [number, number, number, number]) => {
+        if (this.evictCellsInBounds(b[0], b[1], b[2], b[3])) evictedAny = true;
+        if (b[0] <= b[1] && b[2] <= b[3] && b[0] <= camMaxE && b[1] >= camMinE && b[2] <= camMaxN && b[3] >= camMinN) {
+          overlapsActive = true;
+        }
+      };
+
+      for (const [k, b] of nextBounds) {
+        if (!this.loadedChunkBounds.has(k)) handleChanged(b);
+      }
+      for (const [k, b] of this.loadedChunkBounds) {
+        if (!nextBounds.has(k)) handleChanged(b);
+      }
+      this.loadedChunkBounds.clear();
+      for (const [k, b] of nextBounds) this.loadedChunkBounds.set(k, b);
+
+      if (evictedAny || overlapsActive) {
+        this.lastPackCamX = Number.NaN;
+        this.lastPackCamZ = Number.NaN;
+        this.lastCheckCamX = Number.NaN;
+        this.lastCheckCamZ = Number.NaN;
+      }
     }
 
-    const minCx = Math.floor((camEast - ACTIVE_RADIUS_M) / CELL_SIZE_M);
-    const maxCx = Math.floor((camEast + ACTIVE_RADIUS_M) / CELL_SIZE_M);
-    const minCz = Math.floor((camNorth - ACTIVE_RADIUS_M) / CELL_SIZE_M);
-    const maxCz = Math.floor((camNorth + ACTIVE_RADIUS_M) / CELL_SIZE_M);
+    const minCx = Math.floor((camEast - activeRadiusM) / CELL_SIZE_M);
+    const maxCx = Math.floor((camEast + activeRadiusM) / CELL_SIZE_M);
+    const minCz = Math.floor((camNorth - activeRadiusM) / CELL_SIZE_M);
+    const maxCz = Math.floor((camNorth + activeRadiusM) / CELL_SIZE_M);
+
+    const repackMoveM =
+      !flushAll && timeScale >= 16
+        ? this.baseRepackMoveM * 2.5
+        : !flushAll && timeScale >= 8
+          ? this.baseRepackMoveM * 1.75
+          : this.baseRepackMoveM;
+    const maxCells = !flushAll && timeScale >= 8 ? (this.isCoarse ? 2 : 6) : this.baseMaxCellsPerUpdate;
 
     const movedSinceCheck =
       !Number.isFinite(this.lastCheckCamX) ||
-      Math.hypot(camX - this.lastCheckCamX, camZ - this.lastCheckCamZ) >= REPACK_MOVE_M;
+      Math.hypot(camX - this.lastCheckCamX, camZ - this.lastCheckCamZ) >= repackMoveM;
 
     let builtAny = false;
     if (movedSinceCheck || this.cells.size === 0 || flushAll) {
@@ -647,7 +831,7 @@ export class ShorelineGrass {
           const cx = Number(key.slice(0, sep));
           const cz = Number(key.slice(sep + 1));
           const d = Math.hypot((cx + 0.5) * CELL_SIZE_M - camEast, (cz + 0.5) * CELL_SIZE_M - camNorth);
-          if (d > EVICT_RADIUS_M) this.cells.delete(key);
+          if (d > evictRadiusM) this.cells.delete(key);
         }
       }
 
@@ -657,7 +841,7 @@ export class ShorelineGrass {
           const dE = (cx + 0.5) * CELL_SIZE_M - camEast;
           const dN = (cz + 0.5) * CELL_SIZE_M - camNorth;
           const distSq = dE * dE + dN * dN;
-          if (distSq > (ACTIVE_RADIUS_M + CELL_SIZE_M * 0.72) ** 2) continue;
+          if (distSq > (activeRadiusM + CELL_SIZE_M * 0.72) ** 2) continue;
           const key = cellKey(cx, cz);
           if (!this.cells.has(key)) missing.push({ cx, cz, key, distSq });
         }
@@ -665,7 +849,7 @@ export class ShorelineGrass {
 
       if (missing.length > 0) {
         missing.sort((a, b) => a.distSq - b.distSq);
-        const budget = flushAll ? missing.length : Math.min(MAX_CELLS_PER_UPDATE, missing.length);
+        const budget = flushAll ? missing.length : Math.min(maxCells, missing.length);
         for (let i = 0; i < budget; i++) {
           const m = missing[i]!;
           this.cells.set(m.key, this.buildCell(m.cx, m.cz, this.draper, surfaces, roads, buildings));
@@ -677,7 +861,7 @@ export class ShorelineGrass {
     const needRepack =
       builtAny ||
       !Number.isFinite(this.lastPackCamX) ||
-      Math.hypot(camX - this.lastPackCamX, camZ - this.lastPackCamZ) >= REPACK_MOVE_M;
+      Math.hypot(camX - this.lastPackCamX, camZ - this.lastPackCamZ) >= repackMoveM;
     if (!needRepack) return;
 
     this.lastPackCamX = camX;

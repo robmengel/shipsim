@@ -72,6 +72,8 @@ export class DockingHud {
   private readonly unloadBtn: HTMLButtonElement;
   private readonly stopBtn: HTMLButtonElement;
   private lastLoadsKey = '';
+  private lastGridHtml = '';
+  private lastCargoMetaHtml = '';
   private latestClearance: BerthClearanceSnapshot | null = null;
   private showing = false;
 
@@ -226,13 +228,17 @@ export class DockingHud {
         ? `${touchKn.toFixed(2)} kt`
         : '--';
 
-    this.gridEl.innerHTML = `
+    const gridHtml = `
       <div class="dh-row"><span class="dh-lbl">FORE QUAY</span><span class="${foreCls}">${fmtFt(clr.foreQuayDistM)}</span></div>
       <div class="dh-row"><span class="dh-lbl">AFT QUAY</span><span class="${aftCls}">${fmtFt(clr.aftQuayDistM)}</span></div>
       <div class="dh-row"><span class="dh-lbl">CLOSING</span><span class="${closingClass(clr.lateralClosingMs)}">${closingKn.toFixed(2)} kt · ${closingFps.toFixed(2)} ft/s</span></div>
       <div class="dh-row"><span class="dh-lbl">SURGE / HDG</span><span class="${hdgCls}">${surgeKn >= 0 ? '+' : ''}${surgeKn.toFixed(1)} kt · ${hdgDeg >= 0 ? '+' : ''}${hdgDeg.toFixed(1)}°</span></div>
       <div class="dh-row"><span class="dh-lbl">${statusLabel}</span><span>${statusVal}</span></div>
       <div class="dh-row"><span class="dh-lbl">RANGE</span><span>${Math.round(clr.distToBerthM)} m</span></div>`;
+    if (gridHtml !== this.lastGridHtml) {
+      this.lastGridHtml = gridHtml;
+      this.gridEl.innerHTML = gridHtml;
+    }
 
     this.updateActionButton(clr);
     this.updateCargoSection(clr, cargo, activeContract);
@@ -285,7 +291,11 @@ export class DockingHud {
 
     const ukcFtText = cargo.ukcM !== null ? `UKC ${mToFt(cargo.ukcM).toFixed(1)} ft` : 'UKC --';
     const rateText = cargo.transferRateTps > 0 ? `${Math.round(cargo.transferRateTps)} t/s` : `${pct}%`;
-    this.cargoMetaEl.innerHTML = `<span>${pct}% · ${tonsFmt} / ${capFmt} t</span><span class="${cargo.ukcM !== null && cargo.ukcM < 0.25 ? 'warn' : ''}">${ukcFtText} · ${rateText}</span>`;
+    const metaHtml = `<span>${pct}% · ${tonsFmt} / ${capFmt} t</span><span class="${cargo.ukcM !== null && cargo.ukcM < 0.25 ? 'warn' : ''}">${ukcFtText} · ${rateText}</span>`;
+    if (metaHtml !== this.lastCargoMetaHtml) {
+      this.lastCargoMetaHtml = metaHtml;
+      this.cargoMetaEl.innerHTML = metaHtml;
+    }
 
     const loadsKey = cargo.availableLoads.join(',');
     if (loadsKey !== this.lastLoadsKey) {

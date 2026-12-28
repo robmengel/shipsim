@@ -589,6 +589,7 @@ function buildWarpedOceanGeometry(segs = 260): THREE.BufferGeometry {
 export class Ocean {
   readonly mesh: THREE.Mesh;
   readonly wakeField: WakeField;
+  private readonly isCoarse: boolean;
   private readonly uniforms: Record<string, THREE.IUniform>;
   private bathyTex: THREE.DataTexture;
   private readonly waveA: THREE.Vector4[];
@@ -607,6 +608,7 @@ export class Ocean {
 
   constructor(scene: THREE.Scene, sunDir: THREE.Vector3, fogColor: THREE.Color, fogDensity: number) {
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    this.isCoarse = isCoarse;
     this.wakeField = new WakeField(isCoarse);
 
     this.bathyTex = new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1, THREE.RGBAFormat);
@@ -729,12 +731,15 @@ export class Ocean {
     const b = bounds ?? { r0: 0, r1: m.rows - 1, c0: 0, c1: m.cols - 1 };
     const rows = b.r1 - b.r0 + 1;
     const cols = b.c1 - b.c0 + 1;
-    const pixels = new Uint8Array(cols * rows * 4);
-    for (let ir = 0; ir < rows; ir++) {
-      const r = b.r0 + ir;
+    const stride = this.isCoarse && rows * cols > 160_000 ? 2 : 1;
+    const texRows = Math.max(2, Math.ceil(rows / stride));
+    const texCols = Math.max(2, Math.ceil(cols / stride));
+    const pixels = new Uint8Array(texCols * texRows * 4);
+    for (let ir = 0; ir < texRows; ir++) {
+      const r = Math.min(b.r1, b.r0 + ir * stride);
       const lat = m.ulLat - r * m.dLat;
-      for (let ic = 0; ic < cols; ic++) {
-        const c = b.c0 + ic;
+      for (let ic = 0; ic < texCols; ic++) {
+        const c = Math.min(b.c1, b.c0 + ic * stride);
         const vis = df.sampleCellForVisual(r, c, waterLevelM);
         const depth = vis.anyWater ? vis.maxWaterDepth : 0;
         const enc = Math.round(Math.min(Math.max(depth / DEPTH_ENCODING_MAX_M, 0), 1) * 255);
@@ -747,16 +752,16 @@ export class Ocean {
           this.weatherSeed,
         );
         const encShelter = Math.round(Math.min(Math.max(shelterScale, 0), 1) * 255);
-        const idx = (ir * cols + ic) * 4;
+        const idx = (ir * texCols + ic) * 4;
         pixels[idx] = enc;
         pixels[idx + 1] = !vis.anyWater && vis.elev !== null && vis.elev - waterLevelM > 0.55 ? 255 : 0;
         pixels[idx + 2] = encShelter;
         pixels[idx + 3] = 255;
       }
     }
-    smoothWaterDepthPixels(pixels, cols, rows);
+    smoothWaterDepthPixels(pixels, texCols, texRows);
     this.bathyTex.dispose();
-    this.bathyTex = new THREE.DataTexture(pixels, cols, rows, THREE.RGBAFormat);
+    this.bathyTex = new THREE.DataTexture(pixels, texCols, texRows, THREE.RGBAFormat);
     this.bathyTex.magFilter = THREE.LinearFilter;
     this.bathyTex.minFilter = THREE.LinearFilter;
     this.bathyTex.wrapS = THREE.ClampToEdgeWrapping;

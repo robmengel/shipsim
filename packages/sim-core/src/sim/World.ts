@@ -812,17 +812,23 @@ export class World implements NpcWorldHost {
       if (nextLoad) this.actorLoadIds.set(aid, nextLoad);
     }
     for (const aid of this.actorLoadIds.keys()) {
+      const activeContract = this.contractManager.getActiveContract(aid);
+      if (
+        !activeContract ||
+        activeContract.status === 'completed' ||
+        activeContract.status === 'failed' ||
+        activeContract.status === 'abandoned'
+      ) {
+        continue;
+      }
       const target = this.resolveCargoTarget(aid);
       if (!target) continue;
       const cargoSnap = this.cargoSystem.snapshotForActor(aid, target.vessel, this.berthSystem);
       const mooredBerthId = this.berthSystem.getMooredBerthIdForActor(aid);
-      let inLockComplexId: 'soo' | 'chicago' | 'welland' | null = null;
-      if (this.lockSystem) {
-        const lSnap = this.lockSystem.snapshotForActor(aid, this.actorLockPoses(aid));
-        if (lSnap.clearance?.insideChamber) {
-          inLockComplexId = this.lockSystem.config.complexId;
-        }
-      }
+      const inLockComplexId: 'soo' | 'chicago' | 'welland' | null =
+        this.lockSystem && this.lockSystem.isAnyPoseInsideChamber(this.actorLockPoses(aid))
+          ? this.lockSystem.config.complexId
+          : null;
       if (
         this.contractManager.stepActor(
           dt,
