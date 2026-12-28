@@ -33,12 +33,18 @@ import {
   createSsBadger,
   type SsBadgerParts,
 } from './SsBadgerMesh';
+import {
+  buildTugMinnesotaMesh,
+  createTugMinnesota,
+  type TugMinnesotaParts,
+} from './TugMinnesotaMesh';
 
 export {
   createEdmundFitzgerald,
   createWilfredSykes,
   createUssSilversides,
   createSsBadger,
+  createTugMinnesota,
   createPaulRTregurtha,
   createMarkV,
   type VesselMeshInfo,
@@ -46,6 +52,7 @@ export {
   type WilfredSykesParts,
   type UssSilversidesParts,
   type SsBadgerParts,
+  type TugMinnesotaParts,
   type TregurthaParts,
   type MarkVParts,
 };
@@ -310,6 +317,27 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
     return info;
   }
 
+  const mnParts = info.group.userData.tugMinnesota as TugMinnesotaParts | undefined;
+  if (mnParts) {
+    const eq = mnParts.equipment;
+    const defs = createStandardNavLightDefs({
+      beamM: eq.sideSpanM / 0.96,
+      lengthM: L,
+      sideZ: eq.sideZ,
+      sideY: eq.sideY,
+      mastForeY: eq.mastForeY,
+      mastForeZ: eq.mastForeZ,
+      sternY: eq.sternY,
+      sternZ: eq.sternZ,
+    });
+    info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+    const slGroup = eq.searchlightOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    const puffGroup = eq.whistleOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 0.62);
+    info.whistlePuff = new WhistlePuffRig(eq.whistleOrigin.clone(), puffGroup, 0.45);
+    return info;
+  }
+
   const sideZ = isSub ? eye.z + 1.2 : isPlaning ? -L * 0.14 : isTug ? -L * 0.08 : eye.z;
   const sideY = isSub ? eye.y - 1.25 : isPlaning ? eye.y + 1.1 : eye.y + 0.35;
   const mastForeY = isSub ? eye.y + 3.45 : isPlaning ? eye.y + 2.25 : isTug ? eye.y + 3.8 : eye.y + 6.5;
@@ -360,6 +388,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   if (def.visual.style === 'wilfred-sykes') return attachVesselEquipment(buildWilfredSykesMesh(def), def);
   if (def.visual.style === 'silversides') return attachVesselEquipment(buildUssSilversidesMesh(def), def);
   if (def.visual.style === 'ss-badger') return attachVesselEquipment(buildSsBadgerMesh(def), def);
+  if (def.visual.style === 'tug-minnesota') return attachVesselEquipment(buildTugMinnesotaMesh(def), def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const freeboard = D - T;

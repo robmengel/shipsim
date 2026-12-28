@@ -62,6 +62,7 @@ export const CONFIG = {
     { id: 'mark-v-soc', label: 'US Navy Mark V SOC (82 ft · 50 kt Planing)', file: assetUrl('data/vessels/mark-v-soc.json'), planing: true },
     { id: 'uss-silversides', label: 'USS Silversides SS-236 (312 ft · Gato Submarine)', file: assetUrl('data/vessels/uss-silversides.json') },
     { id: 'ss-badger', label: 'SS Badger (410.5 ft · Lake Michigan Carferry)', file: assetUrl('data/vessels/ss-badger.json') },
+    { id: 'tug-minnesota', label: 'Tug Minnesota (64 ft · Damen Stan Tug 1907 ICE)', file: assetUrl('data/vessels/tug-minnesota.json') },
   ] satisfies VesselChoice[],
   defaultVesselId: SIM_CONSTANTS.defaultVesselId,
   portsFile: assetUrl('data/ports/ports.json'),

@@ -431,7 +431,10 @@ export class Game {
     this.hud.setBowThrusterSupported(this.currentResolved.hasBowThruster);
     this.menu.setLoadSupported(!this.currentResolved.isPlaning && !this.currentResolved.isSubmersible);
     this.hud.setContractsSupported(
-      !this.currentResolved.isPlaning && !this.currentResolved.isSubmersible && this.currentChoice.id !== 'great-lakes-tug',
+      !this.currentResolved.isPlaning &&
+        !this.currentResolved.isSubmersible &&
+        this.currentChoice.id !== 'great-lakes-tug' &&
+        this.currentChoice.id !== 'tug-minnesota',
     );
     this.bridge.onModeChanged = (online) => {
       syncOnlineUi();
@@ -697,7 +700,12 @@ export class Game {
     this.hud.setVesselSpecs(resolved.name, resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.menu.setLoadSupported(!resolved.isPlaning && !resolved.isSubmersible);
     this.syncContractsModalVessel();
-    this.hud.setContractsSupported(!resolved.isPlaning && !resolved.isSubmersible && choice.id !== 'great-lakes-tug');
+    this.hud.setContractsSupported(
+      !resolved.isPlaning &&
+        !resolved.isSubmersible &&
+        choice.id !== 'great-lakes-tug' &&
+        choice.id !== 'tug-minnesota',
+    );
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.controls.reset();
@@ -1304,7 +1312,11 @@ export class Game {
     this.menu.timeOfDaySelect.value = this.currentTimeOfDayId;
     this.menu.fogSelect.value = this.currentFogId;
     this.hud.setChallengeMode(false);
-    this.hud.setContractsSupported(!this.currentResolved.isPlaning && this.currentChoice.id !== 'great-lakes-tug');
+    this.hud.setContractsSupported(
+      !this.currentResolved.isPlaning &&
+        this.currentChoice.id !== 'great-lakes-tug' &&
+        this.currentChoice.id !== 'tug-minnesota',
+    );
     this.logTracker.resetPositionAnchor();
 
     const fallbackSpawn =

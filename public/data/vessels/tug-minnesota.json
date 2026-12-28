@@ -102,12 +102,12 @@
   },
   "visual": {
     "style": "tug-minnesota",
-    "hullColor": "#246246",
+    "hullColor": "#2b6d4e",
     "bottomColor": "#8f241c",
     "deckColor": "#828b92",
-    "houseColor": "#c42a35",
-    "stackColor": "#c42a35",
+    "houseColor": "#c9333d",
+    "stackColor": "#c9333d",
     "trimColor": "#eef2f0",
-    "stackBandColor": "#c8d0d6"
+    "stackBandColor": "#dce3e8"
   }
 }

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Tug Minnesota (Damen Stan Tug 1907 ICE) — Geometry & PBR Preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #adc0d4; font-family: system-ui, sans-serif; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; max-width: calc(100vw - 20px); }
+      button { padding: 5px 9px; border: 0; border-radius: 5px; background: #1d2731; color: #eef; cursor: pointer; font-size: 12px; }
+      button.active { background: #225e43; }
+      label.ctrl { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 5px; background: #1d2731; color: #eef; font-size: 12px; }
+      label.ctrl input { width: 92px; accent-color: #c62c37; }
+    </style>
+  </head>
+  <body>
+    <div id="ui"></div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+      import { createTugMinnesota } from '/packages/client/src/render/vessels/TugMinnesotaMesh.ts';
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#c2d0de');
+      scene.add(new THREE.HemisphereLight('#f2f6fb', '#4e5854', 1.85));
+
+      const sun = new THREE.DirectionalLight('#fff6e8', 2.35);
+      sun.position.set(-22, 28, -18);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 85;
+      sun.shadow.camera.left = -16;
+      sun.shadow.camera.right = 16;
+      sun.shadow.camera.top = 16;
+      sun.shadow.camera.bottom = -16;
+      scene.add(sun);
+
+      const fill = new THREE.DirectionalLight('#bdd2e8', 1.05);
+      fill.position.set(24, 14, 22);
+      scene.add(fill);
+
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(360, 360),
+        new THREE.MeshStandardMaterial({
+          color: '#3f5a57',
+          roughness: 0.42,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 0.88,
+        }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      water.receiveShadow = true;
+      scene.add(water);
+
+      const params = new URLSearchParams(location.search);
+      const wParam = parseFloat(params.get('w') ?? '42');
+      const initialW = Number.isFinite(wParam) ? Math.max(0, Math.min(100, wParam)) : 42;
+      const isStatic = params.get('static') === '1';
+
+      const ship = createTugMinnesota({ weathering: initialW / 100 });
+      scene.add(ship);
+      const parts = ship.userData.tugMinnesota;
+
+      const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.25, 600);
+      const controls = new OrbitControls(camera, renderer.domElement);
+
+      const views = {
+        'Port Bow 3/4 (Cuyahoga)': { pos: [-22, 6.2, -17], target: [0, 2.5, -0.5], fov: 32 },
+        'Stbd Bow 3/4 High (Ice)': { pos: [21, 9.2, -16], target: [0, 2.4, -0.4], fov: 32 },
+        'Stbd Stern 3/4 High (Deck & H-Bitt)': { pos: [20, 9.5, 19], target: [0, 2.0, 1.0], fov: 32 },
+        'Port Broadside': { pos: [-32, 3.8, 0.2], target: [0, 2.4, 0.0], fov: 28 },
+        'Stbd Broadside': { pos: [32, 3.8, 0.2], target: [0, 2.4, 0.0], fov: 28 },
+        'Stern Transom (Wilmington DE)': { pos: [5, 3.5, 22], target: [0, 1.2, 6.0], fov: 32 },
+        'Dead Ahead Bow (Push Fender)': { pos: [0.5, 3.2, -22], target: [0, 2.0, -4.0], fov: 32 },
+        'Wheelhouse & Roof Close-Up': { pos: [-9.5, 6.4, -7.2], target: [0, 4.2, -2.0], fov: 36 },
+        'Drydock Stern (Twin Kort Nozzles)': { pos: [7.5, -1.8, 16.5], target: [0, -1.8, 6.8], fov: 34, hideWater: true },
+        'Drydock Bow Forefoot': { pos: [-11.5, -1.4, -14.5], target: [0, -1.0, -6.0], fov: 34, hideWater: true },
+      };
+
+      const ui = document.getElementById('ui');
+      function setView(name) {
+        const v = views[name];
+        if (!v) return;
+        camera.position.set(...v.pos);
+        controls.target.set(...v.target);
+        camera.fov = v.fov ?? 32;
+        camera.updateProjectionMatrix();
+        controls.update();
+        water.visible = !v.hideWater;
+        scene.background = new THREE.Color(v.hideWater ? '#cfd6dc' : '#c2d0de');
+        [...ui.querySelectorAll('button.view-btn')].forEach((b) => b.classList.toggle('active', b.textContent === name));
+      }
+      for (const name of Object.keys(views)) {
+        const b = document.createElement('button');
+        b.className = 'view-btn';
+        b.textContent = name;
+        b.onclick = () => setView(name);
+        ui.appendChild(b);
+      }
+
+      const wLabel = document.createElement('label');
+      wLabel.className = 'ctrl';
+      const wText = document.createElement('span');
+      wText.textContent = `Weathering ${Math.round(initialW)}%`;
+      const wSlider = document.createElement('input');
+      wSlider.type = 'range';
+      wSlider.min = '0';
+      wSlider.max = '100';
+      wSlider.value = String(Math.round(initialW));
+      wSlider.oninput = () => {
+        const val = Number(wSlider.value);
+        wText.textContent = `Weathering ${val}%`;
+        parts.setWeathering(val / 100);
+      };
+      wLabel.append(wText, wSlider);
+      ui.appendChild(wLabel);
+
+      const rLabel = document.createElement('label');
+      rLabel.className = 'ctrl';
+      const rText = document.createElement('span');
+      rText.textContent = 'Rudder 0°';
+      const rSlider = document.createElement('input');
+      rSlider.type = 'range';
+      rSlider.min = '-45';
+      rSlider.max = '45';
+      rSlider.value = '0';
+      rSlider.oninput = () => {
+        const deg = Number(rSlider.value);
+        rText.textContent = `Rudder ${deg}°`;
+        const rad = THREE.MathUtils.degToRad(deg);
+        parts.rudders.forEach((r) => (r.rotation.y = rad));
+      };
+      rLabel.append(rText, rSlider);
+      ui.appendChild(rLabel);
+
+      const hashIdx = parseInt(location.hash.slice(1), 10);
+      setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
+      if (Number.isFinite(hashIdx)) ui.style.display = 'none';
+
+      window.setView = setView;
+      window.setWeathering = (pct) => {
+        wSlider.value = String(pct);
+        wText.textContent = `Weathering ${Math.round(pct)}%`;
+        parts.setWeathering(pct / 100);
+      };
+      window.setRudderDeg = (deg) => {
+        rSlider.value = String(deg);
+        rText.textContent = `Rudder ${Math.round(deg)}°`;
+        const rad = THREE.MathUtils.degToRad(deg);
+        parts.rudders.forEach((r) => (r.rotation.y = rad));
+      };
+
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      let last = performance.now();
+      renderer.setAnimationLoop((now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        if (!isStatic) {
+          parts.primaryRadar.rotation.y += dt * 2.2;
+          if (parts.propellers[0]) parts.propellers[0].rotation.z -= dt * 5.0;
+          if (parts.propellers[1]) parts.propellers[1].rotation.z += dt * 5.0;
+          parts.mastFlags.forEach((f, idx) => {
+            f.rotation.y = Math.sin(now * 0.0045 + idx * 0.9) * 0.08;
+          });
+        }
+        renderer.render(scene, camera);
+      });
+    </script>
+  </body>
+</html>
