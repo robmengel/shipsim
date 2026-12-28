@@ -313,6 +313,8 @@ describe('smart lake weather & breakwall/river sheltering', () => {
       { name: 'Mackinac Island harbor', lake: 'huron', lat: 45.847, lon: -84.618 },
       { name: 'Chicago Harbor inside breakwall', lake: 'michigan', lat: 41.888, lon: -87.606 },
       { name: 'Milwaukee Harbor inside breakwall', lake: 'michigan', lat: 43.025, lon: -87.892 },
+      { name: 'Ludington Harbor / Pere Marquette Lake (SS Badger dock)', lake: 'michigan', lat: 43.94929, lon: -86.45218 },
+      { name: 'Ludington Outer Harbor inside arrowhead breakwaters', lake: 'michigan', lat: 43.95254, lon: -86.46645 },
       { name: 'Duluth-Superior Harbor inside Minnesota Pt', lake: 'superior', lat: 46.768, lon: -92.1 },
       { name: 'Toronto Inner Harbour', lake: 'ontario', lat: 43.635, lon: -79.375 },
     ];
@@ -366,6 +368,18 @@ describe('smart lake weather & breakwall/river sheltering', () => {
     inRms = Math.sqrt(inRms / 120);
     outRms = Math.sqrt(outRms / 120);
     expect(inRms).toBeLessThan(outRms * 0.4);
+
+    // Ludington Harbor (Pere Marquette Lake + outer arrowhead breakwater basin) on Lake Michigan:
+    const michWorld = new World('michigan', null, 'storm', 5151);
+    const openMich = michWorld.env.preset.hsM;
+    expect(openMich).toBeGreaterThan(4.0);
+    const ludInside = computeLocalWaveHsM('michigan', 43.94929, -86.45218, openMich, michWorld.env.seed);
+    const ludEntrance = computeLocalWaveHsM('michigan', 43.953, -86.471, openMich, michWorld.env.seed);
+    const ludOpenLake = computeLocalWaveHsM('michigan', 43.95357, -86.4765, openMich, michWorld.env.seed);
+    expect(ludInside).toBeLessThanOrEqual(SHELTERED_MAX_HS_M + 1e-6);
+    expect(ludEntrance).toBeGreaterThan(ludInside);
+    expect(ludEntrance).toBeLessThan(openMich);
+    expect(ludOpenLake).toBeCloseTo(openMich, 4);
   });
 });
 

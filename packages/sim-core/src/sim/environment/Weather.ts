@@ -248,7 +248,16 @@ export function computeShelterWeight(lake: LakeId, lat: number, lon: number): nu
       const calumet = boxShelter(lat, lon, 41.71, 41.745, -87.56, -87.515, 0.006);
       const garyIndiana = boxShelter(lat, lon, 41.61, 41.675, -87.46, -87.32, 0.006);
       const milwaukee = boxShelter(lat, lon, 42.99, 43.05, -87.925, -87.884, 0.006);
-      return Math.max(chicagoHarbor, calumet, garyIndiana, milwaukee);
+      const ludingtonPereMarquette = boxShelter(lat, lon, 43.925, 43.958, -86.462, -86.422, 0.004);
+      const ludingtonBreakwater = boxShelter(lat, lon, 43.949, 43.957, -86.469, -86.460, 0.004);
+      return Math.max(
+        chicagoHarbor,
+        calumet,
+        garyIndiana,
+        milwaukee,
+        ludingtonPereMarquette,
+        ludingtonBreakwater,
+      );
     }
     case 'superior': {
       const duluthSuperior = boxShelter(lat, lon, 46.69, 46.79, -92.2, -92.09, 0.006);
