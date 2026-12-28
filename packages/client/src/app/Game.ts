@@ -938,7 +938,9 @@ export class Game {
     if (playerObj) this.cameraRig.update(playerObj.group, playerObj.bridgeEye, dt);
     // Re-centre sky/water on the camera after it moved this frame.
     this.scene.sky.follow(this.renderer.camera);
-    this.scene.ocean.update(simTime, this.renderer.camera);
+    const focusPos = playerObj?.group.position;
+    this.scene.ocean.update(simTime, this.renderer.camera, focusPos);
+    this.scene.renderPrePass(this.renderer.camera, simTime, focusPos);
 
     const playerSnap = world?.vessels.find((v) => v.id === 'player');
     if (playerSnap && world && this.depthField && !this.lakeTransitioning) {

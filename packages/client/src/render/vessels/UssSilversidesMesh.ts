@@ -611,7 +611,7 @@ function buildLoftedHullGroups(mats: SilversidesMaterials, detailTier = 0): THRE
   ): void {
     const base = bucket.pos.length / 3;
     bucket.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
-    bucket.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    bucket.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
   }
 
   const ringLen = 2 * nu + 1;
@@ -657,7 +657,7 @@ function buildLoftedHullGroups(mats: SilversidesMaterials, detailTier = 0): THRE
       const bucket = 0.5 * (a.y + b.y) < 0.25 ? buckets.lowerBlack : buckets.hazeGray;
       const base = bucket.pos.length / 3;
       bucket.pos.push(cBow.x, cBow.y, cBow.z, b.x, b.y, b.z, a.x, a.y, a.z);
-      bucket.idx.push(base, base + 1, base + 2);
+      bucket.idx.push(base, base + 2, base + 1);
     }
 
     const last = stations.length - 1;
@@ -670,7 +670,7 @@ function buildLoftedHullGroups(mats: SilversidesMaterials, detailTier = 0): THRE
       const bucket = 0.5 * (a.y + b.y) < 0.25 ? buckets.lowerBlack : buckets.sternBlack;
       const base = bucket.pos.length / 3;
       bucket.pos.push(cStn.x, cStn.y, cStn.z, a.x, a.y, a.z, b.x, b.y, b.z);
-      bucket.idx.push(base, base + 1, base + 2);
+      bucket.idx.push(base, base + 2, base + 1);
     }
   }
 

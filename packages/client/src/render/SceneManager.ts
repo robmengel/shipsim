@@ -45,6 +45,7 @@ import { buildTerrainMeshWithDraper, type TerrainPoolSplit, type TerrainRefine }
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
 import { Ocean } from './water/Ocean';
+import { WaveSpray } from './water/WaveSpray';
 
 const HAWSER_SEGS = 24;
 const MAX_SPOTLIGHTS = 3;
@@ -84,6 +85,9 @@ export class SceneManager {
   readonly scene = new THREE.Scene();
   readonly sky: Sky;
   readonly ocean: Ocean;
+  private readonly waveSpray: WaveSpray;
+  private waveComponents: readonly WaveComponent[] = [];
+  private openHsM = 0;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly spotLights: THREE.SpotLight[] = [];
   private readonly spotPosTmp = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
@@ -137,7 +141,9 @@ export class SceneManager {
     this.renderer = renderer;
     this.sky = new Sky(this.scene, renderer);
     const fog = this.scene.fog as THREE.FogExp2;
+    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     this.ocean = new Ocean(this.scene, this.sky.sunDir, HAZE_COLOR, fog.density);
+    this.waveSpray = new WaveSpray(this.scene, isCoarse);
     for (let i = 0; i < MAX_SPOTLIGHTS; i++) {
       const spot = new THREE.SpotLight(0xfff4d8, 12, 420, 0.28, 0.45, 1.35);
       spot.castShadow = false;
@@ -160,6 +166,12 @@ export class SceneManager {
     const density = fog?.density ?? 0.00009;
     this.ocean.setAtmosphere(
       this.sky.sunDir,
+      this.sky.sunLightColor,
+      this.sky.fogColor,
+      density,
+      atmo.nightFactor,
+    );
+    this.waveSpray.setAtmosphere(
       this.sky.sunLightColor,
       this.sky.fogColor,
       density,
@@ -263,6 +275,7 @@ export class SceneManager {
     if (this.lake === lake && this.lockVisualLake === wantLockLake && this.bridgesBuiltForLake === lake) return;
     if (this.lake !== lake) {
       this.ocean.clearBathymetryCache();
+      this.waveSpray.clear();
     }
     this.lake = lake;
     if (this.lockVisualLake !== wantLockLake) {
@@ -426,7 +439,14 @@ export class SceneManager {
   }
 
   setWaveField(components: readonly WaveComponent[], hsM: number, seed?: number, lake?: LakeId): void {
+    this.waveComponents = components;
+    this.openHsM = hsM;
     this.ocean.setWaveComponents(components, hsM, seed, lake ?? this.lake);
+  }
+
+  /** Renders the top-down GPU wake field pre-pass before the main scene pass. */
+  renderPrePass(camera: THREE.Camera, simTime: number, focusPos?: THREE.Vector3): void {
+    this.ocean.renderWakeField(this.renderer, simTime, camera, focusPos);
   }
 
   /** Stores fallback fairway buoy polyline and rebuilds aids to navigation (preferring ENC markers when loaded). */
@@ -955,14 +975,16 @@ export class SceneManager {
       camera.position.x,
       -camera.position.z,
     );
-    this.ocean.setWakeSources(wakeSources);
+    this.ocean.setWakeSources(wakeSources, simTime);
+    this.waveSpray.update(wakeSources, this.waveComponents, this.openHsM, simTime, realDt, camera);
     this.shorelineSurfaces.updateCamera(camera);
     this.shorelineRoads.updateCamera(camera);
     this.shorelineBuildings.updateCamera(camera);
     this.updateHawserVisual(couplings);
     this.updateChallengeGateVisual(challengeGate, simTime);
     this.sky.follow(camera);
-    this.ocean.update(simTime, camera);
+    const focusPos = this.vessels.get('player')?.group.position;
+    this.ocean.update(simTime, camera, focusPos);
   }
 
   private ensureChallengeGateVisual(): void {

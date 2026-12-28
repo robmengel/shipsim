@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>USS Silversides (SS-236 · Mare Island Gato-Class) — 3D Geometry Preview</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #141c24;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: #eef2f6;
+      }
+      #viewport {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .hud {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        z-index: 10;
+        background: rgba(14, 21, 29, 0.86);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 12px 14px;
+        max-width: 356px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+      }
+      .hud h1 {
+        margin: 0 0 3px;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        color: #f6f7f9;
+      }
+      .hud .sub {
+        font-size: 11px;
+        color: #a6b3c2;
+        margin-bottom: 10px;
+        line-height: 1.35;
+      }
+      .section-label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #8494a5;
+        margin: 8px 0 5px;
+      }
+      .btn-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 5px;
+      }
+      button {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e8eef5;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 6px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+        text-align: left;
+        transition: background 0.14s, border-color 0.14s;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.3);
+      }
+      button.active {
+        background: rgba(54, 118, 178, 0.44);
+        border-color: rgba(112, 178, 238, 0.8);
+      }
+      .controls-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 7px;
+        font-size: 11px;
+        color: #c7d1dc;
+      }
+      .controls-row span {
+        min-width: 84px;
+      }
+      .controls-row input[type='range'] {
+        flex: 1;
+        accent-color: #4f9be0;
+      }
+      .stats {
+        margin-top: 9px;
+        padding-top: 7px;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        font-size: 10.5px;
+        color: #93a3b4;
+        line-height: 1.45;
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="viewport"></canvas>
+
+    <div class="hud">
+      <h1>USS SILVERSIDES (SS-236)</h1>
+      <div class="sub">
+        Mare Island <i>Gato</i>-Class Fleet Submarine · Muskegon, MI<br />
+        311&prime;-9&Prime; LOA &times; 27&prime;-3.5&Prime; Beam &times; 15&prime;-3&Prime; Draft · 10 &times; 21&Prime; Tubes
+      </div>
+
+      <div class="section-label">Photo &amp; Blueprint Camera Views</div>
+      <div class="btn-grid" id="cam-presets">
+        <button data-cam="muskegonStbd" class="active">Stbd Broadside (2026)</button>
+        <button data-cam="portBowPier">Port Bow Pier View</button>
+        <button data-cam="portScoreboard">Bridge &amp; Scoreboard</button>
+        <button data-cam="aftDeckGun">Aft 4&Prime;/50 &amp; Bofors</button>
+        <button data-cam="overheadDrone">Overhead Deck Plan</button>
+        <button data-cam="outboardProfile">Blueprint Profile</button>
+        <button data-cam="sternGear">Twin Props &amp; Rudder</button>
+        <button data-cam="bridgePov">Bridge Lookout Eye</button>
+      </div>
+
+      <div class="section-label">Inspection Toggles</div>
+      <div class="btn-grid">
+        <button id="toggle-water" class="active">Water Plane: ON</button>
+        <button id="toggle-spin" class="active">Props &amp; SJ Radar: ON</button>
+        <button id="toggle-bowplanes">Bow Planes: Stowed</button>
+        <button id="toggle-wire">Wireframe: OFF</button>
+      </div>
+
+      <div class="controls-row">
+        <span>Sun Azimuth</span>
+        <input id="sun-azimuth" type="range" min="0" max="360" value="124" />
+      </div>
+      <div class="controls-row">
+        <span>Rudder</span>
+        <input id="rudder-angle" type="range" min="-35" max="35" value="0" />
+      </div>
+      <div class="controls-row">
+        <span>Dive Planes</span>
+        <input id="plane-angle" type="range" min="-25" max="25" value="0" />
+      </div>
+      <div class="controls-row">
+        <span>Periscopes</span>
+        <input id="scope-raise" type="range" min="-150" max="220" value="0" />
+      </div>
+
+      <div class="stats" id="stats">Building procedural geometry…</div>
+    </div>
+
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+      import { createUssSilversides } from './ussSilversides.js';
+
+      const canvas = document.getElementById('viewport');
+      const renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#c2d0dc');
+      scene.fog = new THREE.FogExp2('#c2d0dc', 0.0007);
+
+      // Procedural Lake Michigan / Muskegon Channel sky-to-water reflection environment
+      {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const envScene = new THREE.Scene();
+        const skyGeo = new THREE.SphereGeometry(60, 24, 16);
+        const pos = skyGeo.attributes.position;
+        const cols = new Float32Array(pos.count * 3);
+        const cZenith = new THREE.Color('#6b92b5');
+        const cHorizon = new THREE.Color('#dfe7ee');
+        const cWater = new THREE.Color('#1d3447');
+        const tmp = new THREE.Color();
+        for (let i = 0; i < pos.count; i++) {
+          const y = pos.getY(i) / 60;
+          if (y >= 0) tmp.copy(cHorizon).lerp(cZenith, Math.pow(y, 0.55));
+          else tmp.copy(cHorizon).lerp(cWater, Math.min(1, -y * 3.0));
+          cols[i * 3] = tmp.r;
+          cols[i * 3 + 1] = tmp.g;
+          cols[i * 3 + 2] = tmp.b;
+        }
+        skyGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        envScene.add(
+          new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })),
+        );
+        scene.environment = pmrem.fromScene(envScene).texture;
+        pmrem.dispose();
+        skyGeo.dispose();
+      }
+
+      const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.2, 3000);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.maxDistance = 500;
+      controls.minDistance = 1.5;
+
+      const hemiLight = new THREE.HemisphereLight('#e7f0f8', '#334857', 0.95);
+      scene.add(hemiLight);
+
+      const sunLight = new THREE.DirectionalLight('#fff7e8', 2.35);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(2048, 2048);
+      sunLight.shadow.camera.near = 10;
+      sunLight.shadow.camera.far = 320;
+      sunLight.shadow.camera.left = -70;
+      sunLight.shadow.camera.right = 70;
+      sunLight.shadow.camera.top = 70;
+      sunLight.shadow.camera.bottom = -70;
+      sunLight.shadow.bias = -0.00035;
+      scene.add(sunLight);
+
+      const fillLight = new THREE.DirectionalLight('#9bb8d3', 0.62);
+      fillLight.position.set(-80, 32, 60);
+      scene.add(fillLight);
+
+      function setSunAzimuth(deg) {
+        const rad = (deg * Math.PI) / 180;
+        const elev = (33 * Math.PI) / 180;
+        const r = 150;
+        sunLight.position.set(
+          Math.cos(elev) * Math.sin(rad) * r,
+          Math.sin(elev) * r,
+          Math.cos(elev) * Math.cos(rad) * r,
+        );
+      }
+      setSunAzimuth(124);
+
+      // Muskegon Channel water plane at design surface waterline y = 0
+      const waterGeo = new THREE.PlaneGeometry(1800, 1800, 64, 64);
+      waterGeo.rotateX(-Math.PI / 2);
+      const waterMat = new THREE.MeshPhysicalMaterial({
+        color: '#1c3e54',
+        roughness: 0.24,
+        metalness: 0.08,
+        reflectivity: 0.75,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.25,
+        transparent: true,
+        opacity: 0.91,
+      });
+      const water = new THREE.Mesh(waterGeo, waterMat);
+      water.receiveShadow = true;
+      scene.add(water);
+
+      let bowPlanesStowed = true;
+      let wireframeOn = false;
+      const sub = createUssSilversides({
+        lod: false,
+        bowPlanesStowed: true,
+      });
+      scene.add(sub);
+
+      function applyWireframe(flag) {
+        sub.traverse((o) => {
+          if (o.isMesh && o.material) {
+            const arr = Array.isArray(o.material) ? o.material : [o.material];
+            arr.forEach((mt) => {
+              mt.wireframe = flag;
+            });
+          }
+        });
+      }
+
+      function updateStats() {
+        let meshes = 0;
+        let tris = 0;
+        sub.traverse((o) => {
+          if (o.isMesh && o.geometry) {
+            meshes++;
+            const count = o.isInstancedMesh ? o.count : 1;
+            const idx = o.geometry.index;
+            const pos = o.geometry.attributes.position;
+            const t = idx ? idx.count / 3 : pos ? pos.count / 3 : 0;
+            tris += Math.round(t * count);
+          }
+        });
+        document.getElementById('stats').innerHTML =
+          `Draw meshes: <b>${meshes}</b> &middot; Effective triangles: <b>${tris.toLocaleString()}</b><br>` +
+          `Drag to orbit &middot; Right-drag to pan &middot; Scroll to zoom`;
+      }
+      updateStats();
+
+      // Camera presets matching our reference photographs & Booklet of General Plans!
+      // (Bow tip is at z = -47.51 m, Stern tip is at z = +47.51 m, +X = Starboard, -X = Port)
+      const PRESETS = {
+        muskegonStbd: { pos: [48, 7.2, -32], target: [0, 3.0, -4] },
+        portBowPier: { pos: [-14.5, 4.2, -55.5], target: [0, 2.5, -19] },
+        portScoreboard: { pos: [-11.5, 6.4, -10.8], target: [0, 6.1, -10.8] },
+        aftDeckGun: { pos: [14.5, 6.4, 15.5], target: [0, 3.8, -1.5] },
+        overheadDrone: { pos: [14, 24.5, -26], target: [0, 2.8, -6] },
+        outboardProfile: { pos: [88, 4.5, 0], target: [0, 3.0, 0] },
+        sternGear: { pos: [12.5, -1.5, 54.0], target: [0, -2.4, 41.5] },
+        bridgePov: {
+          pos: () => {
+            const e = sub.userData.bridgeEye;
+            return [e.x, e.y + 0.18, e.z + 0.25];
+          },
+          target: () => {
+            const e = sub.userData.bridgeEye;
+            return [0, e.y - 1.35, e.z - 32];
+          },
+        },
+      };
+
+      function setWaterVisible(vis) {
+        water.visible = vis;
+        const wb = document.getElementById('toggle-water');
+        wb.classList.toggle('active', vis);
+        wb.textContent = `Water Plane: ${vis ? 'ON' : 'OFF'}`;
+      }
+
+      function setCameraPreset(name) {
+        const p = PRESETS[name];
+        if (!p) return;
+        const pos = typeof p.pos === 'function' ? p.pos() : p.pos;
+        const tgt = typeof p.target === 'function' ? p.target() : p.target;
+        if (name === 'sternGear' && water.visible) {
+          setWaterVisible(false);
+        }
+        camera.position.set(pos[0], pos[1], pos[2]);
+        controls.target.set(tgt[0], tgt[1], tgt[2]);
+        controls.update();
+        document.querySelectorAll('#cam-presets button').forEach((b) => {
+          b.classList.toggle('active', b.dataset.cam === name);
+        });
+      }
+
+      window.setSilversidesView = setCameraPreset;
+      window.setSilversidesWater = setWaterVisible;
+      window.silversidesSub = () => sub;
+
+      setCameraPreset('muskegonStbd');
+
+      document.querySelectorAll('#cam-presets button').forEach((btn) => {
+        btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
+      });
+
+      let spinOn = true;
+      document.getElementById('toggle-water').addEventListener('click', () => {
+        setWaterVisible(!water.visible);
+      });
+      document.getElementById('toggle-spin').addEventListener('click', (e) => {
+        spinOn = !spinOn;
+        e.currentTarget.classList.toggle('active', spinOn);
+        e.currentTarget.textContent = `Props & SJ Radar: ${spinOn ? 'ON' : 'OFF'}`;
+      });
+      document.getElementById('toggle-bowplanes').addEventListener('click', (e) => {
+        bowPlanesStowed = !bowPlanesStowed;
+        sub.userData.setBowPlanesStowed(bowPlanesStowed);
+        e.currentTarget.classList.toggle('active', !bowPlanesStowed);
+        e.currentTarget.textContent = `Bow Planes: ${bowPlanesStowed ? 'Stowed' : 'Deployed'}`;
+      });
+      document.getElementById('toggle-wire').addEventListener('click', (e) => {
+        wireframeOn = !wireframeOn;
+        applyWireframe(wireframeOn);
+        e.currentTarget.classList.toggle('active', wireframeOn);
+        e.currentTarget.textContent = `Wireframe: ${wireframeOn ? 'ON' : 'OFF'}`;
+      });
+      document.getElementById('sun-azimuth').addEventListener('input', (e) => {
+        setSunAzimuth(Number(e.target.value));
+      });
+      document.getElementById('rudder-angle').addEventListener('input', (e) => {
+        const rad = (Number(e.target.value) * Math.PI) / 180;
+        if (sub.userData.rudders[0]) sub.userData.rudders[0].rotation.y = rad;
+      });
+      document.getElementById('plane-angle').addEventListener('input', (e) => {
+        const rad = (Number(e.target.value) * Math.PI) / 180;
+        if (bowPlanesStowed && Math.abs(rad) > 0.01) {
+          bowPlanesStowed = false;
+          sub.userData.setBowPlanesStowed(false);
+          const btn = document.getElementById('toggle-bowplanes');
+          btn.classList.add('active');
+          btn.textContent = 'Bow Planes: Deployed';
+        }
+        for (const bp of sub.userData.bowPlanes) {
+          if (bp.userData.pitchPivot) bp.userData.pitchPivot.rotation.x = rad;
+        }
+        if (sub.userData.sternPlanes) sub.userData.sternPlanes.rotation.x = -rad;
+      });
+      document.getElementById('scope-raise').addEventListener('input', (e) => {
+        const dy = Number(e.target.value) / 100;
+        if (sub.userData.periscopes) sub.userData.periscopes.position.y = dy;
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(clock.getDelta(), 0.05);
+        const t = clock.elapsedTime;
+
+        if (water.visible) {
+          const pos = waterGeo.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i);
+            const z = pos.getZ(i);
+            pos.setY(i, Math.sin(x * 0.055 + t * 1.15) * 0.06 + Math.cos(z * 0.045 + t * 0.9) * 0.05);
+          }
+          pos.needsUpdate = true;
+          waterGeo.computeVertexNormals();
+        }
+
+        if (spinOn) {
+          const props = sub.userData.propellers || [];
+          if (props[0]) props[0].rotation.z -= dt * 5.2;
+          if (props[1]) props[1].rotation.z += dt * 5.2;
+          if (sub.userData.sjRadar) sub.userData.sjRadar.rotation.y += dt * 1.35;
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+    </script>
+  </body>
+</html>

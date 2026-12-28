@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SS Wilfred Sykes (1949/1950 · Inland Steel Co.) — 3D Geometry Preview</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #141c24;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: #eef2f6;
+      }
+      #viewport {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .hud {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        z-index: 10;
+        background: rgba(15, 22, 30, 0.84);
+        backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 12px 14px;
+        max-width: 340px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+      }
+      .hud h1 {
+        margin: 0 0 3px;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        color: #f6f7f9;
+      }
+      .hud .sub {
+        font-size: 11px;
+        color: #a6b3c2;
+        margin-bottom: 10px;
+        line-height: 1.35;
+      }
+      .section-label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #8494a5;
+        margin: 8px 0 5px;
+      }
+      .btn-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 5px;
+      }
+      button {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e8eef5;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 6px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+        text-align: left;
+        transition: background 0.14s, border-color 0.14s;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.3);
+      }
+      button.active {
+        background: rgba(192, 38, 31, 0.42);
+        border-color: rgba(235, 92, 82, 0.75);
+      }
+      .controls-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 7px;
+        font-size: 11px;
+        color: #c7d1dc;
+      }
+      .controls-row input[type='range'] {
+        flex: 1;
+        accent-color: #d03b32;
+      }
+      .stats {
+        margin-top: 9px;
+        padding-top: 7px;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        font-size: 10.5px;
+        color: #93a3b4;
+        line-height: 1.45;
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="viewport"></canvas>
+
+    <div class="hud">
+      <h1>SS WILFRED SYKES (SELF-UNLOADER)</h1>
+      <div class="sub">
+        Lorain Hull #866 (1949) &middot; Fraser Self-Unloader (1975)<br />
+        678&prime;-0&Prime; LOA &times; 70&prime;-0&Prime; Beam &middot; 18 Hatches &middot; 250&prime;-0&Prime; Boom
+      </div>
+
+      <div class="section-label">Camera Views</div>
+      <div class="btn-grid" id="cam-presets">
+        <button data-cam="bowQuarter" class="active">Bow Quarter (Full)</button>
+        <button data-cam="pilothouse">Pilothouse &amp; Bow</button>
+        <button data-cam="boomTower">Loop-Belt &amp; Boom</button>
+        <button data-cam="sternQuarter">Stern &amp; Funnel</button>
+        <button data-cam="craneDeck">Boom Tip &amp; Crane</button>
+        <button data-cam="profile">Broadside Profile</button>
+        <button data-cam="sternGear">Prop &amp; Contraguide</button>
+        <button data-cam="bridgePov">Helmsman Eye</button>
+      </div>
+
+      <div class="section-label">Inspection Toggles</div>
+      <div class="btn-grid">
+        <button id="toggle-water" class="active">Water Plane: ON</button>
+        <button id="toggle-spin" class="active">Prop &amp; Radar: ON</button>
+        <button id="toggle-wire">Wireframe: OFF</button>
+        <button id="toggle-boom">Boom: Stowed 0&deg;</button>
+      </div>
+
+      <div class="controls-row">
+        <span>Boom Swing</span>
+        <input id="boom-swing" type="range" min="-90" max="90" value="0" />
+      </div>
+      <div class="controls-row">
+        <span>Weathering</span>
+        <input id="weathering-level" type="range" min="0" max="100" value="72" />
+      </div>
+      <div class="controls-row">
+        <span>Sun Azimuth</span>
+        <input id="sun-azimuth" type="range" min="0" max="360" value="132" />
+      </div>
+      <div class="controls-row">
+        <span>Rudder</span>
+        <input id="rudder-angle" type="range" min="-35" max="35" value="0" />
+      </div>
+
+      <div class="stats" id="stats">Building procedural geometry…</div>
+    </div>
+
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+      import { createWilfredSykes } from './wilfredSykes.js';
+
+      const canvas = document.getElementById('viewport');
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.06;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2('#c6d6e3', 0.00038);
+
+      // Procedural high-contrast equirectangular Great Lakes sky + cloud + horizon PMREM environment
+      // so PBR welded hull plate normals, frame oil-canning, brushed silver stack & glass reflect crisply
+      {
+        const sw = 1024;
+        const sh = 512;
+        const skyCanvas = document.createElement('canvas');
+        skyCanvas.width = sw;
+        skyCanvas.height = sh;
+        const g = skyCanvas.getContext('2d');
+
+        const skyGrad = g.createLinearGradient(0, 0, 0, sh);
+        skyGrad.addColorStop(0.0, '#3a6899');
+        skyGrad.addColorStop(0.26, '#6592bd');
+        skyGrad.addColorStop(0.46, '#bcd2e4');
+        skyGrad.addColorStop(0.498, '#eef3f7');
+        skyGrad.addColorStop(0.504, '#8aa3b8');
+        skyGrad.addColorStop(0.56, '#274862');
+        skyGrad.addColorStop(0.75, '#193247');
+        skyGrad.addColorStop(1.0, '#0f2130');
+        g.fillStyle = skyGrad;
+        g.fillRect(0, 0, sw, sh);
+
+        // Layered cumulus cloud banks above the Great Lakes horizon for rich specular breakup on steel
+        let seed = 866;
+        const rnd = () => {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          return seed / 4294967296;
+        };
+        for (let i = 0; i < 95; i++) {
+          const cx = rnd() * sw;
+          const cy = sh * (0.24 + Math.pow(rnd(), 1.3) * 0.23);
+          const rx = 28 + rnd() * 95;
+          const ry = 8 + rnd() * 24;
+          const cg = g.createRadialGradient(cx, cy - ry * 0.25, 2, cx, cy, rx);
+          const alpha = 0.12 + rnd() * 0.2;
+          cg.addColorStop(0.0, `rgba(255, 253, 248, ${alpha.toFixed(3)})`);
+          cg.addColorStop(0.55, `rgba(236, 242, 248, ${(alpha * 0.55).toFixed(3)})`);
+          cg.addColorStop(1.0, 'rgba(220, 232, 242, 0)');
+          g.fillStyle = cg;
+          for (const wrap of [-sw, 0, sw]) {
+            g.save();
+            g.translate(cx + wrap, cy);
+            g.scale(1, ry / rx);
+            g.beginPath();
+            g.arc(0, 0, rx, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+          }
+        }
+
+        // Warm solar corona halo for crisp metallic & wet-paint specular glints
+        const sunX = sw * 0.63;
+        const sunY = sh * 0.32;
+        const sunGrad = g.createRadialGradient(sunX, sunY, 3, sunX, sunY, 130);
+        sunGrad.addColorStop(0.0, 'rgba(255, 252, 238, 0.95)');
+        sunGrad.addColorStop(0.18, 'rgba(255, 246, 222, 0.45)');
+        sunGrad.addColorStop(1.0, 'rgba(255, 244, 218, 0)');
+        g.fillStyle = sunGrad;
+        g.fillRect(sunX - 135, sunY - 135, 270, 270);
+
+        const skyTex = new THREE.CanvasTexture(skyCanvas);
+        skyTex.mapping = THREE.EquirectangularReflectionMapping;
+        skyTex.colorSpace = THREE.SRGBColorSpace;
+
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        pmrem.compileEquirectangularShader();
+        scene.environment = pmrem.fromEquirectangular(skyTex).texture;
+        scene.environmentIntensity = 0.92;
+        scene.background = skyTex;
+        pmrem.dispose();
+      }
+
+      const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.3, 4000);
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.maxDistance = 900;
+      controls.minDistance = 2.0;
+
+      // Directional sun + sky/water hemisphere + gentle shadow-side bounce fill
+      const hemiLight = new THREE.HemisphereLight('#e5eff8', '#334858', 0.9);
+      scene.add(hemiLight);
+
+      const sunLight = new THREE.DirectionalLight('#fff6e5', 2.4);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(2048, 2048);
+      sunLight.shadow.camera.near = 10;
+      sunLight.shadow.camera.far = 520;
+      sunLight.shadow.camera.left = -140;
+      sunLight.shadow.camera.right = 140;
+      sunLight.shadow.camera.top = 140;
+      sunLight.shadow.camera.bottom = -140;
+      sunLight.shadow.bias = -0.00035;
+      scene.add(sunLight);
+
+      const fillLight = new THREE.DirectionalLight('#9cb8d4', 0.55);
+      fillLight.position.set(-120, 45, 90);
+      scene.add(fillLight);
+
+      function setSunAzimuth(deg) {
+        const rad = (deg * Math.PI) / 180;
+        const elev = (32 * Math.PI) / 180;
+        const r = 220;
+        sunLight.position.set(
+          Math.cos(elev) * Math.sin(rad) * r,
+          Math.sin(elev) * r,
+          Math.cos(elev) * Math.cos(rad) * r,
+        );
+      }
+      setSunAzimuth(132);
+
+      // Procedural multi-octave Great Lakes water ripple normal map + water plane at y = 0
+      function createWaterNormalTexture(size = 256) {
+        const h = new Float32Array(size * size);
+        const tau = Math.PI * 2;
+        for (let y = 0; y < size; y++) {
+          const v = y / size;
+          for (let x = 0; x < size; x++) {
+            const u = x / size;
+            const w1 = Math.sin(tau * (u * 3 + v * 2)) * 0.45 + Math.cos(tau * (u * 5 - v * 3)) * 0.35;
+            const w2 = Math.sin(tau * (u * 9 + v * 7) + 1.3) * 0.2 + Math.cos(tau * (u * 13 - v * 11)) * 0.14;
+            const w3 = Math.sin(tau * (u * 23 + v * 19) + 0.7) * 0.08 + Math.cos(tau * (u * 29 - v * 23)) * 0.06;
+            h[y * size + x] = w1 + w2 + w3;
+          }
+        }
+        const rgba = new Uint8Array(size * size * 4);
+        for (let y = 0; y < size; y++) {
+          const ym = (y - 1 + size) % size;
+          const yp = (y + 1) % size;
+          for (let x = 0; x < size; x++) {
+            const xm = (x - 1 + size) % size;
+            const xp = (x + 1) % size;
+            const dx = (h[y * size + xp] - h[y * size + xm]) * 1.4;
+            const dy = (h[yp * size + x] - h[ym * size + x]) * 1.4;
+            const inv = 1 / Math.hypot(-dx, -dy, 1);
+            const p = (y * size + x) * 4;
+            rgba[p] = Math.round(((-dx * inv) * 0.5 + 0.5) * 255);
+            rgba[p + 1] = Math.round(((-dy * inv) * 0.5 + 0.5) * 255);
+            rgba[p + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+            rgba[p + 3] = 255;
+          }
+        }
+        const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(64, 64);
+        tex.magFilter = THREE.LinearFilter;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.generateMipmaps = true;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      const waterNormalTex = createWaterNormalTexture(256);
+      const waterGeo = new THREE.PlaneGeometry(2800, 2800, 72, 72);
+      waterGeo.rotateX(-Math.PI / 2);
+      const waterMat = new THREE.MeshPhysicalMaterial({
+        color: '#16384d',
+        roughness: 0.16,
+        metalness: 0.06,
+        reflectivity: 0.85,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.16,
+        normalMap: waterNormalTex,
+        normalScale: new THREE.Vector2(0.42, 0.42),
+        transparent: true,
+        opacity: 0.94,
+      });
+      const water = new THREE.Mesh(waterGeo, waterMat);
+      water.receiveShadow = true;
+      scene.add(water);
+
+      // Build SS Wilfred Sykes (Self-Unloader with PBR Textures & Weathering)
+      let boomAngleDeg = 0;
+      let weatheringPct = 72;
+      let wireframeOn = false;
+      let ship = null;
+
+      function rebuildShip() {
+        if (ship) {
+          scene.remove(ship);
+          ship.userData.dispose();
+        }
+        ship = createWilfredSykes({
+          lod: false,
+          boomSlewDeg: boomAngleDeg,
+          weathering: weatheringPct / 100,
+        });
+        scene.add(ship);
+        applyWireframe(wireframeOn);
+        updateStats();
+      }
+
+      function applyWireframe(flag) {
+        if (!ship) return;
+        ship.traverse((o) => {
+          if (o.isMesh && o.material) {
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            mats.forEach((mt) => {
+              mt.wireframe = flag;
+            });
+          }
+        });
+      }
+
+      function updateStats() {
+        let meshes = 0;
+        let tris = 0;
+        ship.traverse((o) => {
+          if (o.isMesh && o.geometry) {
+            meshes++;
+            const count = o.isInstancedMesh ? o.count : 1;
+            const idx = o.geometry.index;
+            const pos = o.geometry.attributes.position;
+            const t = idx ? idx.count / 3 : pos ? pos.count / 3 : 0;
+            tris += Math.round(t * count);
+          }
+        });
+        document.getElementById('stats').innerHTML =
+          `Draw meshes: <b>${meshes}</b> &middot; Effective triangles: <b>${tris.toLocaleString()}</b><br>` +
+          `Drag to orbit &middot; Right-drag to pan &middot; Scroll to zoom`;
+      }
+
+      rebuildShip();
+
+      // Camera preset definitions (bow is at z = -103.3, stern is at z = +103.3)
+      const PRESETS = {
+        bowQuarter: { pos: [-54, 46, -152], target: [0, 7, -26] },
+        pilothouse: { pos: [24, 16.5, -121], target: [0, 11.5, -91.5] },
+        boomTower: { pos: [58, 22, 34], target: [0, 11, 56] },
+        sternQuarter: { pos: [44, 19, 136], target: [0, 11, 78] },
+        craneDeck: { pos: [30, 14, -36], target: [0, 6.2, -14] },
+        profile: { pos: [175, 16, 0], target: [0, 7, 0] },
+        sternGear: { pos: [19, -2.2, 111], target: [0, -4.2, 97.5] },
+        bridgePov: {
+          pos: () => {
+            const e = ship.userData.bridgeEye;
+            return [e.x, e.y, e.z + 0.4];
+          },
+          target: () => {
+            const e = ship.userData.bridgeEye;
+            return [0, e.y - 2.6, e.z - 45];
+          },
+        },
+      };
+
+      function setCameraPreset(name) {
+        const p = PRESETS[name];
+        if (!p) return;
+        const pos = typeof p.pos === 'function' ? p.pos() : p.pos;
+        const tgt = typeof p.target === 'function' ? p.target() : p.target;
+        if (name === 'sternGear' && water.visible) {
+          water.visible = false;
+          const wb = document.getElementById('toggle-water');
+          wb.classList.remove('active');
+          wb.textContent = 'Water Plane: OFF';
+        }
+        camera.position.set(pos[0], pos[1], pos[2]);
+        controls.target.set(tgt[0], tgt[1], tgt[2]);
+        controls.update();
+        document.querySelectorAll('#cam-presets button').forEach((b) => {
+          b.classList.toggle('active', b.dataset.cam === name);
+        });
+      }
+
+      // Expose helper on window for quick automated camera inspection
+      window.setSykesView = setCameraPreset;
+      window.sykesShip = () => ship;
+
+      setCameraPreset('bowQuarter');
+
+      document.querySelectorAll('#cam-presets button').forEach((btn) => {
+        btn.addEventListener('click', () => setCameraPreset(btn.dataset.cam));
+      });
+
+      let spinOn = true;
+      document.getElementById('toggle-water').addEventListener('click', (e) => {
+        water.visible = !water.visible;
+        e.currentTarget.classList.toggle('active', water.visible);
+        e.currentTarget.textContent = `Water Plane: ${water.visible ? 'ON' : 'OFF'}`;
+      });
+      document.getElementById('toggle-spin').addEventListener('click', (e) => {
+        spinOn = !spinOn;
+        e.currentTarget.classList.toggle('active', spinOn);
+        e.currentTarget.textContent = `Prop & Radar: ${spinOn ? 'ON' : 'OFF'}`;
+      });
+      document.getElementById('toggle-wire').addEventListener('click', (e) => {
+        wireframeOn = !wireframeOn;
+        applyWireframe(wireframeOn);
+        e.currentTarget.classList.toggle('active', wireframeOn);
+        e.currentTarget.textContent = `Wireframe: ${wireframeOn ? 'ON' : 'OFF'}`;
+      });
+      const boomSlider = document.getElementById('boom-swing');
+      const boomBtn = document.getElementById('toggle-boom');
+      function applyBoomAngle(deg) {
+        boomAngleDeg = deg;
+        boomSlider.value = String(deg);
+        boomBtn.classList.toggle('active', Math.abs(deg) > 1);
+        boomBtn.textContent = deg === 0 ? 'Boom: Stowed 0°' : `Boom: ${deg > 0 ? 'Stbd' : 'Port'} ${Math.abs(deg)}°`;
+        if (ship && ship.userData.setBoomPose) ship.userData.setBoomPose(deg);
+      }
+      boomBtn.addEventListener('click', () => {
+        applyBoomAngle(Math.abs(boomAngleDeg) > 1 ? 0 : -65);
+      });
+      boomSlider.addEventListener('input', (e) => {
+        applyBoomAngle(Number(e.target.value));
+      });
+      document.getElementById('weathering-level').addEventListener('input', (e) => {
+        weatheringPct = Number(e.target.value);
+        if (ship && ship.userData.setWeathering) ship.userData.setWeathering(weatheringPct / 100);
+      });
+      document.getElementById('sun-azimuth').addEventListener('input', (e) => {
+        setSunAzimuth(Number(e.target.value));
+      });
+      document.getElementById('rudder-angle').addEventListener('input', (e) => {
+        const rad = (Number(e.target.value) * Math.PI) / 180;
+        if (ship && ship.userData.rudders[0]) ship.userData.rudders[0].rotation.y = rad;
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      // Gentle surface wave animation on water plane + prop/radar rotation
+      const baseWaterY = new Float32Array(waterGeo.attributes.position.count);
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = clock.getDelta();
+        const t = clock.elapsedTime;
+
+        if (water.visible) {
+          waterNormalTex.offset.x = (t * 0.018) % 1;
+          waterNormalTex.offset.y = (t * 0.012) % 1;
+          const wp = waterGeo.attributes.position;
+          for (let i = 0; i < wp.count; i++) {
+            const x = wp.getX(i);
+            const z = wp.getZ(i);
+            wp.setY(i, Math.sin(x * 0.035 + t * 1.3) * 0.08 + Math.cos(z * 0.028 + t * 1.05) * 0.08 + baseWaterY[i]);
+          }
+          wp.needsUpdate = true;
+          waterGeo.computeVertexNormals();
+        }
+
+        if (spinOn && ship) {
+          if (ship.userData.propeller) ship.userData.propeller.rotation.z += dt * 4.5;
+          if (ship.userData.radarScanner) ship.userData.radarScanner.rotation.y += dt * 2.1;
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+    </script>
+  </body>
+</html>

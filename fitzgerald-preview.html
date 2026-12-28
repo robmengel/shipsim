@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SS Edmund Fitzgerald — Geometry Preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #9aa3ab; font-family: system-ui, sans-serif; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; }
+      button { padding: 6px 10px; border: 0; border-radius: 5px; background: #1d2731; color: #eef; cursor: pointer; }
+      button.active { background: #b9251e; }
+    </style>
+  </head>
+  <body>
+    <div id="ui"></div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+      import { createEdmundFitzgerald } from '/packages/client/src/render/vessels/EdmundFitzgeraldMesh.ts';
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#b7bec6');
+      scene.add(new THREE.HemisphereLight('#e8eef5', '#4a4f55', 1.6));
+      const sun = new THREE.DirectionalLight('#fff6e8', 2.2);
+      sun.position.set(120, 160, -80);
+      scene.add(sun);
+
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(1200, 1200),
+        new THREE.MeshStandardMaterial({ color: '#56677a', roughness: 0.35, metalness: 0.1, transparent: true, opacity: 0.88 }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      scene.add(water);
+
+      const ship = createEdmundFitzgerald();
+      scene.add(ship);
+
+      const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.5, 3000);
+      const controls = new OrbitControls(camera, renderer.domElement);
+
+      // Views chosen to match the reference photographs / drawings.
+      const views = {
+        'Stbd bow 3/4 (1971 #3)': { pos: [70, 16, -190], target: [0, 9, -85] },
+        'Stern (1971 #4)': { pos: [0, 10, 210], target: [0, 9, 95] },
+        'Broadside stbd (Outboard Profile)': { pos: [420, 6, 0], target: [0, 6, 0], fov: 30 },
+        'Fwd house close': { pos: [32, 18, -128], target: [0, 15, -96] },
+        'Aft house close': { pos: [34, 16, 58], target: [0, 12, 86] },
+        'Aerial (USCG)': { pos: [-90, 140, -230], target: [0, 0, -30] },
+        'Bow close (1971 #3 crop)': { pos: [28, 4, -150], target: [0, 6, -100] },
+      };
+      const ui = document.getElementById('ui');
+      function setView(name) {
+        const v = views[name];
+        camera.position.set(...v.pos);
+        controls.target.set(...v.target);
+        camera.fov = v.fov ?? 30;
+        camera.updateProjectionMatrix();
+        controls.update();
+        [...ui.children].forEach((b) => b.classList.toggle('active', b.textContent === name));
+      }
+      for (const name of Object.keys(views)) {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.onclick = () => setView(name);
+        ui.appendChild(b);
+      }
+      const hashIdx = parseInt(location.hash.slice(1), 10);
+      setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
+      if (Number.isFinite(hashIdx)) ui.style.display = 'none';
+      window.setView = setView;
+
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+      renderer.setAnimationLoop(() => renderer.render(scene, camera));
+    </script>
+  </body>
+</html>

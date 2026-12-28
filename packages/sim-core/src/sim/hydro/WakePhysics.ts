@@ -211,15 +211,15 @@ export function computeVesselWakeSource(
   const planing = computePlaningState(def, uMs, d, depthM);
   const speed = Math.abs(uMs);
 
-  // Wave-making amplitude: scales with speed^2, beam & fullness, tapered slightly on full plane.
+  // Wave-making amplitude: scales with speed^2, beam & fullness (bluff lakers push fuller waves), tapered on plane.
   const fnForAmp = Math.min(planing.fnL, 1.2);
-  const fullness = clamp(0.45 + 0.75 * (1 - Cb) + 0.35 * Cb, 0.55, 1.25);
+  const fullness = clamp(0.62 + 0.55 * Cb, 0.68, 1.18);
   const baseAmp =
-    (0.11 + 0.3 * Math.min(B / 22, 1.2)) *
+    (0.15 + 0.38 * Math.min(B / 22, 1.2)) *
     fullness *
     (fnForAmp / 0.22) ** 1.65 *
     (1 - 0.45 * planing.planingFactor);
-  const hullWaveAmp = speed > 0.25 ? clamp(baseAmp * smoothstep(0.25, 1.8, speed), 0, 1.1) : 0;
+  const hullWaveAmp = speed > 0.25 ? clamp(baseAmp * smoothstep(0.25, 1.8, speed), 0, 1.15) : 0;
 
   // Propeller slipstream efflux speed across drive units.
   let weightedWash = 0;
@@ -377,10 +377,10 @@ export function sampleSingleWake(
 
       const smithAtten = smithDepthM > 0 ? Math.exp(-0.18 * smithDepthM) : 1;
       const longitudinalDecay = 1 / Math.sqrt(1 + sPlus / Math.max(src.lengthM * 0.9, 12));
-      const startRamp = smoothstep(-0.12 * src.lengthM, 0.08 * src.lengthM, s);
+      const startRamp = smoothstep(0.06 * src.lengthM, 0.22 * src.lengthM, s);
       const armSigma = Math.max(src.beamM * 0.34, 1.6) + 0.075 * sPlus;
 
-      // 1. Kelvin divergent V-arms + bow shoulder crest.
+      // 1. Kelvin divergent V-arms: continuous leading cusp roller + feathered echelon wavelets (d|y|/ds = sqrt(2)).
       const bowMask = src.suppressBowWave ? smoothstep(0.32 * src.lengthM, 0.72 * src.lengthM, s) : 1;
       const armEnv =
         src.waveAmpM * smithAtten * longitudinalDecay * startRamp * bowMask * Math.exp(-(dArm * dArm) / (2 * armSigma * armSigma));
@@ -390,20 +390,58 @@ export function sampleSingleWake(
       const crestCos = Math.cos(crestPhase);
       const crestSin = Math.sin(crestPhase);
 
+      const lambdaDiv =
+        clamp(((2 * Math.PI * speed * speed) / G) * 0.68, Math.max(src.beamM * 0.65, 3.0), Math.max(src.lengthM * 0.42, 26)) *
+        (1 + 0.0015 * sPlus);
+      const kDiv = (2 * Math.PI) / lambdaDiv;
+      const dPh_ds = 0.612 * kDiv;
+      const dPh_dArm = -0.577 * kDiv;
+      const phDiv = kDiv * (0.612 * sPlus - 0.577 * dArm);
+      const divCos = Math.cos(phDiv);
+      const divSin = Math.sin(phDiv);
+
       const dArm_dY = ySign;
       const dArm_dX = dirSign * tanA;
-      eta += armEnv * crestCos;
-      const dEta_dArm = armEnv * (-dArm / (armSigma * armSigma) * crestCos - crestK * crestSin);
-      slX += dEta_dArm * dArm_dX;
+      const waveSum = 0.75 * crestCos + 0.50 * divCos;
+      eta += armEnv * waveSum;
+      const dEta_dArm =
+        armEnv * ((-dArm / (armSigma * armSigma)) * waveSum - 0.75 * crestK * crestSin - 0.50 * dPh_dArm * divSin);
+      const dEta_ds = armEnv * (-0.50 * dPh_ds * divSin);
+      slX += dEta_dArm * dArm_dX + dEta_ds * -dirSign;
       slY += dEta_dArm * dArm_dY;
-      velUp += armEnv * speed * 0.35 * crestSin;
-      foam = Math.max(foam, clamp((armEnv / Math.max(src.waveAmpM, 0.1)) * clamp(src.uMs / 4.0, 0, 1) * 0.65, 0, 0.85));
+      velUp += armEnv * speed * 0.35 * (0.75 * crestSin + 0.50 * divSin);
+      foam = Math.max(foam, clamp((armEnv / Math.max(src.waveAmpM, 0.1)) * clamp(speed / 4.0, 0, 1) * 0.68, 0, 0.85));
 
-      // 2. Transverse stern/mid-wake waves (strong on displacement hulls, suppressed on planing hulls).
+      // 1b. Bow shoulder pressure wave & breaking bow foam (suppressed for notched tug).
+      if (!src.suppressBowWave && s > -0.1 * src.lengthM && s < 0.35 * src.lengthM) {
+        const sB = s - 0.08 * src.lengthM;
+        const sBW = Math.max(0.11 * src.lengthM, 2.0);
+        const yBow = 0.48 * src.beamM + sPlus * 0.22;
+        const dBowY = absY - yBow;
+        const yBW = Math.max(0.18 * src.beamM, 1.2);
+        const bowEnv =
+          src.waveAmpM *
+          smithAtten *
+          0.65 *
+          Math.exp(-((sB / sBW) ** 2)) *
+          Math.exp(-(dBowY * dBowY) / (2 * yBW * yBW));
+        if (bowEnv > 0.002) {
+          eta += bowEnv;
+          const dBow_ds = bowEnv * ((-2 * sB) / (sBW * sBW) + (s > 0 ? (0.22 * dBowY) / (yBW * yBW) : 0));
+          const dBow_dAbsY = bowEnv * (-dBowY / (yBW * yBW));
+          slX += dBow_ds * -dirSign;
+          slY += dBow_dAbsY * ySign;
+          foam = Math.max(foam, clamp((bowEnv / Math.max(src.waveAmpM, 0.1)) * clamp(speed / 3.0, 0, 1) * 0.9, 0, 0.95));
+        }
+      }
+
+      // 2. Curved transverse Kelvin arcs meeting the cusp tangentially (strong on displacement, faint on plane).
       const wedgeMask = 1 - smoothstep(armY - 0.15 * armSigma, armY + 0.65 * armSigma, absY);
       if (src.transverseRatio > 0.01 && s > 0.35 * src.lengthM && wedgeMask > 0.005) {
         const lambdaT = clamp((2 * Math.PI * speed * speed) / G, src.beamM * 0.65, src.lengthM * 0.7);
         const kT = (2 * Math.PI) / lambdaT;
+        const armDenom = Math.max(armY, 1.0);
+        const sTrans = sPlus - (0.32 * yRel * yRel) / armDenom;
         const tEnv =
           0.52 *
           src.waveAmpM *
@@ -412,10 +450,12 @@ export function sampleSingleWake(
           longitudinalDecay *
           smoothstep(0.35 * src.lengthM, 0.9 * src.lengthM, s) *
           wedgeMask;
-        const phT = kT * sPlus;
+        const phT = kT * sTrans;
+        const cosT = Math.cos(phT);
         eta += tEnv * Math.sin(phT);
-        slX += -dirSign * tEnv * kT * Math.cos(phT);
-        velUp += tEnv * speed * kT * 0.45 * Math.cos(phT);
+        slX += -dirSign * tEnv * kT * cosT;
+        slY += -tEnv * kT * ((0.64 * yRel) / armDenom) * cosT;
+        velUp += tEnv * speed * kT * 0.45 * cosT;
       }
 
       // 3. Planing transom hollow & centerline rooster-tail hump.
@@ -561,6 +601,12 @@ export function sampleWakeField(
     jetEastMs += s.jetEastMs;
     jetNorthMs += s.jetNorthMs;
     foam = Math.max(foam, s.foam);
+  }
+
+  // Constructive multi-wake superposition breaking boost.
+  const totalSlope = Math.hypot(slopeEast, slopeNorth);
+  if (Math.abs(eta) > 0.35 || totalSlope > 0.18) {
+    foam = Math.max(foam, clamp((Math.abs(eta) - 0.25) * 0.9 + totalSlope * 0.8, 0, 0.95));
   }
 
   return {

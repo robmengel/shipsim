@@ -1,13 +1,16 @@
 // GPU ocean surface with 16-component Gerstner/Airy waves matching sim/environment/Waves.ts,
-// radially-warped grid (dense near camera, 40 km to horizon), shoreline attenuation, whitecaps,
-// bathymetry shoal tint, inland discard, and logarithmic depth compatibility.
+// radially-warped high-density grid (1.2 m center cells, 40 km horizon), WakeField FBO sampling
+// for curved persistent interactive boat wakes, wind-aligned multi-scale ripples, open-water /
+// shoreline / wave-wake breaking with lacy cellular foam, SSS, turquoise aerated bubble glow,
+// shoreline attenuation, bathymetry shoal tint, inland discard, and logarithmic depth compatibility.
 
 import * as THREE from 'three';
 import type { DepthField, GridBounds } from '@shipsim/sim-core/sim/bathymetry/DepthField';
 import { N_WAVE_COMPONENTS, type WaveComponent } from '@shipsim/sim-core/sim/environment/Waves';
 import { computeWaveShelterScale } from '@shipsim/sim-core/sim/environment/Weather';
-import { MAX_WAKE_SOURCES, type VesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
+import type { VesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
+import { WakeField } from './WakeField';
 
 const DEPTH_ENCODING_MAX_M = 12;
 
@@ -15,16 +18,14 @@ const vert = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
 #define MAX_WAVES 16
-#define MAX_WAKES 8
 uniform float uTime;
 uniform int uWaveCount;
 uniform vec4 uWaveA[MAX_WAVES]; // (dirEast, dirNorth, amp, k)
 uniform vec4 uWaveB[MAX_WAVES]; // (omega, phase, steepness, unused)
-uniform int uWakeCount;
-uniform vec4 uWakePose[MAX_WAKES];     // (east, north, sinPsi, cosPsi)
-uniform vec4 uWakeHull[MAX_WAKES];     // (lengthM, beamM, wakeAngleRad, waveAmpM)
-uniform vec4 uWakeParams[MAX_WAKES];   // (uMs, rRadS, transverseRatio, propWashSpeedMs)
-uniform vec4 uWakeThruster[MAX_WAKES]; // (thrusterXM, thrusterJetVelMs, planingFactor, suppressBowWave)
+uniform sampler2D uWakeTex;
+uniform vec4 uWakeBounds; // (xMin, zMin, invW, invD)
+uniform float uWakeFloatMode;
+uniform float uHasWake;
 uniform sampler2D uBathyTex;
 uniform vec4 uBathyBounds; // (xMin, zMin, invWidth, invDepth)
 uniform float uHasBathy;
@@ -37,124 +38,14 @@ uniform int uWellandStepCount;
 uniform vec4 uWellandStepPos[8];  // (originE, originN, axisE, axisN)
 uniform float uWellandStepDelta[8];
 varying vec3 vWorld;
+varying vec2 vUndispEnu;
 varying float vEta;
+varying float vWakeEta;
+varying float vFold;
+varying float vBathyDepth;
 
-float evalWakeHeight(vec2 enu, float t) {
-  float totalEta = 0.0;
-  for (int i = 0; i < MAX_WAKES; i++) {
-    if (i >= uWakeCount) break;
-    vec4 wp = uWakePose[i];
-    vec4 wh = uWakeHull[i];
-    vec4 wpr = uWakeParams[i];
-    vec4 wt = uWakeThruster[i];
-
-    float L = wh.x;
-    float B = wh.y;
-    float maxReach = max(L * 4.2, 160.0);
-    vec2 d = enu - wp.xy;
-    if (dot(d, d) > maxReach * maxReach) continue;
-
-    float x = d.x * wp.z + d.y * wp.w;
-    float y = d.x * wp.w - d.y * wp.z;
-
-    float insideHull = (1.0 - smoothstep(0.38 * L, 0.44 * L, abs(x))) *
-                       (1.0 - smoothstep(0.38 * B, 0.46 * B, abs(y)));
-
-    float uMs = wpr.x;
-    float rRadS = wpr.y;
-    float transRatio = wpr.z;
-    float propWash = wpr.w;
-    float wakeAngle = wh.z;
-    float waveAmp = wh.w;
-    float planingF = wt.z;
-    float suppressBow = wt.w;
-
-    float speed = abs(uMs);
-    if (waveAmp > 0.004 && speed > 0.25) {
-      float dirSign = uMs >= 0.0 ? 1.0 : -1.0;
-      float s = dirSign * (dirSign * 0.48 * L - x);
-      if (s > -0.15 * L && s < L * 4.0) {
-        float sPlus = max(s, 0.0);
-        float yCurve = clamp(0.5 * rRadS * sPlus * sPlus / max(speed, 1.0), -0.75 * sPlus, 0.75 * sPlus);
-        float yRel = y - yCurve;
-        float absY = abs(yRel);
-
-        float tanA = tan(wakeAngle);
-        float y0 = 0.36 * B * (1.0 - 0.55 * planingF);
-        float armY = y0 + sPlus * tanA;
-        float dArm = absY - armY;
-
-        float longDecay = 1.0 / sqrt(1.0 + sPlus / max(L * 0.9, 12.0));
-        float startRamp = smoothstep(-0.12 * L, 0.08 * L, s);
-        float armSigma = max(B * 0.34, 1.6) + 0.075 * sPlus;
-        float bowMask = suppressBow > 0.5 ? smoothstep(0.32 * L, 0.72 * L, s) : 1.0;
-
-        float armEnv = waveAmp * longDecay * startRamp * bowMask *
-                       exp(-(dArm * dArm) / (2.0 * armSigma * armSigma));
-        float crestK = 6.283185 / clamp(B * 0.8 + 0.14 * sPlus, 3.2, 34.0);
-        float wakeEta = armEnv * cos(crestK * dArm);
-
-        float wedgeMask = 1.0 - smoothstep(armY - 0.15 * armSigma, armY + 0.65 * armSigma, absY);
-        if (transRatio > 0.01 && s > 0.35 * L && wedgeMask > 0.005) {
-          float lambdaT = clamp(6.283185 * speed * speed / 9.80665, B * 0.65, L * 0.7);
-          float kT = 6.283185 / lambdaT;
-          float tEnv = 0.52 * waveAmp * transRatio * longDecay *
-                       smoothstep(0.35 * L, 0.9 * L, s) * wedgeMask;
-          wakeEta += tEnv * sin(kT * sPlus);
-        }
-
-        if (planingF > 0.02 && s > 0.72 * L && absY < 0.7 * B) {
-          float sStern = s - 0.95 * L;
-          float sw = max(0.28 * B + 0.04 * max(sStern, 0.0), 0.8);
-          float latG = exp(-(yRel * yRel) / (2.0 * sw * sw));
-          float rW = max(0.32 * L, 3.0);
-          float hW = max(0.22 * L, 2.0);
-          float roosterG = exp(-((sStern - 0.45 * L) / rW) * ((sStern - 0.45 * L) / rW));
-          float hollowG = exp(-(sStern / hW) * (sStern / hW));
-          wakeEta += waveAmp * planingF * latG * (1.25 * roosterG - 0.75 * hollowG);
-        }
-
-        totalEta += wakeEta * (1.0 - insideHull);
-      }
-    }
-
-    float washMag = abs(propWash);
-    if (washMag > 0.35) {
-      float xProp = -0.49 * L;
-      bool aheadWash = propWash > 0.0;
-      float sWash = aheadWash ? (xProp - x) : (x - (xProp - 0.1 * L));
-      float maxWashLen = aheadWash ? clamp(washMag * 15.0, 30.0, L * 2.1) : clamp(washMag * 8.0, 20.0, L * 0.75);
-      if (sWash > -3.0 && sWash < maxWashLen) {
-        float sP = max(sWash, 0.0);
-        float yCurveW = aheadWash ? clamp(0.5 * rRadS * sP * sP / max(speed, 1.5), -0.65 * sP, 0.65 * sP) : 0.0;
-        float dyW = y - yCurveW;
-        float sigW = (aheadWash ? max(0.26 * B, 1.4) + 0.08 * sP : max(0.46 * B, 2.2) + 0.16 * sP);
-        float latM = aheadWash
-          ? exp(-(dyW * dyW) / (2.0 * sigW * sigW))
-          : exp(-(((abs(dyW) - 0.42 * B) / (0.65 * sigW)) * ((abs(dyW) - 0.42 * B) / (0.65 * sigW))));
-        float axD = smoothstep(-2.5, 2.0, sWash) * exp(-sP / (0.55 * maxWashLen));
-        totalEta += 0.045 * clamp(washMag / 5.0, 0.2, 1.3) * latM * axD * sin(0.95 * sP - 5.2 * t);
-      }
-    }
-
-    float btJet = wt.y;
-    float btMag = abs(btJet);
-    if (btMag > 0.25) {
-      float jetDir = btJet >= 0.0 ? 1.0 : -1.0;
-      float latDist = (y - jetDir * 0.47 * B) * jetDir;
-      float jetReach = clamp(btMag * 11.0, 20.0, max(B * 4.5, 42.0));
-      if (latDist > -2.5 && latDist < jetReach) {
-        float latP = max(latDist, 0.0);
-        float advect = clamp(uMs / max(btMag, 1.0), -0.8, 1.2);
-        float dxJ = x - (wt.x - advect * 0.55 * latP);
-        float wJ = max(1.5, 0.08 * B) + 0.24 * latP;
-        float jEnv = smoothstep(-1.5, 1.4, latDist) * exp(-(dxJ * dxJ) / (2.0 * wJ * wJ)) * exp(-latP / (0.52 * jetReach));
-        float rAmp = (0.04 + 0.03 * clamp(btMag / 4.0, 0.0, 1.5)) * jEnv;
-        totalEta += rAmp * (0.35 + sin(0.72 * latP - 4.4 * t));
-      }
-    }
-  }
-  return totalEta;
+float decodeWakeEta(vec4 w) {
+  return uWakeFloatMode > 0.5 ? w.r : (w.r - w.g) * 2.5;
 }
 
 void main() {
@@ -162,11 +53,13 @@ void main() {
 
   float bedAtten = 1.0;
   float shoreAtten = 1.0;
+  float depthM = 12.0;
   if (uHasBathy > 0.5) {
     vec2 buv = (baseWp.xz - uBathyBounds.xy) * uBathyBounds.zw;
     if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
       vec4 bathy = texture2D(uBathyTex, buv);
-      bedAtten = smoothstep(0.3, 2.2, bathy.r * 12.0) * (1.0 - bathy.g);
+      depthM = bathy.r * 12.0;
+      bedAtten = smoothstep(0.3, 2.2, depthM) * (1.0 - bathy.g);
       shoreAtten = bedAtten * bathy.b;
     }
   }
@@ -212,6 +105,7 @@ void main() {
   float atten = shoreAtten * distAtten;
 
   vec3 disp = vec3(0.0);
+  float fold = 0.0;
 
   if (atten > 0.001) {
     for (int i = 0; i < MAX_WAVES; i++) {
@@ -226,16 +120,28 @@ void main() {
       disp.y += a * s;
       disp.x += wa.x * q * a * c;
       disp.z -= wa.y * q * a * c;
+      fold += q * wa.w * a * s;
     }
   }
 
-  if (uWakeCount > 0 && bedAtten * distAtten > 0.001) {
-    disp.y += evalWakeHeight(enu, uTime) * bedAtten * distAtten;
+  float wakeEta = 0.0;
+  if (uHasWake > 0.5 && bedAtten * distAtten > 0.001) {
+    vec2 wuv = (baseWp.xz - uWakeBounds.xy) * uWakeBounds.zw;
+    if (wuv.x > 0.0 && wuv.x < 1.0 && wuv.y > 0.0 && wuv.y < 1.0) {
+      float edge = smoothstep(0.0, 0.06, wuv.x) * (1.0 - smoothstep(0.94, 1.0, wuv.x)) *
+                   smoothstep(0.0, 0.06, wuv.y) * (1.0 - smoothstep(0.94, 1.0, wuv.y));
+      wakeEta = decodeWakeEta(texture2D(uWakeTex, wuv)) * edge * bedAtten * distAtten;
+      disp.y += wakeEta;
+    }
   }
 
   vec4 wp = baseWp + vec4(disp, 0.0);
   vWorld = wp.xyz;
-  vEta = disp.y;
+  vUndispEnu = enu;
+  vEta = disp.y - wakeEta;
+  vWakeEta = wakeEta;
+  vFold = clamp(fold, 0.0, 1.2);
+  vBathyDepth = depthM;
   gl_Position = projectionMatrix * viewMatrix * wp;
   #include <logdepthbuf_vertex>
 }`;
@@ -244,17 +150,18 @@ const frag = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 #define MAX_WAVES 16
-#define MAX_WAKES 8
 uniform float uTime;
 uniform int uWaveCount;
 uniform float uHs;
 uniform vec4 uWaveA[MAX_WAVES];
 uniform vec4 uWaveB[MAX_WAVES];
-uniform int uWakeCount;
-uniform vec4 uWakePose[MAX_WAKES];
-uniform vec4 uWakeHull[MAX_WAKES];
-uniform vec4 uWakeParams[MAX_WAKES];
-uniform vec4 uWakeThruster[MAX_WAKES];
+uniform vec2 uWaveDir;
+uniform float uWindDrive;
+uniform sampler2D uWakeTex;
+uniform vec4 uWakeBounds;
+uniform float uWakeRes;
+uniform float uWakeFloatMode;
+uniform float uHasWake;
 uniform vec3 uDeep;
 uniform vec3 uMidShoal;
 uniform vec3 uNearShore;
@@ -284,181 +191,110 @@ uniform int uWellandCutoutCount;
 uniform vec4 uWellandCutoutPos[11];   // (originE, originN, axisE, axisN)
 uniform vec4 uWellandCutoutSize[11];  // (hs, tCenterM, hw, 0)
 varying vec3 vWorld;
+varying vec2 vUndispEnu;
 varying float vEta;
+varying float vWakeEta;
+varying float vFold;
+varying float vBathyDepth;
 
-// High-frequency cosmetic capillary ripples, attenuated before pixel Nyquist.
-vec2 rippleSlope(vec2 enu, float t, float fw) {
-  vec2 s = vec2(0.0);
-  const int N = 5;
-  for (int i = 0; i < N; i++) {
-    float fi = float(i);
-    float ang = fi * 2.399 + 0.6;
-    vec2 d = vec2(cos(ang), sin(ang));
-    float k = 0.7 * pow(1.6, fi);
-    float w = sqrt(9.81 * k);
-    float a = 0.025 / pow(1.6, fi);
-    float ph = dot(d, enu) * k - w * t + fi * 1.7;
-    float wFade = 1.0 - smoothstep(0.6, 2.2, k * fw);
-    s += d * (a * k * cos(ph) * wFade);
-  }
-  return s;
+float decodeWakeEta(vec4 w) {
+  return uWakeFloatMode > 0.5 ? w.r : (w.r - w.g) * 2.5;
 }
 
-// Returns vec3(slopeEast, slopeNorth, foamAmount) across all active vessel wakes.
-vec3 evalWakeFrag(vec2 enu, float t, float fw) {
-  vec2 slEnu = vec2(0.0);
-  float foam = 0.0;
-  for (int i = 0; i < MAX_WAKES; i++) {
-    if (i >= uWakeCount) break;
-    vec4 wp = uWakePose[i];
-    vec4 wh = uWakeHull[i];
-    vec4 wpr = uWakeParams[i];
-    vec4 wt = uWakeThruster[i];
+float hash21(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 
-    float L = wh.x;
-    float B = wh.y;
-    float maxReach = max(L * 4.2, 160.0);
-    vec2 d = enu - wp.xy;
-    if (dot(d, d) > maxReach * maxReach) continue;
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 i0 = mod(i, 256.0);
+  vec2 i1 = mod(i + 1.0, 256.0);
+  return mix(
+    mix(hash21(vec2(i0.x, i0.y)), hash21(vec2(i1.x, i0.y)), u.x),
+    mix(hash21(vec2(i0.x, i1.y)), hash21(vec2(i1.x, i1.y)), u.x),
+    u.y
+  );
+}
 
-    float x = d.x * wp.z + d.y * wp.w;
-    float y = d.x * wp.w - d.y * wp.z;
+// 2-tier wind-aligned detail wave stack: 6 directional wind-chop trochoidal wavelets + 4 sub-meter cat's-paw ripples.
+vec2 windDetailSlope(vec2 enu, float t, float fw, float dist, float localHs) {
+  vec2 sl = vec2(0.0);
+  vec2 baseDir = uWaveDir;
+  vec2 perpDir = vec2(-baseDir.y, baseDir.x);
+  float chopScale = clamp(0.22 + 0.78 * (uWindDrive * (0.45 + 0.55 * clamp(localHs / max(uHs, 0.15), 0.0, 1.0))), 0.18, 1.0);
 
-    float insideHull = (1.0 - smoothstep(0.38 * L, 0.44 * L, abs(x))) *
-                       (1.0 - smoothstep(0.38 * B, 0.46 * B, abs(y)));
+  // Stronger multi-scale domain warp breaks parallel corduroy interference into messy Great Lakes chop.
+  vec2 warp = 2.9 * vec2(
+    (vnoise(enu * 0.075 + vec2(t * 0.14, 1.3)) - 0.5) * 1.4 + 0.45 * sin(fract(enu.y * 0.0334) * 6.2831853 + t * 0.35),
+    (vnoise(enu * 0.075 + vec2(4.7, -t * 0.12)) - 0.5) * 1.4 + 0.45 * cos(fract(enu.x * 0.0302) * 6.2831853 - t * 0.31)
+  );
+  vec2 wp = enu + warp;
 
-    float slX = 0.0;
-    float slY = 0.0;
-    float uMs = wpr.x;
-    float rRadS = wpr.y;
-    float transRatio = wpr.z;
-    float propWash = wpr.w;
-    float wakeAngle = wh.z;
-    float waveAmp = wh.w;
-    float planingF = wt.z;
-    float suppressBow = wt.w;
-
-    float speed = abs(uMs);
-    if (waveAmp > 0.004 && speed > 0.25) {
-      float dirSign = uMs >= 0.0 ? 1.0 : -1.0;
-      float s = dirSign * (dirSign * 0.48 * L - x);
-      if (s > -0.15 * L && s < L * 4.0) {
-        float sPlus = max(s, 0.0);
-        float yCurve = clamp(0.5 * rRadS * sPlus * sPlus / max(speed, 1.0), -0.75 * sPlus, 0.75 * sPlus);
-        float yRel = y - yCurve;
-        float absY = abs(yRel);
-        float ySign = yRel >= 0.0 ? 1.0 : -1.0;
-
-        float tanA = tan(wakeAngle);
-        float y0 = 0.36 * B * (1.0 - 0.55 * planingF);
-        float armY = y0 + sPlus * tanA;
-        float dArm = absY - armY;
-
-        float longDecay = 1.0 / sqrt(1.0 + sPlus / max(L * 0.9, 12.0));
-        float startRamp = smoothstep(-0.12 * L, 0.08 * L, s);
-        float armSigma = max(B * 0.34, 1.6) + 0.075 * sPlus;
-        float bowMask = suppressBow > 0.5 ? smoothstep(0.32 * L, 0.72 * L, s) : 1.0;
-        float hullVis = 1.0 - insideHull;
-
-        float armEnv = waveAmp * longDecay * startRamp * bowMask * hullVis *
-                       exp(-(dArm * dArm) / (2.0 * armSigma * armSigma));
-        float crestK = 6.283185 / clamp(B * 0.8 + 0.14 * sPlus, 3.2, 34.0);
-        float nyqArm = 1.0 - smoothstep(0.6, 2.2, crestK * fw);
-        float phArm = crestK * dArm;
-        float dArmSlope = armEnv * nyqArm * (-dArm / (armSigma * armSigma) * cos(phArm) - crestK * sin(phArm));
-        slX += dArmSlope * (dirSign * tanA);
-        slY += dArmSlope * ySign;
-
-        float crestLace = 0.68 + 0.32 * sin(0.75 * sPlus - 1.4 * t + 0.4 * yRel);
-        float bowFoam = smoothstep(0.0, 0.25 * L, s) * (1.0 - smoothstep(0.2 * L, 0.85 * L, s));
-        float armNorm = clamp(armEnv / max(waveAmp, 0.1), 0.0, 1.0);
-        float armFoam = armNorm * clamp(speed / 3.8, 0.0, 1.0) * (0.48 + 0.32 * bowFoam) * crestLace;
-        foam = max(foam, armFoam * 0.78);
-
-        float wedgeMask = 1.0 - smoothstep(armY - 0.15 * armSigma, armY + 0.65 * armSigma, absY);
-        if (transRatio > 0.01 && s > 0.35 * L && wedgeMask > 0.005) {
-          float lambdaT = clamp(6.283185 * speed * speed / 9.80665, B * 0.65, L * 0.7);
-          float kT = 6.283185 / lambdaT;
-          float nyqT = 1.0 - smoothstep(0.6, 2.2, kT * fw);
-          float tEnv = 0.52 * waveAmp * transRatio * longDecay * hullVis *
-                       smoothstep(0.35 * L, 0.9 * L, s) * wedgeMask * nyqT;
-          slX += -dirSign * tEnv * kT * cos(kT * sPlus);
-        }
-
-        if (planingF > 0.02 && s > 0.72 * L && absY < 0.7 * B) {
-          float sStern = s - 0.95 * L;
-          float sw = max(0.28 * B + 0.04 * max(sStern, 0.0), 0.8);
-          float latG = exp(-(yRel * yRel) / (2.0 * sw * sw));
-          float rW = max(0.32 * L, 3.0);
-          float rEnv = waveAmp * planingF * latG * exp(-((sStern - 0.45 * L) / rW) * ((sStern - 0.45 * L) / rW)) * hullVis;
-          slY += -(yRel / (sw * sw)) * rEnv * 1.25;
-          foam = max(foam, clamp(planingF * latG * exp(-((sStern - 0.45 * L) / rW) * ((sStern - 0.45 * L) / rW)) * 0.92, 0.0, 0.95));
-        }
-      }
-    }
-
-    // Propeller slipstream turbulent whitewater & vortex boil.
-    float washMag = abs(propWash);
-    if (washMag > 0.35) {
-      float xProp = -0.49 * L;
-      bool aheadWash = propWash > 0.0;
-      float sWash = aheadWash ? (xProp - x) : (x - (xProp - 0.1 * L));
-      float maxWashLen = aheadWash ? clamp(washMag * 15.0, 30.0, L * 2.1) : clamp(washMag * 8.0, 20.0, L * 0.75);
-      if (sWash > -3.0 && sWash < maxWashLen) {
-        float sP = max(sWash, 0.0);
-        float yCurveW = aheadWash ? clamp(0.5 * rRadS * sP * sP / max(speed, 1.5), -0.65 * sP, 0.65 * sP) : 0.0;
-        float dyW = y - yCurveW;
-        float sigW = aheadWash ? max(0.26 * B, 1.4) + 0.08 * sP : max(0.46 * B, 2.2) + 0.16 * sP;
-        float latM = aheadWash
-          ? exp(-(dyW * dyW) / (2.0 * sigW * sigW))
-          : exp(-(((abs(dyW) - 0.42 * B) / (0.65 * sigW)) * ((abs(dyW) - 0.42 * B) / (0.65 * sigW))));
-        float axD = smoothstep(-2.5, 2.0, sWash) * exp(-sP / (0.55 * maxWashLen));
-        float boilEnv = latM * axD;
-        if (boilEnv > 0.01) {
-          float boilAmp = 0.045 * clamp(washMag / 5.0, 0.2, 1.3) * boilEnv;
-          float phB = 0.95 * sP - 5.2 * t;
-          slX += (aheadWash ? -1.0 : 1.0) * boilAmp * 0.95 * cos(phB);
-          slY += -0.35 * (dyW / (sigW * sigW)) * boilAmp * sin(phB + dyW * 0.6);
-          float churn = 0.68 + 0.32 * sin(1.1 * sP - 6.0 * t + dyW * 0.8) * cos(0.85 * dyW + 3.2 * t);
-          foam = max(foam, clamp(0.88 * boilEnv * clamp(washMag / 4.2, 0.28, 1.0) * churn, 0.0, 0.94));
-        }
-      }
-    }
-
-    // Bow thruster lateral water jet plume, radiated wave rings & opposite intake boil.
-    float btJet = wt.y;
-    float btMag = abs(btJet);
-    if (btMag > 0.25) {
-      float jetDir = btJet >= 0.0 ? 1.0 : -1.0;
-      float latDist = (y - jetDir * 0.47 * B) * jetDir;
-      float jetReach = clamp(btMag * 11.0, 20.0, max(B * 4.5, 42.0));
-      if (latDist > -2.5 && latDist < jetReach) {
-        float latP = max(latDist, 0.0);
-        float advect = clamp(uMs / max(btMag, 1.0), -0.8, 1.2);
-        float dxJ = x - (wt.x - advect * 0.55 * latP);
-        float wJ = max(1.5, 0.08 * B) + 0.24 * latP;
-        float jEnv = smoothstep(-1.5, 1.4, latDist) * exp(-(dxJ * dxJ) / (2.0 * wJ * wJ)) * exp(-latP / (0.52 * jetReach));
-        if (jEnv > 0.005) {
-          float rAmp = (0.04 + 0.03 * clamp(btMag / 4.0, 0.0, 1.5)) * jEnv;
-          float phR = 0.72 * latP - 4.4 * t;
-          slY += jetDir * rAmp * 0.72 * cos(phR);
-          slX += -(dxJ / (wJ * wJ)) * rAmp * 0.35;
-          float plumeTex = 0.68 + 0.32 * sin(1.3 * latP - 8.5 * t) * cos(1.6 * dxJ + 2.0 * sin(latP * 0.3));
-          foam = max(foam, clamp(0.95 * jEnv * clamp(btMag / 2.6, 0.38, 1.0) * plumeTex, 0.0, 0.96));
-        }
-      }
-      float latIn = (y - (-jetDir * 0.5 * B)) * (-jetDir);
-      float dxIn = x - wt.x;
-      if (latIn > -1.0 && latIn < 10.0) {
-        float inEnv = smoothstep(-0.8, 0.8, latIn) * exp(-(dxIn * dxIn) / 8.0) * exp(-max(latIn, 0.0) / 3.5);
-        foam = max(foam, 0.45 * inEnv);
-      }
-    }
-
-    slEnu.x += slX * wp.z + slY * wp.w;
-    slEnu.y += slX * wp.w - slY * wp.z;
+  // Tier 1: directional wind-chop wavelets (lambda = 6.5 m .. 1.2 m) with wide natural spread.
+  const float LAMBDA_1[6] = float[6](6.5, 4.7, 3.4, 2.5, 1.8, 1.2);
+  const float ANG_1[6] = float[6](-0.78, 0.56, -0.26, 0.82, -0.49, 0.24);
+  for (int i = 0; i < 6; i++) {
+    float lam = LAMBDA_1[i];
+    float k = 6.2831853 / lam;
+    float nyq = 1.0 - smoothstep(0.55, 2.0, k * fw);
+    if (nyq < 0.01) continue;
+    float ang = ANG_1[i];
+    vec2 d = baseDir * cos(ang) + perpDir * sin(ang);
+    float w = sqrt(9.80665 * k);
+    float ph = fract(dot(d, wp) / lam - (w / 6.2831853) * t) * 6.2831853 + float(i) * 1.93;
+    float patchMod = 0.65 + 0.55 * vnoise(enu * (0.04 + 0.012 * float(i)) - baseDir * (t * 0.35));
+    float amp = (0.028 * (lam / 6.5)) * chopScale * patchMod;
+    // Slight trochoidal crest sharpening.
+    float cs = cos(ph);
+    float steep = 1.0 + 0.48 * sin(ph);
+    sl += d * (amp * k * cs * steep * nyq);
   }
-  return vec3(slEnu, clamp(foam, 0.0, 1.0));
+
+  // Tier 2: close-range sub-meter micro-ripples modulated by drifting wind-gust patches (within 260 m).
+  float microDist = 1.0 - smoothstep(80.0, 260.0, dist);
+  if (microDist > 0.01) {
+    float gust = 0.45 + 0.55 * vnoise(enu * 0.052 - baseDir * (t * 0.85));
+    const float LAMBDA_2[4] = float[4](0.85, 0.56, 0.36, 0.21);
+    const float ANG_2[4] = float[4](0.64, -0.58, 0.32, -0.76);
+    for (int i = 0; i < 4; i++) {
+      float lam = LAMBDA_2[i];
+      float k = 6.2831853 / lam;
+      float nyq = 1.0 - smoothstep(0.5, 1.85, k * fw);
+      if (nyq < 0.01) continue;
+      float ang = ANG_2[i];
+      vec2 d = baseDir * cos(ang) + perpDir * sin(ang);
+      float w = sqrt(9.80665 * k);
+      float ph = fract(dot(d, enu + warp * 0.35) / lam - (w / 6.2831853) * t) * 6.2831853 + float(i) * 2.71;
+      float amp = (0.016 * (lam / 0.85)) * gust * (0.55 + 0.45 * chopScale);
+      sl += d * (amp * k * cos(ph) * nyq * microDist);
+    }
+  }
+  return sl;
+}
+
+// Organic cellular/lacy foam texture (seamless float32-safe domain-warped ridged multi-octave noise).
+float foamLace(vec2 enu, vec2 driftDir, float t, float fw) {
+  vec2 p = mod(enu * 0.25, 256.0) - driftDir * (t * 0.25);
+  vec2 warp = vec2(
+    vnoise(p * 0.5 + vec2(3.1, 1.7)),
+    vnoise(p * 0.5 + vec2(8.3, 4.2))
+  );
+  vec2 q = p + 1.05 * (warp - 0.5);
+
+  float f1 = 1.0 - smoothstep(0.25, 1.2, fw * 0.32);
+  float f2 = 1.0 - smoothstep(0.25, 1.2, fw * 0.74);
+  float f3 = 1.0 - smoothstep(0.25, 1.2, fw * 1.5);
+
+  float n1 = mix(0.60, 1.0 - abs(vnoise(q * 1.0) * 2.0 - 1.0), f1);
+  float n2 = mix(0.55, 1.0 - abs(vnoise(q * 2.5 + vec2(t * 0.09, -t * 0.07)) * 2.0 - 1.0), f2);
+  float n3 = mix(0.55, vnoise(q * 6.0 - driftDir * (t * 0.18)), f3);
+
+  float web = pow(clamp(n1, 0.0, 1.0), 1.65) * 0.52 + pow(clamp(n2, 0.0, 1.0), 1.3) * 0.32 + n3 * 0.16;
+  return clamp(smoothstep(0.26, 0.86, web), 0.0, 1.0);
 }
 
 float gridLine(vec2 p, float spacing) {
@@ -498,12 +334,13 @@ void main() {
   float bedAtten = 1.0;
   float shoreAtten = 1.0;
   float shelterB = 1.0;
+  float depthM = vBathyDepth;
   if (uHasBathy > 0.5) {
     vec2 buv = (vWorld.xz - uBathyBounds.xy) * uBathyBounds.zw;
     if (buv.x >= 0.0 && buv.x <= 1.0 && buv.y >= 0.0 && buv.y <= 1.0) {
       vec4 bathy = texture2D(uBathyTex, buv);
       if (bathy.g > 0.95) discard;
-      float depthM = bathy.r * 12.0;
+      depthM = bathy.r * 12.0;
       shelterB = bathy.b;
       bedAtten = smoothstep(0.3, 2.2, depthM);
       shoreAtten = bedAtten * shelterB;
@@ -516,10 +353,12 @@ void main() {
   }
 
   float fw = max(length(fwidth(vWorld.xz)), 1e-3);
-  vec2 enu = vec2(vWorld.x, -vWorld.z);
-
-  vec2 waveSl = vec2(0.0);
+  vec2 enu = vUndispEnu;
   float waveDistFade = 1.0 - smoothstep(1600.0, 3800.0, dist);
+  float localHs = uHs * shelterB;
+
+  // Open-water 16-component JONSWAP wave slope with Gerstner crest sharpening.
+  vec2 waveSl = vec2(0.0);
   if (shoreAtten * waveDistFade > 0.001) {
     for (int i = 0; i < MAX_WAVES; i++) {
       if (i >= uWaveCount) break;
@@ -530,21 +369,48 @@ void main() {
       waveSl += wa.xy * (wa.z * wa.w * cos(ph) * nyq);
     }
     waveSl *= shoreAtten * waveDistFade;
+    waveSl *= 1.0 / max(1.0 - vFold * 0.55, 0.42);
   }
 
-  vec3 wakeRes = vec3(0.0);
-  if (uWakeCount > 0 && bedAtten * waveDistFade > 0.001) {
-    wakeRes = evalWakeFrag(enu, uTime, fw);
-    waveSl += wakeRes.xy * bedAtten * waveDistFade;
+  // Sample persistent curved WakeField FBO with 4-tap central-difference normals.
+  vec2 slWake = vec2(0.0);
+  float wakeSlick = 0.0;
+  float wakeFoam = 0.0;
+  float wakeBreak = 0.0;
+  float wakeEtaSample = vWakeEta;
+  if (uHasWake > 0.5 && bedAtten * waveDistFade > 0.001) {
+    vec2 wuv = (vec2(enu.x, -enu.y) - uWakeBounds.xy) * uWakeBounds.zw;
+    if (wuv.x > 0.0 && wuv.x < 1.0 && wuv.y > 0.0 && wuv.y < 1.0) {
+      float edge = smoothstep(0.0, 0.06, wuv.x) * (1.0 - smoothstep(0.94, 1.0, wuv.x)) *
+                   smoothstep(0.0, 0.06, wuv.y) * (1.0 - smoothstep(0.94, 1.0, wuv.y));
+      vec4 wc = texture2D(uWakeTex, wuv);
+      wakeEtaSample = decodeWakeEta(wc) * edge * bedAtten * waveDistFade;
+      wakeSlick = (uWakeFloatMode > 0.5 ? wc.g : wc.a) * edge;
+      wakeFoam = clamp(wc.b * edge, 0.0, 1.0);
+      wakeBreak = clamp((uWakeFloatMode > 0.5 ? wc.a : wc.b * 0.8) * edge, 0.0, 1.0);
+
+      float du = 1.0 / uWakeRes;
+      float texelM = 1.0 / (uWakeBounds.z * uWakeRes);
+      float hR = decodeWakeEta(texture2D(uWakeTex, wuv + vec2(du, 0.0)));
+      float hL = decodeWakeEta(texture2D(uWakeTex, wuv - vec2(du, 0.0)));
+      // +v in uWakeTex is +Z = -north, so dEta/dNorth = (hU - hD) / (2 * texelM).
+      float hD = decodeWakeEta(texture2D(uWakeTex, wuv + vec2(0.0, du)));
+      float hU = decodeWakeEta(texture2D(uWakeTex, wuv - vec2(0.0, du)));
+      float inv2t = 0.5 / max(texelM, 0.1);
+      slWake = vec2((hR - hL) * inv2t, (hU - hD) * inv2t) * edge * bedAtten * waveDistFade;
+      // Soft-limit steep wake slopes so glossy specular never clips into white metal bands.
+      slWake /= (1.0 + length(slWake) * 1.4);
+    }
   }
 
-  float rippleFade = (1.0 - smoothstep(160.0, 2200.0, dist)) * (0.4 + 0.6 * shoreAtten);
-  vec2 ripSl = rippleSlope(enu, uTime, fw) * rippleFade;
-  vec2 totalSl = waveSl + ripSl;
+  float rippleFade = (1.0 - smoothstep(220.0, 2200.0, dist)) * (0.4 + 0.6 * shoreAtten);
+  vec2 ripSl = windDetailSlope(enu, uTime, fw, dist, localHs) * rippleFade;
+  // Turbulent wake scars flatten short capillary ripples just like real propeller slicks.
+  ripSl *= (1.0 - 0.72 * clamp(wakeSlick, 0.0, 1.0));
+  vec2 totalSl = waveSl + slWake + ripSl;
 
   // In Three world space: east = +x, north = -z => d(eta)/dx = sl.x, d(eta)/dz = -sl.y.
   vec3 N = normalize(vec3(-totalSl.x, 1.0, totalSl.y));
-
   vec3 R = reflect(-V, N);
   float ry = clamp(R.y, 0.0, 1.0);
   vec3 skyCol = mix(uHorizon, uZenith, pow(ry, 0.6));
@@ -552,25 +418,75 @@ void main() {
   float cosT = clamp(dot(N, V), 0.0, 1.0);
   float fres = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
 
-  vec3 col = mix(waterDeep, skyCol, fres);
-  float spec = pow(max(dot(R, uSunDir), 0.0), uSpecPower);
-  col += uSunColor * spec * uSpecGain;
+  vec3 waterCol = mix(waterDeep, skyCol, fres);
 
-  // Whitecaps on steep storm/gale crests.
-  float localHs = uHs * shelterB;
-  if (localHs > 1.0) {
-    float crest = smoothstep(0.32 * localHs, 0.72 * localHs, vEta);
-    float steep = smoothstep(0.24, 0.56, length(waveSl));
-    float foam = clamp(crest * 0.65 + steep * 0.65, 0.0, 1.0) * smoothstep(1.0, 3.0, localHs);
-    col = mix(col, vec3(0.91, 0.95, 0.97) * uFoamGain, foam * 0.72 * shoreAtten * waveDistFade);
+  // Subsurface emerald-teal scatter through thin sunlit wave crests.
+  float sssDot = pow(clamp(dot(-V, uSunDir) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+  float sss = clamp(max(0.0, vEta) * 0.55 + max(0.0, vFold) * 0.65, 0.0, 1.0) *
+              (0.28 + 0.72 * sssDot) * (1.0 - uNightFactor * 0.85) * shoreAtten * waveDistFade;
+  waterCol += vec3(0.04, 0.22, 0.21) * uSunColor * sss * 0.65;
+
+  // Procedural lacy cellular foam used across all breaking regimes.
+  float lace = foamLace(enu, uWaveDir, uTime, fw);
+  float wakeFoamDistFade = 1.0 - smoothstep(1400.0, 3400.0, dist);
+
+  // 1. Open-water crest breaking + downwind trailing spume lace (starts at localHs > 0.45 m).
+  float crestFoam = 0.0;
+  if (localHs > 0.45 && shoreAtten * waveDistFade > 0.001) {
+    float crestDrive = smoothstep(0.24 * localHs, 0.62 * localHs, vEta);
+    float foldDrive = smoothstep(0.18, 0.58, vFold);
+    float steepDrive = smoothstep(0.18, 0.48, length(waveSl));
+    float breakAmt = clamp(max(crestDrive * 0.72, foldDrive * 0.9) * 0.58 + steepDrive * 0.62, 0.0, 1.0) *
+                     smoothstep(0.45, 2.2, localHs);
+    float spumeLace = foamLace(enu - uWaveDir * 3.5, uWaveDir, uTime * 0.65, fw);
+    float spume = smoothstep(0.18 * localHs, 0.45 * localHs, vEta) * smoothstep(1.0, 3.0, localHs) * spumeLace * 0.34;
+    crestFoam = max(breakAmt * (0.48 + 0.72 * lace), spume) * shoreAtten * waveDistFade;
   }
 
-  // Aerated wake, prop wash & bow thruster whitewater foam.
-  if (wakeRes.z > 0.005) {
-    float wakeFoamDistFade = 1.0 - smoothstep(1400.0, 3400.0, dist);
-    vec3 wakeCol = mix(vec3(0.75, 0.86, 0.89), vec3(0.93, 0.96, 0.98), wakeRes.z) * uFoamGain;
-    col = mix(col, wakeCol, wakeRes.z * 0.78 * bedAtten * wakeFoamDistFade);
+  // 2. Shoreline & shoal surf breaking + calm shoreline lap edge.
+  float shoreFoam = 0.0;
+  if (uHasBathy > 0.5 && depthM < 4.2 && depthM > 0.04) {
+    float surfOuter = clamp(localHs * 2.4, 0.9, 3.8);
+    float shoalBand = smoothstep(surfOuter, 0.32, depthM) * smoothstep(0.08, 0.3, depthM);
+    float surfWave = 0.5 + 0.5 * sin(depthM * 5.2 + uTime * 2.1 + vnoise(enu * 0.06) * 2.4);
+    float surf = shoalBand * smoothstep(0.18, 0.75, localHs) * (0.35 + 0.65 * pow(surfWave, 2.2)) * (0.4 + 0.8 * lace);
+    float lap = (1.0 - smoothstep(0.12, 0.85, depthM)) * smoothstep(0.04, 0.16, depthM) *
+                (0.18 + 0.25 * clamp(localHs, 0.0, 1.0)) * (0.45 + 0.55 * lace);
+    shoreFoam = clamp(max(surf * 0.88, lap), 0.0, 0.92) * waveDistFade;
   }
+
+  // 3. Wake foam, wave-wake / wake-wake constructive breaking, and wake-on-shore breaking.
+  float combinedSlope = length(waveSl + slWake);
+  float wakeSurfaceFoam = smoothstep(0.08, 0.92, wakeFoam * (0.35 + 0.95 * lace)) * bedAtten * wakeFoamDistFade;
+  float interactBreak =
+    smoothstep(0.32, 0.78, wakeBreak * 0.85 + max(0.0, combinedSlope - 0.24) * 1.5 * smoothstep(0.06, 0.2, length(waveSl))) *
+    clamp(wakeFoam * 1.2 + abs(wakeEtaSample) * 1.8, 0.0, 1.0) * (0.42 + 0.82 * lace) * bedAtten * wakeFoamDistFade;
+  float wakeShoal = uHasBathy > 0.5 ? (1.0 - smoothstep(0.6, 2.8, depthM)) * smoothstep(0.08, 0.28, depthM) : 0.0;
+  float wakeShoreBreak = clamp(abs(wakeEtaSample) * 2.6 * wakeShoal * (0.55 + 0.65 * lace), 0.0, 0.9) * waveDistFade;
+
+  float totalFoam = clamp(max(max(crestFoam, shoreFoam), max(wakeSurfaceFoam, max(interactBreak, wakeShoreBreak))), 0.0, 1.0);
+
+  // 4. Turquoise aerated subsurface bubble cloud under wake slicks & low-density foam.
+  float bubbleCloud = clamp(wakeSlick * 0.78 + smoothstep(0.04, 0.36, totalFoam) * 0.42, 0.0, 1.0) *
+                      (1.0 - smoothstep(0.55, 0.95, totalFoam));
+  vec3 bubbleCol = mix(vec3(0.08, 0.33, 0.35), vec3(0.28, 0.58, 0.59), bubbleCloud) * (1.0 - 0.58 * uNightFactor);
+  waterCol = mix(waterCol, bubbleCol, bubbleCloud * 0.5 * bedAtten * wakeFoamDistFade);
+
+  // Dual-lobe Fresnel-weighted sun specular (sharp mirror glint + broad soft shimmer) suppressed under matte foam.
+  float foamAlpha = clamp(totalFoam * 0.88, 0.0, 0.92);
+  float rDotL = max(dot(R, uSunDir), 0.0);
+  float specSharp = min(pow(rDotL, uSpecPower) * uSpecGain, 2.0);
+  float specBroad = min(pow(rDotL, max(uSpecPower * 0.16, 22.0)) * (uSpecGain * 0.025), 0.32);
+  float specFres = 0.08 + 0.92 * fres;
+  waterCol += uSunColor * (specSharp + specBroad) * specFres * (1.0 - foamAlpha * 0.85);
+
+  // Physically lit matte surface foam (direct sun diffuse + sky ambient).
+  float sunDiff = max(dot(N, uSunDir), 0.0);
+  vec3 foamBase = mix(vec3(0.76, 0.85, 0.88), vec3(0.95, 0.97, 0.99), smoothstep(0.2, 0.85, totalFoam));
+  vec3 foamAmbient = mix(uHorizon, uZenith, 0.35) * (0.48 - 0.2 * uNightFactor);
+  vec3 foamSun = uSunColor * sunDiff * (0.58 - 0.35 * uNightFactor);
+  vec3 foamLit = foamBase * (foamAmbient + foamSun) * (0.55 + 0.45 * uFoamGain);
+  vec3 col = mix(waterCol, foamLit, foamAlpha);
 
   // Analytical searchlight scatter across water & wakes (max 3 pooled vessels).
   for (int i = 0; i < 3; i++) {
@@ -582,7 +498,7 @@ void main() {
       float cone = smoothstep(0.94, 0.988, dot(ray, uSpotDir[i]));
       float atten = (1.0 - smoothstep(140.0, 420.0, range)) * exp(-uFogDensity * uFogDensity * range * range * 0.25);
       float grazing = clamp(0.28 + 0.72 * (1.0 - cosT), 0.0, 1.0);
-      float wakeBoost = 1.0 + wakeRes.z * 2.2;
+      float wakeBoost = 1.0 + totalFoam * 2.2;
       col += vec3(1.0, 0.96, 0.84) * cone * atten * (0.28 * grazing * wakeBoost);
     }
   }
@@ -627,10 +543,14 @@ function smoothWaterDepthPixels(pixels: Uint8Array, width: number, height: numbe
   }
 }
 
-function buildWarpedOceanGeometry(segs = 220): THREE.BufferGeometry {
+function buildWarpedOceanGeometry(segs = 260): THREE.BufferGeometry {
   const n = segs + 1;
   const positions = new Float32Array(n * n * 3);
-  const warp = (t: number) => Math.sign(t) * (700 * Math.abs(t) + 39300 * Math.abs(t) ** 3);
+  // 1.23 m cells at center (segs = 260), reaching exactly 40 km to horizon.
+  const warp = (t: number) => {
+    const a = Math.abs(t);
+    return Math.sign(t) * (160 * a + 1540 * a * a + 38300 * a * a * a * a);
+  };
 
   for (let r = 0; r < n; r++) {
     const z = warp(-1 + (2 * r) / segs);
@@ -668,14 +588,13 @@ function buildWarpedOceanGeometry(segs = 220): THREE.BufferGeometry {
 
 export class Ocean {
   readonly mesh: THREE.Mesh;
+  readonly wakeField: WakeField;
   private readonly uniforms: Record<string, THREE.IUniform>;
   private bathyTex: THREE.DataTexture;
   private readonly waveA: THREE.Vector4[];
   private readonly waveB: THREE.Vector4[];
-  private readonly wakePose: THREE.Vector4[];
-  private readonly wakeHull: THREE.Vector4[];
-  private readonly wakeParams: THREE.Vector4[];
-  private readonly wakeThruster: THREE.Vector4[];
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpFocus = new THREE.Vector3();
   private shelterLake: LakeId = 'stclair';
   private openHsM = 1.1;
   private weatherSeed = 20261204;
@@ -687,15 +606,14 @@ export class Ocean {
   } | null = null;
 
   constructor(scene: THREE.Scene, sunDir: THREE.Vector3, fogColor: THREE.Color, fogDensity: number) {
+    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    this.wakeField = new WakeField(isCoarse);
+
     this.bathyTex = new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1, THREE.RGBAFormat);
     this.bathyTex.needsUpdate = true;
 
     this.waveA = Array.from({ length: N_WAVE_COMPONENTS }, () => new THREE.Vector4());
     this.waveB = Array.from({ length: N_WAVE_COMPONENTS }, () => new THREE.Vector4());
-    this.wakePose = Array.from({ length: MAX_WAKE_SOURCES }, () => new THREE.Vector4());
-    this.wakeHull = Array.from({ length: MAX_WAKE_SOURCES }, () => new THREE.Vector4());
-    this.wakeParams = Array.from({ length: MAX_WAKE_SOURCES }, () => new THREE.Vector4());
-    this.wakeThruster = Array.from({ length: MAX_WAKE_SOURCES }, () => new THREE.Vector4());
 
     this.uniforms = {
       uTime: { value: 0 },
@@ -703,11 +621,13 @@ export class Ocean {
       uHs: { value: 0 },
       uWaveA: { value: this.waveA },
       uWaveB: { value: this.waveB },
-      uWakeCount: { value: 0 },
-      uWakePose: { value: this.wakePose },
-      uWakeHull: { value: this.wakeHull },
-      uWakeParams: { value: this.wakeParams },
-      uWakeThruster: { value: this.wakeThruster },
+      uWaveDir: { value: new THREE.Vector2(0.707, 0.707) },
+      uWindDrive: { value: 0.45 },
+      uWakeTex: { value: this.wakeField.target.texture },
+      uWakeBounds: { value: this.wakeField.bounds },
+      uWakeRes: { value: this.wakeField.resolution },
+      uWakeFloatMode: { value: 1 },
+      uHasWake: { value: 0 },
       uDeep: { value: new THREE.Color('#0d2d3b') },
       uMidShoal: { value: new THREE.Color('#194a52') },
       uNearShore: { value: new THREE.Color('#2f5c4e') },
@@ -741,8 +661,7 @@ export class Ocean {
       uWellandCutoutSize: { value: Array.from({ length: 11 }, () => new THREE.Vector4()) },
     };
 
-    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
-    const geo = buildWarpedOceanGeometry(isCoarse ? 140 : 220);
+    const geo = buildWarpedOceanGeometry(isCoarse ? 160 : 260);
     const mat = new THREE.ShaderMaterial({
       vertexShader: vert,
       fragmentShader: frag,
@@ -753,36 +672,43 @@ export class Ocean {
     scene.add(this.mesh);
   }
 
-  setWakeSources(sources: readonly VesselWakeSource[]): void {
-    const count = Math.min(sources.length, MAX_WAKE_SOURCES);
-    this.uniforms['uWakeCount']!.value = count;
-    for (let i = 0; i < count; i++) {
-      const w = sources[i]!;
-      this.wakePose[i]!.set(w.east, w.north, w.sinPsi, w.cosPsi);
-      this.wakeHull[i]!.set(w.lengthM, w.beamM, w.wakeAngleRad, w.waveAmpM);
-      this.wakeParams[i]!.set(w.uMs, w.rRadS, w.transverseRatio, w.propWashSpeedMs);
-      this.wakeThruster[i]!.set(
-        w.thrusterXM,
-        w.thrusterJetVelMs,
-        w.planingFactor,
-        w.suppressBowWave ? 1 : 0,
-      );
-    }
+  setWakeSources(sources: readonly VesselWakeSource[], simTime?: number): void {
+    this.wakeField.updateSources(sources, simTime ?? (this.uniforms['uTime']!.value as number));
+  }
+
+  renderWakeField(renderer: THREE.WebGLRenderer, simTime: number, camera: THREE.Camera, focusPos?: THREE.Vector3): void {
+    const has = this.wakeField.hasContent;
+    this.uniforms['uHasWake']!.value = has ? 1 : 0;
+    if (!has) return;
+    this.wakeField.render(renderer, simTime, this.openHsM, camera, focusPos);
+    this.uniforms['uWakeFloatMode']!.value = this.wakeField.floatMode ? 1 : 0;
   }
 
   clearBathymetryCache(): void {
     this.lastBathyArgs = null;
+    this.wakeField.clear();
+    this.uniforms['uHasWake']!.value = 0;
   }
 
   setWaveComponents(components: readonly WaveComponent[], hsM: number, seed?: number, lake?: LakeId): void {
     const count = Math.min(components.length, N_WAVE_COMPONENTS);
     this.uniforms['uWaveCount']!.value = count;
     this.uniforms['uHs']!.value = hsM;
+    let sumE = 0;
+    let sumN = 0;
     for (let i = 0; i < count; i++) {
       const c = components[i]!;
       this.waveA[i]!.set(c.dirEast, c.dirNorth, c.amp, c.k);
       this.waveB[i]!.set(c.omega, c.phase, c.steepness, 0);
+      sumE += c.dirEast * c.amp;
+      sumN += c.dirNorth * c.amp;
     }
+    const len = Math.hypot(sumE, sumN);
+    if (len > 1e-4) {
+      (this.uniforms['uWaveDir']!.value as THREE.Vector2).set(sumE / len, sumN / len);
+    }
+    this.uniforms['uWindDrive']!.value = Math.min(1, Math.max(0.08, hsM / 2.8));
+
     const shelterChanged =
       Math.abs(this.openHsM - hsM) > 1e-4 ||
       (seed !== undefined && this.weatherSeed !== seed) ||
@@ -852,15 +778,40 @@ export class Ocean {
     this.uniforms['uHasBathy']!.value = 1;
   }
 
-  update(time: number, camera: THREE.Camera): void {
+  update(time: number, camera: THREE.Camera, focusPos?: THREE.Vector3): void {
     this.uniforms['uTime']!.value = time;
-    // Snap to 25 m grid so dense center tracks camera while world-space waves never swim.
-    const step = 25;
-    this.mesh.position.set(
-      Math.round(camera.position.x / step) * step,
-      0,
-      Math.round(camera.position.z / step) * step,
-    );
+    let fx = camera.position.x;
+    let fz = camera.position.z;
+    if (focusPos) {
+      let dx = focusPos.x - camera.position.x;
+      let dz = focusPos.z - camera.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 240) {
+        const s = 240 / d;
+        dx *= s;
+        dz *= s;
+      }
+      fx = camera.position.x + dx;
+      fz = camera.position.z + dz;
+    } else {
+      camera.getWorldDirection(this.tmpDir);
+      if (this.tmpDir.y < -0.05) {
+        const t = Math.min(220, -camera.position.y / this.tmpDir.y);
+        if (t > 0) {
+          fx = camera.position.x + this.tmpDir.x * t;
+          fz = camera.position.z + this.tmpDir.z * t;
+        }
+      }
+      this.tmpFocus.set(fx - camera.position.x, 0, fz - camera.position.z);
+      if (this.tmpFocus.length() > 220) {
+        this.tmpFocus.setLength(220);
+        fx = camera.position.x + this.tmpFocus.x;
+        fz = camera.position.z + this.tmpFocus.z;
+      }
+    }
+    // Snap to 4 m grid so dense 1.2 m center tracks the vessel/camera without vertex swimming.
+    const step = 4;
+    this.mesh.position.set(Math.round(fx / step) * step, 0, Math.round(fz / step) * step);
   }
 
   setAtmosphere(
