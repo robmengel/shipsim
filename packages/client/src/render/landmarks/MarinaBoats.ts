@@ -7,7 +7,9 @@ import type { Geo } from '@shipsim/sim-core/sim/world/Geo';
 import {
   resolveTimberDockContour,
   type ShorelineData,
+  type ShorelinePolygon,
 } from '../terrain/ShorelineMesh';
+import { PolygonMask } from '../terrain/ShorelineClip';
 import type { TerrainPoolSplit } from '../terrain/Terrain';
 import {
   RECREATIONAL_BOAT_ARCHETYPES,
@@ -19,6 +21,7 @@ import {
 export const MARINA_MAX_FILL_RATIO = 0.8;
 const MAX_TOTAL_BOATS = 2500;
 const OBSTACLE_CELL_M = 40;
+const ACTIVE_CELL_M = 500;
 const BOAT_CELL_M = 20;
 
 export interface MarinaPopulationStats {
@@ -206,8 +209,48 @@ class ObstacleGrid {
   private readonly polys: ObstaclePoly[] = [];
   private readonly polyCells = new Map<number, number[]>();
   private readonly segCells = new Map<number, Seg2[]>();
+  private readonly activeCells = new Set<number>();
+  private readonly landMask: PolygonMask | null;
 
-  addPolygon(rawPts: readonly Pt2[], isTimber: boolean, timberIdx: number): void {
+  constructor(timberDocks: readonly { idx: number; pts: Pt2[] }[], landMask: PolygonMask | null) {
+    this.landMask = landMask;
+    for (const dock of timberDocks) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of dock.pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const ax0 = Math.floor(minX / ACTIVE_CELL_M) - 1;
+      const ax1 = Math.floor(maxX / ACTIVE_CELL_M) + 1;
+      const ay0 = Math.floor(minY / ACTIVE_CELL_M) - 1;
+      const ay1 = Math.floor(maxY / ACTIVE_CELL_M) + 1;
+      for (let ax = ax0; ax <= ax1; ax++) {
+        for (let ay = ay0; ay <= ay1; ay++) {
+          this.activeCells.add(cellHash(ax, ay));
+        }
+      }
+    }
+  }
+
+  private overlapsActive(minX: number, maxX: number, minY: number, maxY: number): boolean {
+    const ax0 = Math.floor(minX / ACTIVE_CELL_M);
+    const ax1 = Math.floor(maxX / ACTIVE_CELL_M);
+    const ay0 = Math.floor(minY / ACTIVE_CELL_M);
+    const ay1 = Math.floor(maxY / ACTIVE_CELL_M);
+    for (let ax = ax0; ax <= ax1; ax++) {
+      for (let ay = ay0; ay <= ay1; ay++) {
+        if (this.activeCells.has(cellHash(ax, ay))) return true;
+      }
+    }
+    return false;
+  }
+
+  addTimberPolygon(rawPts: readonly Pt2[], timberIdx: number): void {
     if (rawPts.length < 3) return;
     let minX = Infinity;
     let maxX = -Infinity;
@@ -222,29 +265,22 @@ class ObstacleGrid {
       if (p.y > maxY) maxY = p.y;
     }
     const polyIdx = this.polys.length;
-    this.polys.push({ pts, minX, maxX, minY, maxY, isTimber, timberIdx });
+    this.polys.push({ pts, minX, maxX, minY, maxY, isTimber: true, timberIdx });
 
     const cx0 = Math.floor(minX / OBSTACLE_CELL_M);
     const cx1 = Math.floor(maxX / OBSTACLE_CELL_M);
     const cy0 = Math.floor(minY / OBSTACLE_CELL_M);
     const cy1 = Math.floor(maxY / OBSTACLE_CELL_M);
-    // Avoid huge mainland-apron grids filling tens of thousands of cells? Bound polygon cell index only when compact;
-    // very large polygons still get segments indexed in segCells and can fall back cleanly.
-    const cellSpan = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
-    if (cellSpan <= 2500) {
-      for (let cx = cx0; cx <= cx1; cx++) {
-        for (let cy = cy0; cy <= cy1; cy++) {
-          const k = cellHash(cx, cy);
-          let arr = this.polyCells.get(k);
-          if (!arr) {
-            arr = [];
-            this.polyCells.set(k, arr);
-          }
-          arr.push(polyIdx);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const k = cellHash(cx, cy);
+        let arr = this.polyCells.get(k);
+        if (!arr) {
+          arr = [];
+          this.polyCells.set(k, arr);
         }
+        arr.push(polyIdx);
       }
-    } else {
-      this.largePolyIndices.push(polyIdx);
     }
 
     for (let i = 0; i < pts.length; i++) {
@@ -254,14 +290,41 @@ class ObstacleGrid {
     }
   }
 
-  private readonly largePolyIndices: number[] = [];
+  addObstacleRingSegments(pts: readonly Pt2[]): void {
+    if (pts.length < 3) return;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    if (!this.overlapsActive(minX, maxX, minY, maxY)) return;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      this.addSegIfActive(a.x, a.y, b.x, b.y);
+    }
+  }
 
   addPolyline(pts: readonly Pt2[]): void {
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i]!;
       const b = pts[i + 1]!;
-      this.addSeg({ ax: a.x, ay: a.y, bx: b.x, by: b.y, polyIdx: -1 });
+      this.addSegIfActive(a.x, a.y, b.x, b.y);
     }
+  }
+
+  private addSegIfActive(ax: number, ay: number, bx: number, by: number): void {
+    const minX = ax < bx ? ax : bx;
+    const maxX = ax > bx ? ax : bx;
+    const minY = ay < by ? ay : by;
+    const maxY = ay > by ? ay : by;
+    if (!this.overlapsActive(minX, maxX, minY, maxY)) return;
+    this.addSeg({ ax, ay, bx, by, polyIdx: -1 });
   }
 
   private addSeg(seg: Seg2): void {
@@ -284,6 +347,8 @@ class ObstacleGrid {
   }
 
   isPointBlocked(x: number, y: number, marginM: number): boolean {
+    if (this.landMask?.isInside(x, y)) return true;
+
     const cx = Math.floor(x / OBSTACLE_CELL_M);
     const cy = Math.floor(y / OBSTACLE_CELL_M);
     const localPolys = this.polyCells.get(cellHash(cx, cy));
@@ -294,17 +359,15 @@ class ObstacleGrid {
         if (pointInPoly(x, y, p.pts)) return true;
       }
     }
-    for (const idx of this.largePolyIndices) {
-      const p = this.polys[idx]!;
-      if (x < p.minX || x > p.maxX || y < p.minY || y > p.maxY) continue;
-      if (pointInPoly(x, y, p.pts)) return true;
-    }
 
     if (marginM > 0) {
       const mSq = marginM * marginM;
-      const r = Math.ceil(marginM / OBSTACLE_CELL_M);
-      for (let gx = cx - r; gx <= cx + r; gx++) {
-        for (let gy = cy - r; gy <= cy + r; gy++) {
+      const cx0 = Math.floor((x - marginM) / OBSTACLE_CELL_M);
+      const cx1 = Math.floor((x + marginM) / OBSTACLE_CELL_M);
+      const cy0 = Math.floor((y - marginM) / OBSTACLE_CELL_M);
+      const cy1 = Math.floor((y + marginM) / OBSTACLE_CELL_M);
+      for (let gx = cx0; gx <= cx1; gx++) {
+        for (let gy = cy0; gy <= cy1; gy++) {
           const segs = this.segCells.get(cellHash(gx, gy));
           if (!segs) continue;
           for (const s of segs) {
@@ -437,28 +500,35 @@ export function buildMarinaBoatsGroup(
   const uBobAmp = { value: 0.03 };
 
   const rng = mulberry32(hashString(`marina:${data.lake}:v1`) || 20261228);
-  const grid = new ObstacleGrid();
   const timberDocks: { idx: number; pts: Pt2[] }[] = [];
+  const nonTimberStructures: ShorelinePolygon[] = [];
 
-  for (const island of data.islands ?? []) {
-    grid.addPolygon(ringToPt2(island.outer, geo), false, -1);
-  }
-  for (const apron of data.coastalAprons ?? []) {
-    grid.addPolygon(ringToPt2(apron.outer, geo), false, -1);
-  }
-  for (const wall of data.mainlandWalls ?? []) {
-    grid.addPolyline(ringToPt2(wall, geo));
-  }
   for (const s of data.structures ?? []) {
     if (s.kind === 'timber') {
       const contour = resolveTimberDockContour(s, geo);
       const pts = contour.map((v) => ({ x: v.x, y: v.y }));
-      const tIdx = timberDocks.length;
-      timberDocks.push({ idx: tIdx, pts });
-      grid.addPolygon(pts, true, tIdx);
+      timberDocks.push({ idx: timberDocks.length, pts });
     } else {
-      grid.addPolygon(ringToPt2(s.outer, geo), false, -1);
+      nonTimberStructures.push(s);
     }
+  }
+
+  const landPolys: ShorelinePolygon[] = [
+    ...(data.islands ?? []),
+    ...(data.coastalAprons ?? []),
+    ...nonTimberStructures,
+  ];
+  const landMask = landPolys.length > 0 ? new PolygonMask(landPolys, geo) : null;
+  const grid = new ObstacleGrid(timberDocks, landMask);
+
+  for (const dock of timberDocks) {
+    grid.addTimberPolygon(dock.pts, dock.idx);
+  }
+  for (const poly of landPolys) {
+    grid.addObstacleRingSegments(ringToPt2(poly.outer, geo));
+  }
+  for (const wall of data.mainlandWalls ?? []) {
+    grid.addPolyline(ringToPt2(wall, geo));
   }
 
   const boatGrid = new Map<number, PlacedBoatObb[]>();

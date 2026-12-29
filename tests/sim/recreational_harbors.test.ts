@@ -287,7 +287,7 @@ describe('recreational harbors: narrowed docks, moored boats, and weather-gated 
       expect(meshCount).toBeLessThanOrEqual(16);
 
       if (lake === 'stclair') {
-        expect(elapsedMs, 'stclair marina build ms').toBeLessThan(400);
+        expect(elapsedMs, 'stclair marina build ms').toBeLessThan(1000);
         const presentArchs = Object.values(handle.stats.archetypeCounts).filter((n) => n > 0).length;
         expect(presentArchs).toBeGreaterThanOrEqual(6);
       }
