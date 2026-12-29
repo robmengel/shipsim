@@ -19,6 +19,15 @@ export {
 } from './sim/environment/Environment';
 export * from './sim/environment/Weather';
 export { World } from './sim/World';
+export {
+  MODERATE_SEAWORTHY_REC_IDS,
+  RECREATIONAL_MAX_HS_M,
+  RECREATIONAL_MAX_WIND_KN,
+  RECREATIONAL_NPC_VESSELS,
+  isRecreationalBoatingWeather,
+  isRecreationalNpcVesselId,
+  targetRecreationalNpcCount,
+} from './sim/npc/RecreationalVessels';
 export { TorpedoSystem, type TorpedoFireResult } from './sim/weapons/TorpedoSystem';
 export {
   WELLAND_FLIGHT_CHAMBER_T_M,

@@ -8,6 +8,8 @@ import type { VesselDefinition } from '@shipsim/sim-core/sim/vessel/VesselDefini
 
 const FADE_START_M = 9_000;
 const FADE_END_M = 13_000;
+const REC_FADE_START_M = 3_200;
+const REC_FADE_END_M = 5_000;
 const METERS_PER_NM = 1852;
 
 const CSS = `
@@ -46,6 +48,8 @@ interface LabelCandidate {
 
 function mastLiftM(v: VesselSnapshot, def?: VesselDefinition): number {
   const freeboard = def ? Math.max(1.5, def.dimensions.depth - v.draft) : Math.max(2, v.lengthM * 0.03);
+  if (def?.visual.style === 'rec-sloop' || def?.visual.style === 'rec-ketch') return 15.5;
+  if (def?.visual.style.startsWith('rec-')) return freeboard + 3.5;
   if (def?.visual.style === 'tug-minnesota') return freeboard + 9.5;
   if (def?.visual.style === 'mark-v' || v.lengthM < 35) return freeboard + 6;
   if (def?.visual.style === 'tug') return freeboard + 16;
@@ -137,11 +141,14 @@ export class ShipLabels {
       if (this.suppressedBarges.has(v.id)) continue;
 
       const def = defs.get(v.defId);
+      const isRec = Boolean(def?.visual.style.startsWith('rec-'));
+      const fadeStart = isRec ? REC_FADE_START_M : FADE_START_M;
+      const fadeEnd = isRec ? REC_FADE_END_M : FADE_END_M;
       const lift = mastLiftM(v, def);
       this.proj.set(v.east, v.surfaceY + v.heave + lift, -v.north);
 
       const camDist = this.camPos.distanceTo(this.proj);
-      if (camDist > FADE_END_M) continue;
+      if (camDist > fadeEnd) continue;
 
       this.proj.project(camera);
       // Skip vessels behind the camera or beyond the far clip plane.
@@ -152,7 +159,7 @@ export class ShipLabels {
       if (sx < -140 || sx > viewportW + 140 || sy < -60 || sy > viewportH + 60) continue;
 
       const opacity =
-        camDist <= FADE_START_M ? 1 : Math.max(0, 1 - (camDist - FADE_START_M) / (FADE_END_M - FADE_START_M));
+        camDist <= fadeStart ? 1 : Math.max(0, 1 - (camDist - fadeStart) / (fadeEnd - fadeStart));
       if (opacity <= 0.02) continue;
 
       const isPlayer = !v.isNpc;

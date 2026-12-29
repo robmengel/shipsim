@@ -8,6 +8,7 @@ import {
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
   FLAG_SUBMERGE,
+  RECREATIONAL_NPC_VESSELS,
   computeContractDispatchSpawn,
   encodeChallengeShareToken,
   findNearestSpawnInLake,
@@ -201,6 +202,10 @@ export class Game {
 
     for (const [url, def] of loadedDefs) {
       this.vesselDefsByFile.set(url, def);
+      this.vesselDefsById.set(def.id, def);
+      this.scene.registerDefinition(def);
+    }
+    for (const def of RECREATIONAL_NPC_VESSELS) {
       this.vesselDefsById.set(def.id, def);
       this.scene.registerDefinition(def);
     }

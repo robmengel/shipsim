@@ -38,6 +38,10 @@ import {
   createTugMinnesota,
   type TugMinnesotaParts,
 } from './TugMinnesotaMesh';
+import {
+  buildRecreationalVesselMesh,
+  isRecreationalVesselStyle,
+} from './RecreationalBoats';
 
 export {
   createEdmundFitzgerald,
@@ -382,6 +386,7 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
 }
 
 export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
+  if (isRecreationalVesselStyle(def.visual.style)) return buildRecreationalVesselMesh(def);
   if (def.visual.style === 'fitzgerald') return attachVesselEquipment(buildEdmundFitzgeraldMesh(def), def);
   if (def.visual.style === 'tregurtha') return attachVesselEquipment(buildTregurthaMesh(def), def);
   if (def.visual.style === 'mark-v') return attachVesselEquipment(buildMarkVMesh(def), def);

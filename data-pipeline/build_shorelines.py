@@ -930,6 +930,7 @@ def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tupl
     rec_tree = STRtree(rec_polys) if rec_polys else None
 
     slc_items: list[tuple[object, int | None, set[str], bool, bool]] = []
+    poly_src_geoms: list[object] = []
     marina_geoms: list[object] = []
     comm_geoms: list[object] = []
     drg_geoms: list[object] = []
@@ -966,6 +967,8 @@ def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tupl
                 ntoks = _natcon_tokens(cols[ni][i] if ni is not None else None)
                 is_line = geom.geom_type in ("LineString", "MultiLineString")
                 slc_items.append((geom, cint, ntoks, is_line, is_us5))
+                if not is_line and geom.geom_type in ("Polygon", "MultiPolygon"):
+                    poly_src_geoms.append(geom)
 
         if "SMCFAC" in available:
             _, _, geoms, _ = pyogrio.raw.read(path, layer="SMCFAC")
@@ -1041,6 +1044,8 @@ def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tupl
                 g = Polygon(coords).buffer(0) if len(coords) >= 4 and coords[0] == coords[-1] else LineString(coords)
                 if g.is_empty:
                     continue
+                if g.geom_type in ("Polygon", "MultiPolygon"):
+                    poly_src_geoms.append(g)
                 if (
                     mm in ("breakwater", "mole", "groyne")
                     or tags.get("surface") in ("concrete", "asphalt", "paved")
@@ -1053,6 +1058,7 @@ def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tupl
                     osm_feats.append((g, "pier"))
 
     slc_tree = STRtree([item[0] for item in slc_items]) if slc_items else None
+    poly_src_tree = STRtree(poly_src_geoms) if poly_src_geoms else None
     osm_tree = STRtree([item[0] for item in osm_feats]) if osm_feats else None
     marina_tree = STRtree(marina_geoms) if marina_geoms else None
     comm_tree = STRtree(comm_geoms) if comm_geoms else None
@@ -1208,12 +1214,23 @@ def _classify_structures(lake: str, structures: list[dict[str, object]]) -> tupl
                         break
 
     timber_count = 0
-    for entry, is_timber in zip(structures, timber_flags):
+    for entry, poly, is_timber in zip(structures, polys, timber_flags):
         if is_timber:
             entry["kind"] = "timber"
             timber_count += 1
+            cov = 0.0
+            if poly is not None and poly_src_tree is not None and poly.area > 0:
+                for j in poly_src_tree.query(poly):
+                    ps = poly_src_geoms[j]
+                    if ps.intersects(poly):
+                        cov += ps.intersection(poly).area
+            if poly is not None and (cov / max(poly.area, 1e-18)) >= 0.45:
+                entry["exactWidth"] = True
+            else:
+                entry.pop("exactWidth", None)
         else:
             entry.pop("kind", None)
+            entry.pop("exactWidth", None)
     return timber_count, len(structures) - timber_count
 
 

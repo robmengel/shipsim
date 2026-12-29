@@ -12,6 +12,7 @@ export interface ShorelinePolygon {
   outer: [number, number][];
   holes?: [number, number][][];
   kind?: ShorelineStructureKind;
+  exactWidth?: boolean;
 }
 
 export type EncMarkerKind = 'buoy' | 'beacon';
@@ -389,9 +390,164 @@ function dominantAxis2D(pts: readonly THREE.Vector2[]): [number, number] {
   return [dirE, dirN];
 }
 
+function segmentsProperlyIntersect2D(
+  a: THREE.Vector2,
+  b: THREE.Vector2,
+  c: THREE.Vector2,
+  d: THREE.Vector2,
+): boolean {
+  const orient = (p: THREE.Vector2, q: THREE.Vector2, r: THREE.Vector2): number =>
+    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
+
+function hasSelfIntersection2D(pts: readonly THREE.Vector2[]): boolean {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % n]!;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segmentsProperlyIntersect2D(a, b, pts[j]!, pts[(j + 1) % n]!)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function signedArea2D(pts: readonly THREE.Vector2[]): number {
+  let area2 = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[i]!;
+    const p1 = pts[(i + 1) % n]!;
+    area2 += p0.x * p1.y - p1.x * p0.y;
+  }
+  return area2;
+}
+
+/**
+ * Narrows a local-ENU timber dock contour across its width by `narrowFrac` (default 25%)
+ * while keeping short end-caps anchored flush to shore/seawalls and tips preserving dock length.
+ */
+export function narrowTimberDockContour(
+  contour: readonly THREE.Vector2[],
+  narrowFrac = 0.25,
+): THREE.Vector2[] {
+  const n = contour.length;
+  if (n < 3) return contour.map((p) => p.clone());
+
+  const area2 = signedArea2D(contour);
+  const ccw = area2 > 0;
+  const area = Math.abs(area2) * 0.5;
+  let perim = 0;
+  const nxArr = new Float64Array(n);
+  const nyArr = new Float64Array(n);
+  const lenArr = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const p0 = contour[i]!;
+    const p1 = contour[(i + 1) % n]!;
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const len = Math.hypot(dx, dy);
+    perim += len;
+    lenArr[i] = len;
+    if (len >= 1e-4) {
+      nxArr[i] = ccw ? -dy / len : dy / len;
+      nyArr[i] = ccw ? dx / len : -dx / len;
+    }
+  }
+  if (area < 1 || perim < 1) return contour.map((p) => p.clone());
+
+  const estW = (perim - Math.sqrt(Math.max(0, perim * perim - 16 * area))) * 0.25;
+  if (estW < 3.2) return contour.map((p) => p.clone());
+
+  const inset = Math.min(0.5 * narrowFrac * estW, 0.5 * (estW - 2.4));
+  if (inset <= 1e-3) return contour.map((p) => p.clone());
+
+  const isEndcap = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const len = lenArr[i]!;
+    const prevLen = lenArr[(i - 1 + n) % n]!;
+    const nextLen = lenArr[(i + 1) % n]!;
+    if (len <= estW * 1.45 && Math.max(prevLen, nextLen) > estW * 1.5) {
+      isEndcap[i] = 1;
+    }
+  }
+
+  for (const scale of [1.0, 0.75, 0.5, 0.25]) {
+    const out: THREE.Vector2[] = [];
+    for (let i = 0; i < n; i++) {
+      const prevIdx = (i - 1 + n) % n;
+      const l0 = lenArr[prevIdx]!;
+      const l1 = lenArr[i]!;
+      const p = contour[i]!;
+      if (l0 < 1e-4 || l1 < 1e-4) {
+        out.push(p.clone());
+        continue;
+      }
+      const n0x = nxArr[prevIdx]!;
+      const n0y = nyArr[prevIdx]!;
+      const n1x = nxArr[i]!;
+      const n1y = nyArr[i]!;
+      const d0 = isEndcap[prevIdx] ? 0 : inset * scale;
+      const d1 = isEndcap[i] ? 0 : inset * scale;
+      const det = n0x * n1y - n0y * n1x;
+      if (Math.abs(det) < 0.08) {
+        const mx = n0x + n1x;
+        const my = n0y + n1y;
+        const ml = Math.hypot(mx, my);
+        if (ml < 1e-4) {
+          out.push(p.clone());
+        } else {
+          const d = 0.5 * (d0 + d1);
+          out.push(new THREE.Vector2(p.x + (mx / ml) * d, p.y + (my / ml) * d));
+        }
+      } else {
+        let dx = (d0 * n1y - d1 * n0y) / det;
+        let dy = (n0x * d1 - n1x * d0) / det;
+        const ml = Math.hypot(dx, dy);
+        const maxMiter = Math.max(d0, d1, 0.01) * 2.4;
+        if (ml > maxMiter) {
+          const s = maxMiter / ml;
+          dx *= s;
+          dy *= s;
+        }
+        out.push(new THREE.Vector2(p.x + dx, p.y + dy));
+      }
+    }
+
+    const outArea2 = signedArea2D(out);
+    const outArea = Math.abs(outArea2) * 0.5;
+    if (
+      outArea2 * area2 > 0 &&
+      outArea > area * 0.45 &&
+      outArea < area * 0.99 &&
+      !hasSelfIntersection2D(out) &&
+      THREE.ShapeUtils.triangulateShape(out, []).length >= out.length - 2
+    ) {
+      return out;
+    }
+  }
+
+  return contour.map((p) => p.clone());
+}
+
+/** Projects a timber dock outer ring to local ENU meters, narrowing estimated-width docks by 25%. */
+export function resolveTimberDockContour(structure: ShorelinePolygon, geo: Geo): THREE.Vector2[] {
+  const contour = stripClosingPoint(structure.outer, geo);
+  if (structure.exactWidth) return contour;
+  return narrowTimberDockContour(contour, 0.25);
+}
+
 function appendTimberDockDeck(
-  poly: ShorelinePolygon,
-  geo: Geo,
+  contour: readonly THREE.Vector2[],
+  holes: readonly THREE.Vector2[][],
   topY: number,
   botY: number,
   deckPos: number[],
@@ -403,16 +559,15 @@ function appendTimberDockDeck(
   underIdx: number[],
   poolSplit?: TerrainPoolSplit,
 ): void {
-  const contour = stripClosingPoint(poly.outer, geo);
   if (contour.length < 3) return;
-  const holes = (poly.holes ?? [])
-    .map((h) => stripClosingPoint(h, geo))
-    .filter((h) => h.length >= 3);
-  const faces = THREE.ShapeUtils.triangulateShape(contour, holes);
+  const faces = THREE.ShapeUtils.triangulateShape(
+    contour as THREE.Vector2[],
+    holes as THREE.Vector2[][],
+  );
   if (faces.length === 0) return;
 
   const [dirE, dirN] = dominantAxis2D(contour);
-  const allPts = contour.concat(...holes);
+  const allPts = (contour as THREE.Vector2[]).concat(...(holes as THREE.Vector2[][]));
   const topBase = deckPos.length / 3;
   const underBase = underPos.length / 3;
 
@@ -493,8 +648,7 @@ function appendTimberPiling(
 }
 
 function appendTimberDockFasciaAndPilings(
-  ring: readonly [number, number][],
-  geo: Geo,
+  contour: readonly THREE.Vector2[],
   topY: number,
   botY: number,
   fasciaPos: number[],
@@ -506,19 +660,17 @@ function appendTimberDockFasciaAndPilings(
   poolSplit?: TerrainPoolSplit,
   addPilings = true,
 ): void {
-  if (ring.length < 2) return;
-  const localPts = ring.map(([lat, lon]) => geo.toLocal({ lat, lon }));
+  const count = contour.length;
+  if (count < 2) return;
   let uAccum = 0;
-  let count = localPts.length;
-  if (count >= 2) {
-    const first = localPts[0]!;
-    const last = localPts[count - 1]!;
-    if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-3) count--;
-  }
 
-  for (let i = 0; i < localPts.length - 1; i++) {
-    const [e0, n0] = localPts[i]!;
-    const [e1, n1] = localPts[i + 1]!;
+  for (let i = 0; i < count; i++) {
+    const p0 = contour[i]!;
+    const p1 = contour[(i + 1) % count]!;
+    const e0 = p0.x;
+    const n0 = p0.y;
+    const e1 = p1.x;
+    const n1 = p1.y;
     const segLen = Math.hypot(e1 - e0, n1 - n0);
     if (segLen < 0.5) continue;
 
@@ -557,7 +709,9 @@ function appendTimberDockFasciaAndPilings(
     let lastE = 0;
     let lastN = 0;
     for (let i = 0; i < count; i++) {
-      const [pe, pn] = localPts[i]!;
+      const pt = contour[i]!;
+      const pe = pt.x;
+      const pn = pt.y;
       if (hasFirst) {
         if (Math.hypot(pe - lastE, pn - lastN) < 3.0) continue;
         if (Math.hypot(pe - firstE, pn - firstN) < 3.0) continue;
@@ -785,9 +939,13 @@ export function buildShorelineGroup(
 
   for (const structure of data.structures ?? []) {
     if (structure.kind === 'timber' || isTimberStructure?.(structure)) {
+      const outer = resolveTimberDockContour(structure, geo);
+      const holes = (structure.holes ?? [])
+        .map((h) => stripClosingPoint(h, geo))
+        .filter((h) => h.length >= 3);
       appendTimberDockDeck(
-        structure,
-        geo,
+        outer,
+        holes,
         TIMBER_DOCK_TOP_M,
         TIMBER_SKIRT_BOT_M,
         timberDeckPos,
@@ -800,8 +958,7 @@ export function buildShorelineGroup(
         poolSplit,
       );
       appendTimberDockFasciaAndPilings(
-        structure.outer,
-        geo,
+        outer,
         TIMBER_DOCK_TOP_M,
         TIMBER_SKIRT_BOT_M,
         timberFasciaPos,
@@ -813,10 +970,9 @@ export function buildShorelineGroup(
         poolSplit,
         true,
       );
-      for (const hole of structure.holes ?? []) {
+      for (const hole of holes) {
         appendTimberDockFasciaAndPilings(
           hole,
-          geo,
           TIMBER_DOCK_TOP_M,
           TIMBER_SKIRT_BOT_M,
           timberFasciaPos,

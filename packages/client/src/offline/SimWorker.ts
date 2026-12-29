@@ -341,7 +341,7 @@ ctx.onmessage = async (e: MessageEvent<MainToWorker | ArrayBuffer>) => {
         if (initArgs && world) {
           initArgs.weather = msg.weather;
           if (msg.seed !== undefined) initArgs.seed = msg.seed;
-          world.env.setWeather(initArgs.weather, initArgs.seed, world.lake);
+          world.setWeather(initArgs.weather, initArgs.seed);
           post({
             type: 'waveField',
             waveComponents: world.env.waveComponents,

@@ -487,3 +487,178 @@ export function buildNpcRouteForSlot(
     loopMode: 'pingpong',
   };
 }
+
+function isSooChamberExclusion(lake: LakeId, east: number, north: number): boolean {
+  return lake === 'soo' && Math.abs(worldToLock(east, north)[0]) < 1500;
+}
+
+function isRecLegClear(
+  lake: LakeId,
+  df: DepthField | null,
+  geo: Geo,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  minDepthM: number,
+  requireLoaded: boolean,
+): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  const steps = Math.max(4, Math.ceil(len / 120));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const ce = ax + dx * t;
+    const cn = ay + dy * t;
+    if (isSooChamberExclusion(lake, ce, cn)) return false;
+    if (!isDepthSafe(df, geo, ce, cn, minDepthM, requireLoaded)) return false;
+  }
+  return true;
+}
+
+/**
+ * Generates shallow-draft scenic cruising routes for recreational boat NPCs.
+ * Returns null if no verified safe water route exists inside loaded bathymetry tiles.
+ */
+export function buildRecreationalNpcRouteForSlot(
+  lake: LakeId,
+  geo: Geo,
+  depthField: DepthField | null,
+  playerEast: number,
+  playerNorth: number,
+  playerPsi: number,
+  vesselDraftM: number,
+  existingPositions: readonly [number, number][],
+  slotIndex: number,
+  seed: number,
+): NpcRoutePlan | null {
+  if (lake === 'welland') return null;
+  const rng = mulberry32(seed + slotIndex * 104729 + 551);
+  const minSafeDepthM = Math.max(vesselDraftM + 1.5, 3.2);
+
+  // On Lake St. Clair, first try parallel off-centerline legs near the Detroit River/Lake St. Clair corridor
+  // so recreational boats appear near Belle Isle and along the edges of the freighter lane.
+  if (lake === 'stclair' && slotIndex % 2 === 0) {
+    const pts = STCLAIR_CORRIDOR_WAYPOINTS.map((w) => geo.toLocal(w));
+    const cum = polylineCumDist(pts);
+    const totalLen = cum[cum.length - 1]!;
+    const sPlayer = projectOntoPolyline(pts, cum, playerEast, playerNorth);
+    const offsets = [650, -850, 1450, -1750, 2600, -3100, 4200, -4800];
+    for (const sOff of offsets) {
+      const dir: 1 | -1 = (slotIndex + Math.round(rng())) % 2 === 0 ? 1 : -1;
+      const s = clamp(sPlayer + sOff + (rng() - 0.5) * 300, 600, totalLen - 600);
+      const pt = samplePolylineAtS(pts, cum, s, dir);
+      const stbdE = pt.tangentN;
+      const stbdN = -pt.tangentE;
+      for (const latOff of [260, -260, 420, -420, 620, -620, 180, -180]) {
+        const candE = pt.east + stbdE * latOff;
+        const candN = pt.north + stbdN * latOff;
+        if (!isDepthSafe(depthField, geo, candE, candN, minSafeDepthM, true)) continue;
+        if (!isClearOfPeers(candE, candN, playerEast, playerNorth, existingPositions, 450, 260)) continue;
+        const endE = candE + pt.tangentE * 1400;
+        const endN = candN + pt.tangentN * 1400;
+        if (!isRecLegClear(lake, depthField, geo, candE, candN, endE, endN, minSafeDepthM, true)) continue;
+        const hdg = Math.atan2(pt.tangentE, pt.tangentN);
+        return {
+          east: candE,
+          north: candN,
+          headingDeg: ((hdg * 180) / Math.PI + 360) % 360,
+          speedKn: 7.5 + rng() * 2.5,
+          waypoints: [
+            [candE, candN],
+            [endE, endN],
+          ],
+          wpIndex: 1,
+          direction: 1,
+          loopMode: 'pingpong',
+        };
+      }
+    }
+  }
+
+  const radii =
+    lake === 'stclair'
+      ? [900, 1400, 2100, 3100, 4400, 6200, 8500]
+      : [900, 1500, 2300, 3400, 5000, 7200, 10000];
+  const baseAzimuth = wrap2Pi(playerPsi + ((slotIndex * 2 * Math.PI) / 7) + (rng() - 0.5) * 0.45);
+  const legLen = 1600 + rng() * 600;
+  const dOrth = 750;
+
+  for (const requireLoaded of depthField ? [true, false] : [false]) {
+    for (const radius of radii) {
+      for (let aStep = 0; aStep < 14; aStep++) {
+        const az = baseAzimuth + ((aStep % 2 === 0 ? 1 : -1) * Math.ceil(aStep / 2) * Math.PI) / 7;
+        const candE = playerEast + radius * Math.sin(az);
+        const candN = playerNorth + radius * Math.cos(az);
+        if (isSooChamberExclusion(lake, candE, candN)) continue;
+        if (!isDepthSafe(depthField, geo, candE, candN, minSafeDepthM, requireLoaded)) continue;
+        if (!isClearOfPeers(candE, candN, playerEast, playerNorth, existingPositions, 450, 260)) continue;
+
+        const hdgCandidates = [
+          az + Math.PI * 0.5,
+          az - Math.PI * 0.5,
+          az + Math.PI * 0.25,
+          az - Math.PI * 0.25,
+          az,
+          az + Math.PI,
+        ];
+        for (const hdg of hdgCandidates) {
+          const fe = Math.sin(hdg);
+          const fn = Math.cos(hdg);
+          const endE = candE + legLen * fe;
+          const endN = candN + legLen * fn;
+          if (!isRecLegClear(lake, depthField, geo, candE, candN, endE, endN, minSafeDepthM, requireLoaded)) {
+            continue;
+          }
+
+          for (const turnSign of [1, -1] as const) {
+            const se = fn * turnSign;
+            const sn = -fe * turnSign;
+            const cE = endE + dOrth * se;
+            const cN = endN + dOrth * sn;
+            const dE = candE + dOrth * se;
+            const dN = candN + dOrth * sn;
+            if (
+              isRecLegClear(lake, depthField, geo, endE, endN, cE, cN, minSafeDepthM, requireLoaded) &&
+              isRecLegClear(lake, depthField, geo, cE, cN, dE, dN, minSafeDepthM, requireLoaded) &&
+              isRecLegClear(lake, depthField, geo, dE, dN, candE, candN, minSafeDepthM, requireLoaded)
+            ) {
+              return {
+                east: candE,
+                north: candN,
+                headingDeg: ((hdg * 180) / Math.PI + 360) % 360,
+                speedKn: 7.0 + rng() * 3.0,
+                waypoints: [
+                  [candE, candN],
+                  [endE, endN],
+                  [cE, cN],
+                  [dE, dN],
+                ],
+                wpIndex: 1,
+                direction: 1,
+                loopMode: 'loop',
+              };
+            }
+          }
+
+          return {
+            east: candE,
+            north: candN,
+            headingDeg: ((hdg * 180) / Math.PI + 360) % 360,
+            speedKn: 7.0 + rng() * 3.0,
+            waypoints: [
+              [candE, candN],
+              [endE, endN],
+            ],
+            wpIndex: 1,
+            direction: 1,
+            loopMode: 'pingpong',
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}

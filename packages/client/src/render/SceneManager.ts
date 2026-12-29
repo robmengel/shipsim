@@ -42,6 +42,7 @@ import {
   isInChicagoMainStemShoreWallMask,
 } from './landmarks/ChicagoRiverVisuals';
 import { buildDetroitRiverLight, isDetroitRiverLightMarker } from './landmarks/DetroitRiverLight';
+import { buildMarinaBoatsGroup, type MarinaBoatsHandle } from './landmarks/MarinaBoats';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
 import { ShorelineSurfaceStreamer } from './landmarks/ShorelineSurfaces';
@@ -141,6 +142,7 @@ export class SceneManager {
   private readonly shorelineGrass: ShorelineGrass;
   private terrainMesh: THREE.Mesh | null = null;
   private shorelineGroup: THREE.Group | null = null;
+  private marinaBoats: MarinaBoatsHandle | null = null;
   private shorelineClip: ShorelineClip | null = null;
   private shorelineDeckMask: PolygonMask | null = null;
   private shorelineStructureMask: PolygonMask | null = null;
@@ -278,6 +280,11 @@ export class SceneManager {
       this.disposeGroupResources(this.shorelineGroup);
       this.shorelineGroup = null;
     }
+    if (this.marinaBoats) {
+      this.scene.remove(this.marinaBoats.group);
+      this.marinaBoats.dispose();
+      this.marinaBoats = null;
+    }
     const effectiveData = data && this.lake === 'stclair' ? augmentStClairShorelineForBelleIsle(data) : data;
     this.shorelineClip = effectiveData ? buildShorelineClip(effectiveData, geo) : null;
     this.shorelineDeckMask = effectiveData ? buildShorelineDeckMask(effectiveData, geo) : null;
@@ -303,6 +310,8 @@ export class SceneManager {
       );
       this.shorelineGroup.position.y = -this.waterLevelM;
       this.scene.add(this.shorelineGroup);
+      this.marinaBoats = buildMarinaBoatsGroup(effectiveData, geo, poolSplit);
+      this.scene.add(this.marinaBoats.group);
     }
     this.rebuildMarkers();
     if (this.depthField && this.geo) {
@@ -1180,6 +1189,7 @@ export class SceneManager {
       false,
       timeScale,
     );
+    this.marinaBoats?.update(simTime / Math.max(1, timeScale), this.openHsM);
     this.updateHawserVisual(couplings);
     this.updateChallengeGateVisual(challengeGate, simTime);
     this.torpedoVisuals.update(torpedoes, explosions, vessels, simTime, realDt);

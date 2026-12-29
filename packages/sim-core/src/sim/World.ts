@@ -795,6 +795,11 @@ export class World implements NpcWorldHost {
     this.env.setAtmosphere(config);
   }
 
+  setWeather(weatherId: WeatherId, seed = this.env.seed): void {
+    this.env.setWeather(weatherId, seed, this.lake);
+    this.npcManager.syncRecreationalFleet(this);
+  }
+
   toggleCoupling(id: string): boolean {
     return this.units.get(id)?.toggleCoupling() ?? false;
   }
