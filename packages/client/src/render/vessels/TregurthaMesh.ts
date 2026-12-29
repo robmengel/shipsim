@@ -128,7 +128,7 @@ const DEFAULT_PALETTE: TregurthaPalette = {
   deckColor: '#6e382e',
   hatchRed: '#844235',
   boomRed: '#6d392f',
-  houseWhite: '#ecece7',
+  houseWhite: '#deddd6',
   stackOrange: '#ea641e',
   stackBlack: '#181a1d',
   roofGray: '#9da3a8',
@@ -1195,32 +1195,36 @@ function getTregPbrBuffers(): TregPbrBuffers {
   }
   const coamNorm = heightFieldToNormalRGBA(coamH, DW, DW, 4.4);
 
-  // 4. WHITE CABIN BULKHEADS (256x256 -> 8 m x 4 m: subtle welded seams, enamel grain, rain streaks)
+  // 4. WHITE CABIN BULKHEADS (256x256 -> 8 m x 4 m: welded seams, marine enamel mottling, warm-gray rain streaks)
   const cabH = new Float32Array(DW * DW);
   const cabAlb = new Uint8Array(DW * DW * 4);
   const cabRgh = new Uint8Array(DW * DW * 4);
   for (let y = 0; y < DW; y++) {
     const v = y / DW;
-    const hSeam = Math.exp(-Math.pow(Math.min((v * 2) % 1, 1 - ((v * 2) % 1)) / 0.012, 2));
+    const hSeam = Math.exp(-Math.pow(Math.min((v * 2) % 1, 1 - ((v * 2) % 1)) / 0.014, 2));
     for (let x = 0; x < DW; x++) {
       const u = x / DW;
-      const vSeam = Math.exp(-Math.pow(Math.min((u * 4) % 1, 1 - ((u * 4) % 1)) / 0.010, 2));
+      const vSeam = Math.exp(-Math.pow(Math.min((u * 4) % 1, 1 - ((u * 4) % 1)) / 0.011, 2));
       const seam = Math.max(hSeam, vSeam);
       const streak = fbmPeriodic(u, v, 24, 2, 881, 3) - 0.5;
-      const enamel = fbmPeriodic(u, v, 12, 12, 919, 3) - 0.5;
+      const enamel = fbmPeriodic(u, v, 10, 10, 919, 3) - 0.5;
+      const blotch = fbmPeriodic(u, v, 4, 4, 947, 3) - 0.5;
       const idx = y * DW + x;
-      cabH[idx] = -seam * 0.42 + enamel * 0.14;
-      const shade = clamp(Math.round(248 - seam * 12 + streak * 8 + enamel * 5), 220, 255);
+      cabH[idx] = -seam * 0.62 + enamel * 0.20 + streak * 0.14;
+      const dirt = clamp(-streak * 0.85 + seam * 0.55 + Math.max(0, -blotch) * 0.45, 0, 1);
+      const shade = clamp(Math.round(238 - seam * 24 + streak * 18 + enamel * 12 + blotch * 14), 192, 252);
       const p = idx * 4;
-      cabAlb[p] = cabAlb[p + 1] = cabAlb[p + 2] = shade;
+      cabAlb[p] = clamp(shade + Math.round(dirt * 3), 192, 252);
+      cabAlb[p + 1] = clamp(shade, 190, 250);
+      cabAlb[p + 2] = clamp(shade - Math.round(dirt * 8), 184, 248);
       cabAlb[p + 3] = 255;
 
-      const rVal = clamp(Math.round((0.46 + seam * 0.18 + Math.abs(streak) * 0.12 + enamel * 0.06) * 255), 95, 210);
+      const rVal = clamp(Math.round((0.50 + seam * 0.22 + Math.abs(streak) * 0.18 + Math.abs(enamel) * 0.10 + dirt * 0.12) * 255), 122, 224);
       cabRgh[p] = cabRgh[p + 1] = cabRgh[p + 2] = rVal;
       cabRgh[p + 3] = 255;
     }
   }
-  const cabNorm = heightFieldToNormalRGBA(cabH, DW, DW, 2.5);
+  const cabNorm = heightFieldToNormalRGBA(cabH, DW, DW, 4.0);
 
   // 5. FUNNEL CASINGS (256x256, ClampToEdge vertically: horizontal plate laps + exhaust soot at top)
   const stkH = new Float32Array(DW * DW);
@@ -1377,48 +1381,93 @@ function applyTregWeatherShader(
       ? /* glsl */ `
         float tgRoughMod = 0.0;
         float tgBumpH = 0.0;
-        float tgDetail = 1.0 - smoothstep(0.18, 1.8, length(fwidth(vShipPos)));
+        float tgFw = length(fwidth(vShipPos));
+        float tgDetail = 1.0 - smoothstep(0.18, 2.0, tgFw);
+        float tgFine = 1.0 - smoothstep(0.05, 0.55, tgFw);
         vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, 1.0, 0.0);
         vec3 tw = tgTriWeights(tn);
         float vertMask = clamp(1.0 - abs(tn.y), 0.0, 1.0);
-        float topMask = smoothstep(0.45, 0.9, tn.y);
+        float topMask = smoothstep(0.42, 0.90, tn.y);
         float wAmt = clamp(uWeathering, 0.0, 1.0);
-
-        vec3 baseCol = diffuseColor.rgb;
-        float macro = tgTriFbm(vShipPos * vec3(1.0, 0.7, 0.45), tw, 0.14);
-        baseCol *= mix(0.95, 1.03, macro);
-
-        // Deck-eave shadow & grime bands beneath aft superstructure overhangs
         float sY = ${TREGURTHA_SPECS.sparY.toFixed(2)};
-        float e1 = (1.0 - smoothstep(0.0, 0.55, (sY + 3.13) - vShipPos.y)) * step(0.0, (sY + 3.13) - vShipPos.y);
-        float e2 = (1.0 - smoothstep(0.0, 0.55, (sY + 6.26) - vShipPos.y)) * step(0.0, (sY + 6.26) - vShipPos.y);
-        float e3 = (1.0 - smoothstep(0.0, 0.65, (sY + 9.40) - vShipPos.y)) * step(0.0, (sY + 9.40) - vShipPos.y);
-        float e4 = (1.0 - smoothstep(0.0, 0.55, (sY + 12.30) - vShipPos.y)) * step(0.0, (sY + 12.30) - vShipPos.y);
-        float e5 = (1.0 - smoothstep(0.0, 0.60, (sY + 15.10) - vShipPos.y)) * step(0.0, (sY + 15.10) - vShipPos.y);
-        float eave = max(max(e1, e2), max(e3, max(e4, e5))) * vertMask;
+        float aftHouseZone = smoothstep(115.0, 118.5, vShipPos.z);
 
-        // Subtle rainwater runnels & faint deck-cove rust blush
+        // 1. Multi-scale marine enamel mottling & warm/cool repaint patching
+        float enamelMacro = tgTriFbm(vShipPos * vec3(1.0, 0.85, 0.55), tw, 0.16);
+        float enamelMid = tgTriFbm(vShipPos + vec3(4.2, -1.7, 9.5), tw, 0.82);
+        float enamelMicro = tgTriFbm(vShipPos + vec3(-3.1, 6.4, 2.8), tw, 2.8) * tgFine;
+        float paintVar = (enamelMacro - 0.5) * 0.22 + (enamelMid - 0.5) * 0.14 + (enamelMicro - 0.25) * 0.06;
+        vec3 baseCol = diffuseColor.rgb * (1.0 + paintVar * mix(0.35, 1.0, wAmt));
+
+        float patchMask = smoothstep(0.54, 0.78, enamelMacro);
+        vec3 warmTint = mix(vec3(1.03, 1.005, 0.945), vec3(0.955, 0.98, 1.015), patchMask);
+        baseCol *= mix(vec3(1.0), warmTint, 0.85 * wAmt);
+
+        // Subtle welded-steel vertical oil-canning undulation on cabin bulkheads
         float sc = tw.x > tw.z ? vShipPos.z : vShipPos.x;
-        float runA = tgValueNoise(vec2(sc * 1.4, vShipPos.y * 0.25 + 2.3));
-        float runB = tgValueNoise(vec2(sc * 4.1 + 9.7, vShipPos.y * 0.5));
-        float runMask = smoothstep(0.52, 0.85, runA * 0.6 + runB * 0.4) * vertMask * tgDetail;
-        float grime = clamp((eave * 0.30 + runMask * (0.28 + eave * 0.45)) * wAmt, 0.0, 0.36);
-        baseCol = mix(baseCol, baseCol * vec3(0.62, 0.59, 0.54), grime);
+        float oilWave = sin(sc * 2.6 + enamelMid * 2.0) * (0.45 + 0.55 * tgValueNoise(vec2(sc * 0.55, vShipPos.y * 0.45)));
+        float oilMask = vertMask * tgDetail * wAmt;
+        baseCol *= 1.0 + oilWave * 0.042 * oilMask;
+        tgBumpH += oilWave * 0.0075 * oilMask + (enamelMid - 0.5) * 0.0038 * tgDetail;
 
-        float cove = (1.0 - smoothstep(0.0, 0.45, vShipPos.y - sY)) * step(-0.05, vShipPos.y - sY) * vertMask;
-        float rustN = tgFbm3(vec2(sc * 1.8, vShipPos.y * 0.55 + 4.0));
-        float rustAmt = clamp(cove * smoothstep(0.42, 0.72, rustN) * 0.32 * wAmt * tgDetail, 0.0, 0.24);
-        baseCol = mix(baseCol, vec3(0.48, 0.26, 0.16), rustAmt);
+        // 2. Sculptural underside / soffit AO (visor brow, bridge wings, deck overhangs, balconies)
+        float underAo = smoothstep(-0.08, -0.72, tn.y);
+        baseCol *= 1.0 - underAo * 0.36 * wAmt;
 
-        // Light diesel soot patina drifting aft of the twin stacks (z > 132 m)
-        float aftDrift = smoothstep(131.0, 138.0, vShipPos.z) * smoothstep(sY + 3.0, sY + 12.0, vShipPos.y);
-        float sootN = 0.55 + 0.45 * tgTriFbm(vShipPos * vec3(0.8, 0.6, 0.35), tw, 0.25);
-        float soot = clamp(aftDrift * sootN * mix(0.6, 1.0, topMask) * 0.20 * wAmt, 0.0, 0.22);
-        baseCol = mix(baseCol, baseCol * vec3(0.62, 0.60, 0.56), soot);
+        // 3. Deck-cove splash grime & under-eave brow shadows across ALL 5 aft decks + pilothouse sill
+        float c0 = (1.0 - smoothstep(0.0, 0.52, vShipPos.y - sY)) * step(-0.06, vShipPos.y - sY);
+        float c1 = (1.0 - smoothstep(0.0, 0.48, vShipPos.y - (sY + 3.13))) * step(-0.06, vShipPos.y - (sY + 3.13));
+        float c2 = (1.0 - smoothstep(0.0, 0.48, vShipPos.y - (sY + 6.26))) * step(-0.06, vShipPos.y - (sY + 6.26));
+        float c3 = (1.0 - smoothstep(0.0, 0.52, vShipPos.y - (sY + 9.40))) * step(-0.06, vShipPos.y - (sY + 9.40));
+        float c4 = (1.0 - smoothstep(0.0, 0.50, vShipPos.y - (sY + 12.30))) * step(-0.06, vShipPos.y - (sY + 12.30));
+        float coveNoise = 0.65 + 0.55 * tgTriFbm(vShipPos + vec3(2.0, 0.0, -5.0), tw, 1.15);
+        float deckCove = max(max(c0, max(c1, c2)), max(c3, c4)) * (0.45 + 0.55 * vertMask) * coveNoise * aftHouseZone;
+
+        float e1 = (1.0 - smoothstep(0.0, 0.52, (sY + 3.13) - vShipPos.y)) * step(-0.02, (sY + 3.13) - vShipPos.y);
+        float e2 = (1.0 - smoothstep(0.0, 0.52, (sY + 6.26) - vShipPos.y)) * step(-0.02, (sY + 6.26) - vShipPos.y);
+        float e3 = (1.0 - smoothstep(0.0, 0.60, (sY + 9.40) - vShipPos.y)) * step(-0.02, (sY + 9.40) - vShipPos.y);
+        float e4 = (1.0 - smoothstep(0.0, 0.52, (sY + 12.30) - vShipPos.y)) * step(-0.02, (sY + 12.30) - vShipPos.y);
+        float e5 = (1.0 - smoothstep(0.0, 0.58, (sY + 15.10) - vShipPos.y)) * step(-0.02, (sY + 15.10) - vShipPos.y);
+        float phSill = (1.0 - smoothstep(0.0, 0.48, (sY + 13.40) - vShipPos.y)) * step(-0.02, (sY + 13.40) - vShipPos.y)
+                     * (1.0 - smoothstep(128.5, 130.5, vShipPos.z));
+        float eave = max(max(max(e1, e2), max(e3, e4)), max(e5 * 1.15, phSill * 0.88)) * vertMask * aftHouseZone;
+
+        float grime = clamp((deckCove * 0.28 + eave * 0.34) * wAmt, 0.0, 0.52);
+        baseCol = mix(baseCol, baseCol * vec3(0.50, 0.48, 0.43), grime);
+
+        // Domain-warped gravity rainwater runnels below eaves, rails, and pilothouse window sills
+        float rWarp = (tgFbm3(vec2(sc * 0.35, vShipPos.y * 0.45)) - 0.5) * 0.75;
+        float runA = tgValueNoise(vec2((sc + rWarp) * 1.7, vShipPos.y * 0.26 + 2.3));
+        float runB = tgValueNoise(vec2((sc - rWarp * 0.5) * 4.8 + 9.7, vShipPos.y * 0.52));
+        float runMask = smoothstep(0.46, 0.82, runA * 0.60 + runB * 0.40) * vertMask * tgDetail;
+        float runBias = clamp(0.32 + eave * 1.05 + phSill * 0.70 + topMask * 0.14, 0.0, 1.0);
+        float runAmt = runMask * runBias * 0.28 * wAmt;
+        baseCol = mix(baseCol, baseCol * vec3(0.56, 0.54, 0.48), runAmt);
+        tgBumpH -= runAmt * 0.0026;
+
+        // Sparse muted rust weeping near deck coves & drip edges
+        float rustN = tgValueNoise(vec2(sc * 2.8 + 6.4, vShipPos.y * 0.48 - 1.9)) * tgTriFbm(vShipPos + vec3(-5.0, 2.3, 4.1), tw, 0.75);
+        float rustBias = clamp(deckCove * 0.90 + eave * 0.62 + 0.08, 0.0, 1.0) * aftHouseZone;
+        float rustAmt = clamp(smoothstep(0.30, 0.60, rustN) * rustBias * vertMask * tgDetail * 0.34 * wAmt, 0.0, 0.32);
+        baseCol = mix(baseCol, vec3(0.52, 0.28, 0.15), rustAmt);
+
+        // 4. Exhaust soot & working-laker atmospheric patina across upper house, pilothouse & aft of twin stacks
+        float phSootZone = smoothstep(118.0, 134.0, vShipPos.z) * smoothstep(sY + 2.0, sY + 12.2, vShipPos.y) * aftHouseZone;
+        float aftStackBoost = smoothstep(126.0, 135.5, vShipPos.z) * smoothstep(sY + 3.5, sY + 11.5, vShipPos.y);
+        float sootN = 0.55 + 0.45 * tgTriFbm(vShipPos * vec3(0.85, 0.60, 0.38) + vec3(0.0, 4.2, -6.1), tw, 0.32);
+        float soot = clamp((phSootZone * 0.20 + aftStackBoost * 0.18) * sootN * mix(0.72, 1.08, topMask) * wAmt, 0.0, 0.34);
+        baseCol = mix(baseCol, baseCol * vec3(0.56, 0.54, 0.50), soot);
+
+        // Subtle global marine working-paint toning so pilothouse never glows pure white
+        baseCol *= mix(1.0, 0.94, wAmt * (0.65 + 0.35 * aftHouseZone));
 
         diffuseColor.rgb = baseCol;
-        tgRoughMod = grime * 0.32 + rustAmt * 0.45 + soot * 0.38;
-        tgBumpH = -runMask * 0.002 * wAmt;`
+        tgRoughMod = -patchMask * 0.10 * wAmt
+                   + (1.0 - patchMask) * 0.08 * wAmt
+                   + grime * 0.32
+                   + runAmt * 0.26
+                   + rustAmt * 0.46
+                   + soot * 0.44;`
       : /* glsl */ `
         float tgRoughMod = 0.0;
         float tgBumpH = 0.0;
@@ -2029,8 +2078,8 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
     hatchRed: std(pal.hatchRed, 0.80, 0.16, pbr.deck, 0.40),
     hatchCoaming: std(pal.deckColor, 0.82, 0.16, pbr.coaming, 0.44),
     boomRed: applyTregWeatherShader(std(pal.boomRed, 0.76, 0.22, pbr.coaming, 0.34), 'boom', weatherUniform),
-    houseWhite: applyTregWeatherShader(std(pal.houseWhite, 0.54, 0.08, pbr.cabin, 0.24), 'white', weatherUniform),
-    craneWhite: std(pal.houseWhite, 0.56, 0.10, pbr.cabin, 0.22),
+    houseWhite: applyTregWeatherShader(std(pal.houseWhite, 0.58, 0.08, pbr.cabin, 0.28), 'white', weatherUniform),
+    craneWhite: applyTregWeatherShader(std(pal.houseWhite, 0.58, 0.10, pbr.cabin, 0.24), 'white', weatherUniform),
     stackOrange: std(pal.stackOrange, 0.48, 0.12, pbr.stack, 0.26),
     stackBlack: std(pal.stackBlack, 0.58, 0.20, pbr.stack, 0.32),
     stackBaseBlack: std('#1c1f23', 0.64, 0.22, pbr.cabin, 0.24),
@@ -2046,7 +2095,7 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
     winchBlue: std('#284c96', 0.58, 0.20),
     safetyYellow: std('#dfb12c', 0.52, 0.14),
     railMaroon: std('#5c2922', 0.74, 0.22),
-    railWhite: std('#e4e4de', 0.60, 0.12),
+    railWhite: std('#cfcfc8', 0.68, 0.12),
     flagBlue: std('#17336e', 0.78, 0.04),
     flagRed: std('#a6262a', 0.78, 0.04),
     bowAnchorRustDecal: makeBowAnchorRustDecalMaterial(),
@@ -2687,22 +2736,40 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
   addRectRails(aftGroup, -houseW * 0.49, houseW * 0.49, houseFwdZ + 0.2 * sL, houseAftZ - 0.2 * sL, deck3TopY + 0.14 * sD, 1.15 * sD, 3.4, m.railWhite);
 
   // Forward face Deck 3: 5 tall galley/lounge windows per side flanking the boom turret (05_canal_2, 20_freighters_soo)
+  const windowTrim = std('#555b62', 0.72, 0.28);
+  const alcoveShadow = std('#565c64', 0.86, 0.10);
+  const addFramedWin = (
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y0: number,
+    z: number,
+    axis: 'x' | 'z',
+  ): void => {
+    const fw = axis === 'z' ? w + 0.18 * sB : 0.10 * sB;
+    const fd = axis === 'x' ? d + 0.18 * sL : 0.10 * sL;
+    const fx = axis === 'x' ? x - Math.sign(x) * 0.03 * sB : x;
+    const fz = axis === 'z' ? z + (z > houseCz ? -0.03 * sL : 0.03 * sL) : z;
+    aftGroup.add(makeBox(fw, h + 0.16 * sD, fd, windowTrim, fx, y0 - 0.08 * sD, fz, 2));
+    aftGroup.add(makeBox(w, h, d, m.glassDark, x, y0, z, 2));
+  };
   for (const side of [-1, 1] as const) {
     for (let i = 0; i < 5; i++) {
       const wx = side * (6.2 + i * 1.55) * sB;
-      aftGroup.add(makeBox(1.12 * sB, 1.65 * sD, 0.14 * sL, m.glassDark, wx, sparY + deckH * 2 + 0.72 * sD, houseFwdZ - 0.04 * sL, 2));
+      addFramedWin(1.12 * sB, 1.65 * sD, 0.14 * sL, wx, sparY + deckH * 2 + 0.72 * sD, houseFwdZ - 0.04 * sL, 'z');
     }
     // Smaller cabin windows on forward face Decks 1 & 2 flanking turret
     for (const dy of [0, 1]) {
       for (const wx of [7.2, 10.6]) {
-        aftGroup.add(makeBox(0.75 * sB, 0.88 * sD, 0.14 * sL, m.glassDark, side * wx * sB, sparY + dy * deckH + 1.15 * sD, houseFwdZ - 0.04 * sL, 2));
+        addFramedWin(0.75 * sB, 0.88 * sD, 0.14 * sL, side * wx * sB, sparY + dy * deckH + 1.15 * sD, houseFwdZ - 0.04 * sL, 'z');
       }
     }
     // Port & starboard sides: 3 sparse clean horizontal rows of square cabin windows (01_main, 06_canal_3)
     const sideWinZ = [123.5, 128.5, 133.5, 138.5, 143.5];
     for (const dy of [0, 1, 2]) {
       for (const wz of sideWinZ) {
-        aftGroup.add(makeBox(0.14 * sB, 0.82 * sD, 0.82 * sL, m.glassDark, side * (houseW * 0.5 + 0.03 * sB), sparY + dy * deckH + 1.18 * sD, wz * sL, 2));
+        addFramedWin(0.14 * sB, 0.82 * sD, 0.82 * sL, side * (houseW * 0.5 + 0.03 * sB), sparY + dy * deckH + 1.18 * sD, wz * sL, 'x');
       }
     }
     // Wide rectangular lounge window cluster on Deck 3 side forward quarter (visible in 06_canal_3)
@@ -2725,15 +2792,21 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
   // Aft transom face gallery porch, windows, diagonal companionway stairs, life rings & U.S. ensign (06_canal_3, 11_outbound, 18_delivery)
   {
     const aftZ = houseAftZ + 0.04 * sL;
-    // Recessed central gallery alcove framing on Decks 1-2
+    // Recessed central gallery shadow alcove & dark steel doorways behind Decks 1-2 balconies (06_canal_3, 18_delivery)
+    aftGroup.add(makeBox(10.2 * sB, deckH * 1.92, 0.16 * sL, alcoveShadow, 0, sparY + 0.08 * sD, aftZ - 0.03 * sL, 4));
+    for (const dx of [-3.0, 0.0, 3.0]) {
+      aftGroup.add(makeBox(1.05 * sB, 2.15 * sD, 0.18 * sL, m.darkSteel, dx * sB, sparY + 0.12 * sD, aftZ + 0.02 * sL, 2));
+      aftGroup.add(makeBox(1.05 * sB, 2.15 * sD, 0.18 * sL, m.darkSteel, dx * sB, sparY + deckH + 0.18 * sD, aftZ + 0.02 * sL, 2));
+    }
     aftGroup.add(makeBox(11.4 * sB, 0.18 * sD, 2.2 * sL, m.houseWhite, 0, sparY + deckH, aftZ + 0.9 * sL, 6));
     addRectRails(aftGroup, -5.6 * sB, 5.6 * sB, aftZ, aftZ + 1.95 * sL, sparY + deckH + 0.18 * sD, 1.12 * sD, 2.6, m.railWhite);
     aftGroup.add(makeBox(11.4 * sB, 0.18 * sD, 1.8 * sL, m.houseWhite, 0, sparY + deckH * 2, aftZ + 0.7 * sL, 6));
     addRectRails(aftGroup, -5.6 * sB, 5.6 * sB, aftZ, aftZ + 1.55 * sL, sparY + deckH * 2 + 0.18 * sD, 1.12 * sD, 2.6, m.railWhite);
-    // Aft face dark windows across Decks 1-3
+    // Aft face dark windows with subtle gray frames across Decks 1-3
     for (const dy of [0, 1, 2]) {
       for (const wx of [-10.8, -7.8, -3.5, 0, 3.5, 7.8, 10.8]) {
-        aftGroup.add(makeBox(0.85 * sB, 0.85 * sD, 0.14 * sL, m.glassDark, wx * sB, sparY + dy * deckH + 1.15 * sD, aftZ, 2));
+        if (dy < 2 && Math.abs(wx) <= 4.0) continue;
+        addFramedWin(0.85 * sB, 0.85 * sD, 0.14 * sL, wx * sB, sparY + dy * deckH + 1.15 * sD, aftZ, 'z');
       }
     }
     // Exterior diagonal white companionway stairs climbing across aft face (1->2->3->4)
@@ -2812,7 +2885,7 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
   addRectRails(aftGroup, -d4W * 0.49, d4W * 0.49, houseFwdZ + 0.15 * sL, d4AftZ - 0.15 * sL, deck4TopY + 0.14 * sD, 1.12 * sD, 3.0, m.railWhite);
   for (const side of [-1, 1] as const) {
     for (const wz of [123.5, 128.0, 132.5, 136.5]) {
-      aftGroup.add(makeBox(0.14 * sB, 0.85 * sD, 0.85 * sL, m.glassDark, side * (d4W * 0.5 + 0.03 * sB), deck3TopY + 1.05 * sD, wz * sL, 2));
+      addFramedWin(0.14 * sB, 0.85 * sD, 0.85 * sL, side * (d4W * 0.5 + 0.03 * sB), deck3TopY + 1.05 * sD, wz * sL, 'x');
     }
   }
 
@@ -2824,9 +2897,11 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
   const phW = 18.6 * sB;
   const phH = phTopY - deck4TopY;
   aftGroup.add(makeBox(phW, phH, phLen, m.houseWhite, 0, deck4TopY, phCz, 6));
-  // Wrap-around dark glass band + white window mullions
+  // Wrap-around dark glass band + sill/brow drip trim + weathered white window mullions
   const winY0 = deck4TopY + 1.1 * sD;
   const winH = 1.18 * sD;
+  aftGroup.add(makeBox(phW + 0.24 * sB, 0.11 * sD, phLen + 0.24 * sL, windowTrim, 0, winY0 - 0.10 * sD, phCz, 4));
+  aftGroup.add(makeBox(phW + 0.24 * sB, 0.09 * sD, phLen + 0.24 * sL, windowTrim, 0, winY0 + winH + 0.01 * sD, phCz, 4));
   aftGroup.add(makeBox(phW + 0.12 * sB, winH, phLen + 0.12 * sL, m.glassDark, 0, winY0, phCz, 4));
   for (let i = -5; i <= 5; i++) {
     aftGroup.add(makeBox(0.16 * sB, winH + 0.06 * sD, 0.18 * sL, m.houseWhite, i * 1.65 * sB, winY0 - 0.03 * sD, phFwdZ - 0.08 * sL, 2));
@@ -2837,9 +2912,10 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
       aftGroup.add(makeBox(0.18 * sB, winH + 0.06 * sD, 0.16 * sL, m.houseWhite, side * (phW * 0.5 + 0.08 * sB), winY0 - 0.03 * sD, wz * sL, 2));
     }
   }
-  // Overhanging white visor brow & flying bridge roof deck
+  // Overhanging white visor brow + weathered dark-gray non-skid flying bridge roof pad
   aftGroup.add(makeBox(phW + 1.4 * sB, 0.24 * sD, phLen + 1.5 * sL, m.houseWhite, 0, phTopY, phCz - 0.2 * sL, 6));
-  addRectRails(aftGroup, -phW * 0.48, phW * 0.48, phFwdZ - 0.15 * sL, phAftZ + 0.15 * sL, phTopY + 0.24 * sD, 1.1 * sD, 2.8, m.railWhite);
+  aftGroup.add(makeBox(phW + 0.9 * sB, 0.08 * sD, phLen + 1.0 * sL, m.roofGray, 0, phTopY + 0.24 * sD, phCz - 0.2 * sL, 6));
+  addRectRails(aftGroup, -phW * 0.48, phW * 0.48, phFwdZ - 0.15 * sL, phAftZ + 0.15 * sL, phTopY + 0.32 * sD, 1.1 * sD, 2.8, m.railWhite);
   // Open bridge wings extending out to ±13.8 m with white dodger bulwarks
   for (const side of [-1, 1] as const) {
     const wingW = (13.8 * sB) - (phW * 0.5);
@@ -3120,11 +3196,11 @@ export function createPaulRTregurtha(options: TregurthaOptions = {}): THREE.Grou
     m.boomRed.normalScale.set(deckNormS * 0.8, deckNormS * 0.8);
     m.boomRed.roughness = lerp(0.58, 0.86, w);
 
-    const cabNormS = 0.14 + w * 0.18;
+    const cabNormS = 0.18 + w * 0.28;
     m.houseWhite.normalScale.set(cabNormS, cabNormS);
-    m.houseWhite.roughness = lerp(0.42, 0.62, w);
+    m.houseWhite.roughness = lerp(0.46, 0.72, w);
     m.craneWhite.normalScale.set(cabNormS, cabNormS);
-    m.craneWhite.roughness = lerp(0.46, 0.66, w);
+    m.craneWhite.roughness = lerp(0.48, 0.74, w);
 
     const stkNormS = 0.16 + w * 0.24;
     m.stackBlack.normalScale.set(stkNormS, stkNormS);
