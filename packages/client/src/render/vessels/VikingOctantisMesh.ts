@@ -432,6 +432,465 @@ function makeLoftedDeckSlab(
 }
 
 // -----------------------------------------------------------------------------
+// Curved Bow Superstructure Helpers (rounded semi-elliptical decks & skylights)
+// -----------------------------------------------------------------------------
+
+interface CurvedArcProfile {
+  y: number;
+  halfW: number;
+  zShoulder: number;
+  zApex: number;
+  zBack?: number;
+  halfWBack?: number;
+}
+
+/** Smooth super-elliptical convex bow arc: u=-1 (port shoulder), u=0 (bow apex), u=+1 (stbd shoulder). */
+function evalBowArc(
+  u: number,
+  halfW: number,
+  zShoulder: number,
+  zApex: number,
+  superExp = 0.86,
+): [number, number] {
+  const theta = clamp(u, -1, 1) * Math.PI * 0.5;
+  const s = Math.sin(theta);
+  const c = Math.max(0, Math.cos(theta));
+  const x = Math.sign(s) * Math.pow(Math.abs(s), superExp) * halfW;
+  const z = lerp(zShoulder, zApex, Math.pow(c, superExp));
+  return [x, z];
+}
+
+function buildArcSamplePoints(
+  profile: CurvedArcProfile,
+  nArc: number,
+  superExp: number,
+  includeAft: boolean,
+): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  if (includeAft) {
+    const zb = profile.zBack ?? profile.zShoulder;
+    const wb = profile.halfWBack ?? profile.halfW;
+    pts.push([-wb, zb]);
+  }
+  for (let i = 0; i <= nArc; i++) {
+    const u = lerp(-1, 1, i / nArc);
+    pts.push(evalBowArc(u, profile.halfW, profile.zShoulder, profile.zApex, superExp));
+  }
+  if (includeAft) {
+    const zb = profile.zBack ?? profile.zShoulder;
+    const wb = profile.halfWBack ?? profile.halfW;
+    pts.push([wb, zb]);
+  }
+  return pts;
+}
+
+/** Builds a horizontal deck/roof slab with a smooth convex rounded bow front extruded between yLo and yHi. */
+function makeRoundedFrontSlab(
+  zBack: number,
+  zShoulder: number,
+  zApex: number,
+  halfWBack: number,
+  halfWShoulder: number,
+  yLo: number,
+  yHi: number,
+  mat: THREE.Material,
+  nArc = 28,
+  superExp = 0.86,
+): THREE.Mesh {
+  const s = new THREE.Shape();
+  // Shape in (x, -z) plane -> rotateX(-PI/2) maps (x, y, z) -> (x, z, -y) so shape y = -z becomes +z
+  s.moveTo(-halfWShoulder, -zShoulder);
+  if (zBack > zShoulder + 1e-3) {
+    s.lineTo(-halfWBack, -zBack);
+    s.lineTo(halfWBack, -zBack);
+    s.lineTo(halfWShoulder, -zShoulder);
+  } else {
+    s.lineTo(halfWShoulder, -zShoulder);
+  }
+  for (let i = nArc - 1; i >= 1; i--) {
+    const u = lerp(-1, 1, i / nArc);
+    const [x, z] = evalBowArc(u, halfWShoulder, zShoulder, zApex, superExp);
+    s.lineTo(x, -z);
+  }
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: Math.max(0.01, yHi - yLo), bevelEnabled: false });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, yLo, 0);
+  applyWorldTriplanarUVs(geo, 4.5, 0, yLo, 0);
+  return new THREE.Mesh(geo, mat);
+}
+
+/** Lofts a smooth curved (optionally raked or sloped) outward-facing wall or skylight brow between two arcs. */
+function makeCurvedLoftedWall(
+  bot: CurvedArcProfile,
+  top: CurvedArcProfile,
+  mat: THREE.Material,
+  nArc = 28,
+  superExp = 0.86,
+  tileM = 4.0,
+): THREE.Mesh {
+  const includeAft =
+    (bot.zBack !== undefined && bot.zBack > bot.zShoulder + 1e-3) ||
+    (top.zBack !== undefined && top.zBack > top.zShoulder + 1e-3);
+  const bPts = buildArcSamplePoints(bot, nArc, superExp, includeAft);
+  const tPts = buildArcSamplePoints(top, nArc, superExp, includeAft);
+  const count = bPts.length;
+
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  const invTile = 1 / Math.max(0.25, tileM);
+  let arcS = 0;
+
+  for (let i = 0; i < count; i++) {
+    const [bx, bz] = bPts[i]!;
+    const [tx, tz] = tPts[i]!;
+    if (i > 0) {
+      const [pbx, pbz] = bPts[i - 1]!;
+      arcS += Math.hypot(bx - pbx, bz - pbz);
+    }
+    const slantH = Math.hypot(tx - bx, top.y - bot.y, tz - bz);
+    pos.push(bx, bot.y, bz, tx, top.y, tz);
+    uvs.push(arcS * invTile, 0, arcS * invTile, slantH * invTile);
+  }
+  for (let i = 0; i < count - 1; i++) {
+    const a = i * 2;
+    const d = a + 1;
+    const b = a + 2;
+    const c = a + 3;
+    // Outward winding: (d-a)x(c-a) faces -Z/+Y at bow apex, -X port, +X stbd
+    idx.push(a, d, c, a, c, b);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, mat);
+}
+
+/** Places slender mullions or skylight ribs tangent to a curved (optionally raked) bow arc. */
+function addCurvedArcMullions(
+  grp: THREE.Group,
+  bot: CurvedArcProfile,
+  top: CurvedArcProfile,
+  count: number,
+  width: number,
+  thickness: number,
+  mat: THREE.Material,
+  superExp = 0.86,
+  uSpan = 0.92,
+): void {
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const upAxis = new THREE.Vector3();
+  const tangent = new THREE.Vector3();
+  const inwardAxis = new THREE.Vector3();
+  const rightAxis = new THREE.Vector3();
+  const basis = new THREE.Matrix4();
+  const eps = 0.012;
+
+  for (let k = 0; k < count; k++) {
+    const u = count === 1 ? 0 : lerp(-uSpan, uSpan, k / (count - 1));
+    const [x0, z0] = evalBowArc(u, bot.halfW, bot.zShoulder, bot.zApex, superExp);
+    const [x1, z1] = evalBowArc(u, top.halfW, top.zShoulder, top.zApex, superExp);
+    p0.set(x0, bot.y, z0);
+    p1.set(x1, top.y, z1);
+    const len = p0.distanceTo(p1);
+    if (len < 1e-4) continue;
+    upAxis.subVectors(p1, p0).normalize();
+
+    const [xa, za] = evalBowArc(clamp(u - eps, -1, 1), (bot.halfW + top.halfW) * 0.5, (bot.zShoulder + top.zShoulder) * 0.5, (bot.zApex + top.zApex) * 0.5, superExp);
+    const [xb, zb] = evalBowArc(clamp(u + eps, -1, 1), (bot.halfW + top.halfW) * 0.5, (bot.zShoulder + top.zShoulder) * 0.5, (bot.zApex + top.zApex) * 0.5, superExp);
+    tangent.set(xb - xa, 0, zb - za);
+    if (tangent.lengthSq() < 1e-8) tangent.set(1, 0, 0);
+    else tangent.normalize();
+
+    inwardAxis.crossVectors(tangent, upAxis);
+    if (inwardAxis.lengthSq() < 1e-8) inwardAxis.set(0, 0, 1);
+    else inwardAxis.normalize();
+    rightAxis.crossVectors(upAxis, inwardAxis).normalize();
+
+    basis.makeBasis(rightAxis, upAxis, inwardAxis);
+    const mid = p0.clone().add(p1).multiplyScalar(0.5).addScaledVector(inwardAxis, -thickness * 0.35);
+    const geo = new THREE.BoxGeometry(width, len + 0.04, thickness);
+    applyWorldTriplanarUVs(geo, 1.5, mid.x, mid.y, mid.z);
+    const m = new THREE.Mesh(geo, mat);
+    m.position.copy(mid);
+    m.quaternion.setFromRotationMatrix(basis);
+    grp.add(m);
+  }
+}
+
+/** Sweeps a continuous solid rectangular rail bar around a curved bow arc (with optional straight side legs). */
+function makeCurvedRailBar(
+  yCenter: number,
+  halfThick: number,
+  halfHeight: number,
+  halfW: number,
+  zShoulder: number,
+  zApex: number,
+  mat: THREE.Material,
+  nArc = 28,
+  zBack?: number,
+  halfWBack?: number,
+  superExp = 0.86,
+): THREE.Mesh {
+  const includeAft = zBack !== undefined && zBack > zShoulder + 1e-3;
+  const pts = buildArcSamplePoints(
+    { y: yCenter, halfW, zShoulder, zApex, zBack, halfWBack },
+    nArc,
+    superExp,
+    includeAft,
+  );
+  const n = pts.length;
+  const pos: number[] = [];
+  const idx: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const [px, pz] = pts[i]!;
+    const [ax, az] = pts[Math.max(0, i - 1)]!;
+    const [bx, bz] = pts[Math.min(n - 1, i + 1)]!;
+    let tx = bx - ax;
+    let tz = bz - az;
+    const tLen = Math.hypot(tx, tz) || 1;
+    tx /= tLen;
+    tz /= tLen;
+    // Outward 2D normal: port (0,-1)->(-1,0), apex (1,0)->(0,-1), stbd (0,1)->(1,0)
+    const nx = tz;
+    const nz = -tx;
+    const ox = px + nx * halfThick;
+    const oz = pz + nz * halfThick;
+    const ix = px - nx * halfThick;
+    const iz = pz - nz * halfThick;
+    const y0 = yCenter - halfHeight;
+    const y1 = yCenter + halfHeight;
+    // 0: outer-bot, 1: outer-top, 2: inner-top, 3: inner-bot
+    pos.push(ox, y0, oz, ox, y1, oz, ix, y1, iz, ix, y0, iz);
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    // Outer, Top, Inner, Bottom faces (all outward normals)
+    idx.push(a + 0, a + 1, b + 1, a + 0, b + 1, b + 0);
+    idx.push(a + 1, a + 2, b + 2, a + 1, b + 2, b + 1);
+    idx.push(a + 2, a + 3, b + 3, a + 2, b + 3, b + 2);
+    idx.push(a + 3, a + 0, b + 0, a + 3, b + 0, b + 3);
+  }
+  // End caps
+  idx.push(0, 3, 2, 0, 2, 1);
+  const e = (n - 1) * 4;
+  idx.push(e + 0, e + 1, e + 2, e + 0, e + 2, e + 3);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  applyWorldTriplanarUVs(geo, 2.5, 0, yCenter, 0);
+  return new THREE.Mesh(geo, mat);
+}
+
+/** Builds a curved terrace or roof railing with optional glass windbreak, horizontal guard rails, and stanchions. */
+function makeCurvedRailing(
+  yBot: number,
+  h: number,
+  halfW: number,
+  zShoulder: number,
+  zApex: number,
+  glassMat: THREE.Material | null,
+  topRailMat: THREE.Material,
+  postMat: THREE.Material,
+  nArc = 28,
+  zBack?: number,
+  halfWBack?: number,
+  superExp = 0.86,
+  withHorizontalBars = false,
+): THREE.Group {
+  const grp = new THREE.Group();
+  const includeAft = zBack !== undefined && zBack > zShoulder + 1e-3;
+  if (glassMat) {
+    grp.add(
+      makeCurvedLoftedWall(
+        { y: yBot, halfW, zShoulder, zApex, zBack, halfWBack },
+        { y: yBot + h * 0.88, halfW, zShoulder, zApex, zBack, halfWBack },
+        glassMat,
+        nArc,
+        superExp,
+        4.0,
+      ),
+    );
+  }
+  grp.add(makeCurvedRailBar(yBot + h, 0.06, 0.05, halfW, zShoulder, zApex, topRailMat, nArc, zBack, halfWBack, superExp));
+  if (withHorizontalBars) {
+    for (const frac of [0.34, 0.66]) {
+      grp.add(makeCurvedRailBar(yBot + h * frac, 0.032, 0.028, halfW, zShoulder, zApex, postMat, nArc, zBack, halfWBack, superExp));
+    }
+  }
+  // Vertical stanchion posts along curved bow arc
+  const postStep = Math.max(2, Math.round(nArc / 10));
+  for (let i = 0; i <= nArc; i += postStep) {
+    const u = lerp(-1, 1, i / nArc);
+    const [px, pz] = evalBowArc(u, halfW, zShoulder, zApex, superExp);
+    grp.add(makeBox(0.075, h, 0.075, postMat, px, yBot + h * 0.5, pz, 1.0));
+  }
+  // Optional stanchions along straight/tapered side legs
+  if (includeAft && zBack !== undefined) {
+    const wb = halfWBack ?? halfW;
+    const legLen = zBack - zShoulder;
+    const nSide = Math.max(1, Math.round(legLen / 3.8));
+    for (const side of [-1, 1] as const) {
+      for (let k = 1; k <= nSide; k++) {
+        const f = k / nSide;
+        const sx = side * lerp(halfW, wb, f);
+        const sz = lerp(zShoulder, zBack, f);
+        grp.add(makeBox(0.075, h, 0.075, postMat, sx, yBot + h * 0.5, sz, 1.0));
+      }
+    }
+  }
+  return grp;
+}
+
+/** Places tangent-aligned cabin windows along a tapering forward superstructure side wall. */
+function addTaperedSideWindows(
+  grp: THREE.Group,
+  zStart: number,
+  zEnd: number,
+  yBot: number,
+  yTop: number,
+  step: number,
+  halfXFn: (z: number) => number,
+  glassMat: THREE.Material,
+  mullionMat: THREE.Material,
+  warmMat: THREE.Material,
+  withWarmDots: boolean,
+  sB: number,
+  sL: number,
+): void {
+  const h = yTop - yBot;
+  const yMid = (yBot + yTop) * 0.5;
+  const zMin = Math.min(zStart, zEnd);
+  const zMax = Math.max(zStart, zEnd);
+  const eps = 0.5 * sL;
+  for (const side of [-1, 1] as const) {
+    for (let zc = zMin + step * 0.5; zc <= zMax - step * 0.3; zc += step) {
+      if (Math.abs(zc) < step * 0.52) continue;
+      const hx = halfXFn(zc);
+      const slope = (halfXFn(zc + eps) - halfXFn(zc - eps)) / (2 * eps);
+      const yaw = side * Math.atan(slope);
+      const winW = step * 0.70;
+      const holder = new THREE.Group();
+      holder.position.set(side * (hx + 0.02 * sB), yMid + h * 0.02, zc);
+      holder.rotation.y = yaw;
+      holder.add(makeBox(0.20 * sB, h * 0.74, winW, glassMat, 0, 0, 0, 2.5));
+      holder.add(makeBox(0.24 * sB, h * 0.76, 0.14 * sL, mullionMat, side * 0.01 * sB, 0, 0, 1.0));
+      if (withWarmDots && Math.abs(Math.sin(zc * 0.41 + yBot * 1.17)) > 0.74) {
+        holder.add(makeBox(0.08 * sB, h * 0.42, winW * 0.44, warmMat, side * 0.07 * sB, h * 0.03, winW * 0.12, 1.0));
+      }
+      grp.add(holder);
+    }
+  }
+}
+
+/** Builds a sleek swept bridge wing slab with a rounded semicircular outer tip. */
+function makeBridgeWingSlab(
+  side: -1 | 1,
+  xInner: number,
+  xOuter: number,
+  zForeIn: number,
+  zForeOut: number,
+  zAftIn: number,
+  zAftOut: number,
+  yLo: number,
+  yHi: number,
+  mat: THREE.Material,
+  nTip = 8,
+): THREE.Mesh {
+  const tipRz = Math.max(0.4, (zAftOut - zForeOut) * 0.5);
+  const tipRx = Math.min(xOuter - xInner, tipRz * 0.85);
+  const cx = xOuter - tipRx;
+  const cz = (zForeOut + zAftOut) * 0.5;
+  const pts: Array<[number, number]> = [
+    [xInner, -zAftIn],
+    [xInner, -zForeIn],
+    [cx, -zForeOut],
+  ];
+  for (let i = 1; i < nTip; i++) {
+    const a = lerp(Math.PI * 0.5, -Math.PI * 0.5, i / nTip);
+    pts.push([cx + Math.cos(a) * tipRx, -(cz - Math.sin(a) * tipRz)]);
+  }
+  pts.push([cx, -zAftOut]);
+
+  const shapePts = side > 0 ? pts : pts.map(([px, py]) => [-px, py] as [number, number]).reverse();
+  const s = new THREE.Shape();
+  s.moveTo(shapePts[0]![0], shapePts[0]![1]);
+  for (let i = 1; i < shapePts.length; i++) s.lineTo(shapePts[i]![0], shapePts[i]![1]);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, { depth: Math.max(0.01, yHi - yLo), bevelEnabled: false });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, yLo, 0);
+  applyWorldTriplanarUVs(geo, 3.0, side * (xInner + xOuter) * 0.5, yLo, (zForeOut + zAftOut) * 0.5);
+  return new THREE.Mesh(geo, mat);
+}
+
+/** Builds a hull-hugging diagonal aft stern cheek wing (outer face tracks hs.halfXAt). */
+function buildHullHuggingCheek(
+  hs: VoHullScaler,
+  side: -1 | 1,
+  zTopFore: number,
+  zTopAft: number,
+  yTop: number,
+  zBotFore: number,
+  zBotAft: number,
+  yBot: number,
+  thickX: number,
+  mat: THREE.Material,
+  nSeg = 10,
+): THREE.Mesh {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= nSeg; i++) {
+    const f = i / nSeg;
+    const y = lerp(yBot, yTop, f);
+    const zF = lerp(zBotFore, zTopFore, f);
+    const zA = lerp(zBotAft, zTopAft, f);
+    const xF = hs.halfXAt(zF, y) - 0.06 * hs.sB;
+    const xA = hs.halfXAt(zA, y) - 0.06 * hs.sB;
+    const oxF = side * xF;
+    const ixF = side * Math.max(0.2, xF - thickX);
+    const oxA = side * xA;
+    const ixA = side * Math.max(0.2, xA - thickX);
+    // 0: fore-out, 1: aft-out, 2: aft-in, 3: fore-in
+    pos.push(oxF, y, zF, oxA, y, zA, ixA, y, zA, ixF, y, zF);
+  }
+  for (let i = 0; i < nSeg; i++) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    if (side > 0) {
+      idx.push(a + 0, b + 0, b + 1, a + 0, b + 1, a + 1); // outer (+X)
+      idx.push(a + 1, b + 1, b + 2, a + 1, b + 2, a + 2); // aft (+Z)
+      idx.push(a + 2, b + 2, b + 3, a + 2, b + 3, a + 3); // inner (-X)
+      idx.push(a + 3, b + 3, b + 0, a + 3, b + 0, a + 0); // fore (-Z)
+    } else {
+      idx.push(a + 0, b + 1, b + 0, a + 0, a + 1, b + 1);
+      idx.push(a + 1, b + 2, b + 1, a + 1, a + 2, b + 2);
+      idx.push(a + 2, b + 3, b + 2, a + 2, a + 3, b + 3);
+      idx.push(a + 3, b + 0, b + 3, a + 3, a + 0, b + 0);
+    }
+  }
+  const e = nSeg * 4;
+  idx.push(0, 1, 2, 0, 2, 3, e, e + 2, e + 1, e, e + 3, e + 2);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  applyWorldTriplanarUVs(geo, 4.0, side * 10.5 * hs.sB, (yBot + yTop) * 0.5, (zTopAft + zBotFore) * 0.5);
+  return new THREE.Mesh(geo, mat);
+}
+
+// -----------------------------------------------------------------------------
 // Zero-Dependency Procedural PBR DataTexture Suite (5 Core Materials)
 // Works identically in WebGL browsers and headless Node.js Vitest
 // -----------------------------------------------------------------------------
@@ -706,10 +1165,24 @@ function createVoPbrSuite(): Record<keyof VoPbrBuffers, VoPbrMapSet> {
 }
 
 // -----------------------------------------------------------------------------
-// Ship-Local Triplanar PBR Weathering Shader (onBeforeCompile)
+// Ship-Local Triplanar PBR Weathering & Surface Micro-Detail Shader
+// Gently adds tactile marine finish, subtle plate canning, soffit AO & glass optics
 // -----------------------------------------------------------------------------
 
-type VoWeatherVariant = 'hull' | 'bottom' | 'super' | 'slate' | 'teak' | 'deck' | 'stack';
+type VoWeatherVariant =
+  | 'hull'
+  | 'boot'
+  | 'bottom'
+  | 'super'
+  | 'slate'
+  | 'teak'
+  | 'deck'
+  | 'stack'
+  | 'glass'
+  | 'skylight'
+  | 'bridge'
+  | 'lifeboat'
+  | 'radome';
 
 const GLSL_VO_NOISE = /* glsl */ `
 float voHash21(vec2 p) {
@@ -755,7 +1228,7 @@ function applyVoWeatherShader(
   uWeathering: { value: number },
 ): THREE.MeshStandardMaterial {
   mat.userData.vikingOctantisWeatherShader = true;
-  mat.customProgramCacheKey = () => `shipsim-viking-octantis-weather-${variant}-v1`;
+  mat.customProgramCacheKey = () => `shipsim-viking-octantis-weather-${variant}-v2`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWeathering = uWeathering;
     shader.vertexShader = shader.vertexShader
@@ -774,90 +1247,234 @@ function applyVoWeatherShader(
         vShipNorm = aShipNorm;`,
       );
 
+    const fragPrologue = /* glsl */ `
+      float voRough = 0.0;
+      float voBumpH = 0.0;
+      float voFw = length(fwidth(vShipPos));
+      float voDetail = 1.0 - smoothstep(0.18, 2.2, voFw);
+      float voFine = 1.0 - smoothstep(0.05, 0.55, voFw);
+      float wAmt = clamp(uWeathering, 0.0, 1.0);
+      vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, 1.0, 0.0);
+      vec3 tw = voTriW(tn);
+      float vert = clamp(1.0 - abs(tn.y), 0.0, 1.0);
+      float topMask = smoothstep(0.42, 0.90, tn.y);
+      float underAo = smoothstep(-0.08, -0.78, tn.y);
+      float sc = tw.x > tw.z ? vShipPos.z : vShipPos.x;
+    `;
+
     const fragBody =
       variant === 'hull'
         ? /* glsl */ `
-          float voRough = 0.0;
-          float wAmt = clamp(uWeathering, 0.0, 1.0);
-          vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, 1.0, 0.0);
-          vec3 tw = voTriW(tn);
-          float vert = clamp(1.0 - abs(tn.y), 0.0, 1.0);
           vec3 col = diffuseColor.rgb;
-          float mottle = voTriFbm(vShipPos * vec3(0.18, 0.35, 0.08), tw, 0.85);
-          col *= mix(0.95, 1.03, mottle * wAmt + 0.5 * (1.0 - wAmt));
-          // Subtle waterline mineral / ice-belt scuff band
-          float wlBand = exp(-pow((vShipPos.y - 0.55) / 0.85, 2.0)) * vert;
-          float iceScuff = smoothstep(0.46, 0.88, voFbm3(vec2(vShipPos.z * 0.22, vShipPos.y * 1.9))) * wlBand * wAmt;
-          col = mix(col, vec3(0.56, 0.58, 0.57), iceScuff * 0.38);
-          // Subtle anchor pocket rust streak around z = -92..-88
-          float ancZone = exp(-pow((vShipPos.z + 92.0) / 4.2, 2.0)) * smoothstep(3.6, 0.2, vShipPos.y) * vert;
-          float streak = smoothstep(0.52, 0.86, voValueNoise(vec2(vShipPos.z * 1.4, vShipPos.y * 0.22)));
-          float rust = ancZone * streak * 0.45 * wAmt;
-          col = mix(col, vec3(0.42, 0.23, 0.14), rust);
+          float enamelMacro = voTriFbm(vShipPos * vec3(0.24, 0.35, 0.14), tw, 0.55);
+          float enamelMid = voTriFbm(vShipPos + vec3(3.8, -1.5, 8.2), tw, 0.65);
+          float enamelMicro = voTriFbm(vShipPos + vec3(-2.4, 5.1, 1.9), tw, 2.6) * voFine;
+          float sheenW = mix(0.55, 1.0, wAmt);
+          col *= 1.0 + ((enamelMacro - 0.5) * 0.032 + (enamelMid - 0.5) * 0.018) * sheenW;
+          col *= mix(vec3(1.0), mix(vec3(1.008, 1.004, 0.992), vec3(0.990, 0.997, 1.009), smoothstep(0.45, 0.78, enamelMacro)), 0.75 * sheenW);
+          // Very gentle Polar Class 6 welded-steel oil-canning & horizontal strake lines
+          float oilWave = sin(vShipPos.z * 2.4 + enamelMid * 1.4) * (0.45 + 0.55 * voValueNoise(vec2(vShipPos.z * 0.45, vShipPos.y * 0.55)));
+          float strakeLine = exp(-pow(abs(fract(vShipPos.y / 2.25) - 0.5) / 0.022, 2.0));
+          col *= 1.0 + (oilWave * 0.016 - strakeLine * 0.016) * vert * voDetail;
+          voBumpH += (oilWave * 0.0042 + strakeLine * 0.0022) * vert * voDetail + (enamelMicro - 0.25) * 0.0014 * voFine;
+          // Soft underside/flare AO
+          col *= 1.0 - underAo * 0.16;
+          // Gentle wet-waterline sheen near boot-top + faint mineral/ice-belt mist
+          float wlWet = exp(-pow((vShipPos.y - 0.72) / 0.62, 2.0)) * vert;
+          float wlBand = exp(-pow((vShipPos.y - 0.58) / 0.82, 2.0)) * vert;
+          float iceScuff = smoothstep(0.48, 0.88, voFbm3(vec2(vShipPos.z * 0.22, vShipPos.y * 1.9))) * wlBand * wAmt;
+          col = mix(col, vec3(0.62, 0.64, 0.64), iceScuff * 0.26);
+          // Restrained anchor pocket & sheer-knuckle rainwater whisper
+          float ancZone = exp(-pow((vShipPos.z + 92.8) / 4.0, 2.0)) * smoothstep(2.6, 0.15, vShipPos.y) * vert;
+          float streak = smoothstep(0.56, 0.88, voValueNoise(vec2(vShipPos.z * 1.5, vShipPos.y * 0.24)));
+          float rust = ancZone * streak * 0.28 * wAmt;
+          col = mix(col, vec3(0.44, 0.25, 0.16), rust);
+          float drip = smoothstep(0.68, 0.92, voValueNoise(vec2(vShipPos.z * 1.2 + 4.1, vShipPos.y * 0.26))) * smoothstep(3.8, 10.6, vShipPos.y) * vert * wAmt;
+          col = mix(col, col * vec3(0.84, 0.85, 0.86), drip * 0.22);
           diffuseColor.rgb = col;
-          voRough = iceScuff * 0.26 + rust * 0.20;`
-        : variant === 'bottom'
+          voRough = (enamelMacro - 0.5) * 0.11 * sheenW - wlWet * 0.08 + iceScuff * 0.20 + rust * 0.18 + drip * 0.08;`
+        : variant === 'boot'
           ? /* glsl */ `
-            float voRough = 0.0;
-            float wAmt = clamp(uWeathering, 0.0, 1.0);
-            vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, -1.0, 0.0);
-            vec3 tw = voTriW(tn);
-            float patchN = voTriFbm(vShipPos, tw, 0.16);
-            vec3 col = diffuseColor.rgb * mix(0.88, 1.08, patchN);
-            float wet = (1.0 - smoothstep(-0.5, 0.2, vShipPos.y)) * 0.18;
-            col *= (1.0 - wet);
-            float iceWear = smoothstep(0.58, 0.90, voFbm3(vec2(vShipPos.z * 0.24, vShipPos.y * 1.1))) * wAmt;
-            col = mix(col, vec3(0.24, 0.29, 0.34), iceWear * 0.28);
+            vec3 col = diffuseColor.rgb;
+            float enamelMid = voTriFbm(vShipPos + vec3(2.1, 0.0, -4.3), tw, 0.55);
+            col *= 1.0 + (enamelMid - 0.5) * 0.06;
+            float wet = (1.0 - smoothstep(-0.2, 0.45, vShipPos.y)) * vert;
+            col *= 1.0 - wet * 0.10;
+            float strake = exp(-pow(abs(fract(vShipPos.y / 1.5) - 0.5) / 0.028, 2.0));
+            voBumpH += strake * 0.0028 * vert * voDetail + (enamelMid - 0.5) * 0.0018 * voDetail;
+            float mineral = smoothstep(0.55, 0.90, voFbm3(vec2(vShipPos.z * 0.26, vShipPos.y * 2.1))) * wet * wAmt;
+            col = mix(col, vec3(0.32, 0.44, 0.58), mineral * 0.20);
             diffuseColor.rgb = col;
-            voRough = -wet * 0.4 + iceWear * 0.20;`
-          : variant === 'super'
+            voRough = (enamelMid - 0.5) * 0.08 - wet * 0.14 + mineral * 0.16;`
+          : variant === 'bottom'
             ? /* glsl */ `
-              float voRough = 0.0;
-              float wAmt = clamp(uWeathering, 0.0, 1.0);
-              vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, 1.0, 0.0);
-              vec3 tw = voTriW(tn);
-              float vert = clamp(1.0 - abs(tn.y), 0.0, 1.0);
-              vec3 col = diffuseColor.rgb;
-              float mottle = voTriFbm(vShipPos, tw, 0.20);
-              col *= mix(0.96, 1.03, mottle);
-              float drip = smoothstep(0.68, 0.92, voValueNoise(vec2(vShipPos.z * 0.9, vShipPos.y * 0.22))) * vert * wAmt;
-              col = mix(col, vec3(0.76, 0.77, 0.76), drip * 0.22);
-              // Faint exhaust soot aft of funnel
-              float sootZ = smoothstep(26.0, 38.0, vShipPos.z) * (1.0 - smoothstep(48.0, 68.0, vShipPos.z));
-              float sootY = smoothstep(21.0, 29.0, vShipPos.y);
-              float soot = sootZ * sootY * 0.22 * wAmt;
-              col = mix(col, vec3(0.28, 0.29, 0.30), soot);
+              float patchN = voTriFbm(vShipPos, tw, 0.18);
+              float fineN = voTriFbm(vShipPos + vec3(-4.0, 2.1, 5.5), tw, 0.72);
+              vec3 col = diffuseColor.rgb * mix(0.94, 1.06, patchN);
+              float wet = 1.0 - smoothstep(-0.45, 0.18, vShipPos.y);
+              col *= 1.0 - wet * 0.14;
+              float oilWave = sin(vShipPos.z * 2.3 + fineN * 1.4) * vert;
+              voBumpH += (oilWave * 0.0040 + (fineN - 0.5) * 0.0020) * voDetail;
+              float bowIce = (1.0 - smoothstep(-94.0, -72.0, vShipPos.z)) * smoothstep(0.54, 0.90, voFbm3(vec2(vShipPos.z * 0.25, vShipPos.y * 1.2))) * wAmt;
+              col = mix(col, vec3(0.26, 0.31, 0.36), bowIce * 0.24);
               diffuseColor.rgb = col;
-              voRough = drip * 0.14 + soot * 0.24;`
-            : variant === 'slate'
+              voRough = (patchN - 0.5) * 0.09 - wet * 0.18 + bowIce * 0.18;`
+            : variant === 'super'
               ? /* glsl */ `
-                float voRough = 0.0;
-                float wAmt = clamp(uWeathering, 0.0, 1.0);
-                vec3 tn = length(vShipNorm) > 1e-4 ? normalize(vShipNorm) : vec3(0.0, 1.0, 0.0);
-                vec3 tw = voTriW(tn);
-                float mottle = voTriFbm(vShipPos, tw, 0.26);
-                diffuseColor.rgb *= mix(0.92, 1.06, mottle * (0.4 + 0.6 * wAmt));
-                voRough = (1.0 - mottle) * 0.10 * wAmt;`
-              : variant === 'teak'
+                vec3 col = diffuseColor.rgb;
+                float enamelMacro = voTriFbm(vShipPos, tw, 0.18);
+                float enamelMid = voTriFbm(vShipPos + vec3(5.2, -2.1, 7.7), tw, 0.85);
+                float enamelMicro = voTriFbm(vShipPos + vec3(-1.9, 4.3, 2.6), tw, 3.0) * voFine;
+                float sheenW = mix(0.55, 1.0, wAmt);
+                col *= 1.0 + ((enamelMacro - 0.5) * 0.028 + (enamelMid - 0.5) * 0.016) * sheenW;
+                col *= mix(vec3(1.0), mix(vec3(1.008, 1.003, 0.992), vec3(0.992, 0.998, 1.008), smoothstep(0.45, 0.78, enamelMacro)), 0.75 * sheenW);
+                // Subtle architectural cladding wave & satin enamel micro-bump
+                float panelWave = sin(sc * 2.2 + enamelMid * 1.2) * vert;
+                voBumpH += (panelWave * 0.0026 + (enamelMid - 0.5) * 0.0020) * voDetail + (enamelMicro - 0.25) * 0.0012 * voFine;
+                // Sculptural underside / soffit AO across curved overhangs, visor & boat alcove
+                col *= 1.0 - underAo * mix(0.18, 0.28, wAmt);
+                // Whisper-soft deck-eave brow shadows & deck-base coves across all 7 decks
+                float e1 = (1.0 - smoothstep(0.0, 0.36, 7.72 - vShipPos.y)) * step(-0.02, 7.72 - vShipPos.y);
+                float e2 = (1.0 - smoothstep(0.0, 0.36, 10.72 - vShipPos.y)) * step(-0.02, 10.72 - vShipPos.y);
+                float e3 = (1.0 - smoothstep(0.0, 0.36, 13.90 - vShipPos.y)) * step(-0.02, 13.90 - vShipPos.y);
+                float e4 = (1.0 - smoothstep(0.0, 0.36, 16.86 - vShipPos.y)) * step(-0.02, 16.86 - vShipPos.y);
+                float e5 = (1.0 - smoothstep(0.0, 0.36, 20.02 - vShipPos.y)) * step(-0.02, 20.02 - vShipPos.y);
+                float e6 = (1.0 - smoothstep(0.0, 0.36, 23.15 - vShipPos.y)) * step(-0.02, 23.15 - vShipPos.y);
+                float e7 = (1.0 - smoothstep(0.0, 0.36, 25.55 - vShipPos.y)) * step(-0.02, 25.55 - vShipPos.y);
+                float eaveAo = max(max(max(e1, e2), max(e3, e4)), max(max(e5, e6), e7)) * vert * (0.75 + 0.25 * enamelMid);
+                float c1 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 7.72)) * step(-0.03, vShipPos.y - 7.72);
+                float c2 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 10.72)) * step(-0.03, vShipPos.y - 10.72);
+                float c3 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 13.90)) * step(-0.03, vShipPos.y - 13.90);
+                float c4 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 16.86)) * step(-0.03, vShipPos.y - 16.86);
+                float c5 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 20.02)) * step(-0.03, vShipPos.y - 20.02);
+                float c6 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 23.15)) * step(-0.03, vShipPos.y - 23.15);
+                float c7 = (1.0 - smoothstep(0.0, 0.26, vShipPos.y - 25.55)) * step(-0.03, vShipPos.y - 25.55);
+                float coveAo = max(max(max(c1, c2), max(c3, c4)), max(max(c5, c6), c7)) * vert;
+                col *= 1.0 - eaveAo * mix(0.11, 0.20, wAmt) - coveAo * mix(0.06, 0.14, wAmt);
+                // Faint rainwater whisper & aft-of-funnel exhaust kiss scaling gently with wAmt
+                float drip = smoothstep(0.72, 0.94, voValueNoise(vec2(sc * 1.1, vShipPos.y * 0.24))) * vert * wAmt;
+                col = mix(col, vec3(0.78, 0.79, 0.79), drip * 0.16);
+                float sootZ = smoothstep(28.0, 40.0, vShipPos.z) * (1.0 - smoothstep(50.0, 64.0, vShipPos.z));
+                float sootY = smoothstep(21.0, 29.0, vShipPos.y);
+                float soot = sootZ * sootY * 0.16 * wAmt;
+                col = mix(col, vec3(0.32, 0.33, 0.35), soot);
+                diffuseColor.rgb = col;
+                voRough = (enamelMacro - 0.5) * 0.10 * sheenW + eaveAo * 0.05 + drip * 0.10 + soot * 0.18;`
+              : variant === 'slate'
                 ? /* glsl */ `
-                  float voRough = 0.0;
-                  float wAmt = clamp(uWeathering, 0.0, 1.0);
-                  float salt = voFbm3(vShipPos.xz * 0.25 + vec2(3.1, -2.7));
-                  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.58, 0.56, 0.52), smoothstep(0.42, 0.85, salt) * 0.28 * wAmt);
-                  voRough = salt * 0.10 * wAmt;`
-                : variant === 'stack'
+                  vec3 col = diffuseColor.rgb;
+                  float mottle = voTriFbm(vShipPos, tw, 0.26);
+                  float brushed = voTriFbm(vShipPos + vec3(1.5, 4.2, -3.1), tw, 1.35);
+                  col *= 1.0 + (mottle - 0.5) * 0.06 + (brushed - 0.5) * 0.03;
+                  // Soft under-eave shadow below each white deck overhang
+                  float se1 = (1.0 - smoothstep(0.0, 0.38, 7.30 - vShipPos.y)) * step(-0.02, 7.30 - vShipPos.y);
+                  float se2 = (1.0 - smoothstep(0.0, 0.38, 10.30 - vShipPos.y)) * step(-0.02, 10.30 - vShipPos.y);
+                  float se3 = (1.0 - smoothstep(0.0, 0.38, 13.45 - vShipPos.y)) * step(-0.02, 13.45 - vShipPos.y);
+                  float se4 = (1.0 - smoothstep(0.0, 0.38, 16.40 - vShipPos.y)) * step(-0.02, 16.40 - vShipPos.y);
+                  float sEave = max(max(se1, se2), max(se3, se4)) * vert;
+                  col *= 1.0 - sEave * 0.12 - underAo * 0.16;
+                  voBumpH += (brushed - 0.5) * 0.0026 * vert * voDetail;
+                  diffuseColor.rgb = col;
+                  voRough = (0.5 - mottle) * 0.13 + sEave * 0.05;`
+                : variant === 'teak'
                   ? /* glsl */ `
-                    float voRough = 0.0;
-                    float wAmt = clamp(uWeathering, 0.0, 1.0);
-                    float soot = smoothstep(26.5, 32.2, vShipPos.y) * wAmt;
-                    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.05, 0.05, 0.06), soot * 0.45);
-                    voRough = soot * 0.22;`
-                  : /* glsl */ `
-                    float voRough = 0.0;
-                    float wAmt = clamp(uWeathering, 0.0, 1.0);
-                    float scuff = voFbm3(vShipPos.xz * 0.32 + vec2(1.4, -5.2));
-                    diffuseColor.rgb *= mix(0.92, 1.05, scuff);
-                    voRough = (1.0 - scuff) * 0.10 * wAmt;`;
+                    vec3 col = diffuseColor.rgb;
+                    float plankIdx = floor(vShipPos.x * 7.5);
+                    float plankVar = voHash21(vec2(plankIdx, 3.7)) - 0.5;
+                    float caulk = 1.0 - smoothstep(0.0, 0.09, abs(fract(vShipPos.x * 7.5) - 0.5) * 2.0);
+                    float grain = voFbm3(vec2(vShipPos.z * 0.45, vShipPos.x * 6.5)) - 0.5;
+                    col *= 1.0 + plankVar * 0.11 + grain * 0.06;
+                    col *= 1.0 - caulk * 0.10;
+                    voBumpH += ((grain * 0.0024) - caulk * 0.0036) * voDetail;
+                    // Gentle sunlit walkway sheen + soft coastal salt silvering with wAmt
+                    float walkWear = exp(-pow(abs(vShipPos.x) / 5.5, 2.0)) * topMask;
+                    float salt = voFbm3(vShipPos.xz * 0.25 + vec2(3.1, -2.7));
+                    col = mix(col, vec3(0.60, 0.58, 0.54), smoothstep(0.45, 0.88, salt) * 0.24 * wAmt);
+                    diffuseColor.rgb = col;
+                    voRough = grain * 0.07 - walkWear * 0.05 + salt * 0.10 * wAmt;`
+                  : variant === 'deck'
+                    ? /* glsl */ `
+                      vec3 col = diffuseColor.rgb;
+                      float scuff = voFbm3(vShipPos.xz * 0.32 + vec2(1.4, -5.2));
+                      float grit = voValueNoise(vShipPos.xz * 6.5 + vec2(-2.3, 4.7)) - 0.5;
+                      col *= 1.0 + (scuff - 0.5) * 0.09 - underAo * 0.14;
+                      voBumpH += grit * 0.0038 * voFine + (scuff - 0.5) * 0.0020 * voDetail;
+                      diffuseColor.rgb = col;
+                      voRough = (0.5 - scuff) * 0.14 + 0.04 * wAmt;`
+                    : variant === 'stack'
+                      ? /* glsl */ `
+                        vec3 col = diffuseColor.rgb;
+                        float grain = voTriFbm(vShipPos + vec3(0.7, -2.2, 3.3), tw, 1.1) - 0.5;
+                        float louverShade = sin(vShipPos.y * 12.6) * vert;
+                        col *= 1.0 + grain * 0.05 + louverShade * 0.04;
+                        float soot = smoothstep(28.0, 32.2, vShipPos.y) * mix(0.25, 1.0, wAmt);
+                        col = mix(col, vec3(0.05, 0.05, 0.06), soot * 0.38);
+                        voBumpH += (grain * 0.0026 + louverShade * 0.0018) * voDetail;
+                        diffuseColor.rgb = col;
+                        voRough = grain * 0.07 + soot * 0.18;`
+                      : variant === 'glass'
+                        ? /* glsl */ `
+                          vec3 col = diffuseColor.rgb;
+                          // Tempered-glass micro-pillow curvature breaking flat reflections
+                          float px = sin(fract(sc / 1.65) * 3.14159265);
+                          float py = sin(fract(vShipPos.y / 2.60) * 3.14159265);
+                          float pillow = px * py;
+                          voBumpH += pillow * 0.0030 * vert * voDetail;
+                          // Gentle per-deck sky-to-sill reflection gradient + calm interior room breath
+                          float deckV = fract(vShipPos.y / 3.0);
+                          float skyGrad = mix(-0.06, 0.05, smoothstep(0.10, 0.90, deckV));
+                          float bayTone = voHash21(vec2(floor(sc / 2.4), floor(vShipPos.y / 3.0))) - 0.5;
+                          col *= 1.0 + skyGrad + bayTone * 0.14;
+                          col = mix(col, vec3(0.26, 0.38, 0.50), smoothstep(0.55, 0.98, deckV) * 0.10);
+                          diffuseColor.rgb = col;
+                          voRough = (0.5 - pillow) * 0.03 + mix(0.01, 0.07, wAmt);`
+                        : variant === 'skylight'
+                          ? /* glsl */ `
+                            vec3 col = diffuseColor.rgb;
+                            // Radial laminated-glass micro-pillow bump on curved skylight & crown bays
+                            float bx = sin(fract(sc / 1.55) * 3.14159265);
+                            float by = sin(clamp((vShipPos.y - 16.88) / 2.75, 0.0, 1.0) * 3.14159265);
+                            float pillow = bx * by;
+                            voBumpH += pillow * 0.0026 * voDetail;
+                            float slopeT = vShipPos.y > 22.0
+                              ? clamp((vShipPos.y - 23.48) / 1.74, 0.0, 1.0)
+                              : clamp((vShipPos.y - 16.88) / 2.74, 0.0, 1.0);
+                            col = mix(col * 0.90, mix(col, vec3(0.22, 0.42, 0.64), 0.28), slopeT);
+                            float sheenVar = voTriFbm(vShipPos, tw, 0.35) - 0.5;
+                            diffuseColor.rgb = col;
+                            voRough = sheenVar * 0.07 + mix(0.0, 0.05, wAmt);`
+                          : variant === 'bridge'
+                            ? /* glsl */ `
+                              vec3 col = diffuseColor.rgb;
+                              float bx = sin(fract(sc / 1.50) * 3.14159265);
+                              float bt = clamp((vShipPos.y - 20.68) / 1.98, 0.0, 1.0);
+                              float by = sin(bt * 3.14159265);
+                              voBumpH += bx * by * 0.0020 * voDetail;
+                              // Gentle marine anti-glare upper tint gradient (preserves alpha)
+                              col = mix(col, col * vec3(0.84, 0.94, 1.06), smoothstep(0.45, 1.0, bt) * 0.42);
+                              diffuseColor.rgb = col;
+                              voRough = mix(0.015, 0.06, wAmt);`
+                            : variant === 'lifeboat'
+                              ? /* glsl */ `
+                                vec3 col = diffuseColor.rgb;
+                                float gelMid = voTriFbm(vShipPos + vec3(1.2, -3.4, 2.5), tw, 0.95) - 0.5;
+                                float gelMicro = voTriFbm(vShipPos, tw, 3.6) - 0.5;
+                                col *= 1.0 + gelMid * 0.06 + topMask * 0.03;
+                                col *= 1.0 - underAo * 0.22;
+                                voBumpH += gelMicro * 0.0018 * voFine;
+                                diffuseColor.rgb = col;
+                                voRough = gelMid * 0.12 + 0.04 * wAmt;`
+                              : /* glsl */ `
+                                vec3 col = diffuseColor.rgb;
+                                float az = length(tn.xz) > 1e-4 ? atan(tn.x, tn.z) : 0.0;
+                                float mer = exp(-pow(abs(fract(az * 1.91) - 0.5) / 0.025, 2.0));
+                                float lat = exp(-pow(abs(fract(tn.y * 3.0) - 0.5) / 0.025, 2.0));
+                                float seam = max(mer, lat);
+                                float fib = voTriFbm(vShipPos, tw, 1.4) - 0.5;
+                                col *= 1.0 - seam * 0.025 - underAo * 0.20 + fib * 0.02;
+                                voBumpH += (seam * -0.0024 + fib * 0.0012) * voDetail;
+                                diffuseColor.rgb = col;
+                                voRough = fib * 0.10 + seam * 0.04;`;
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -871,12 +1488,33 @@ function applyVoWeatherShader(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        ${fragPrologue}
         ${fragBody}`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + voRough, 0.10, 0.96);`,
+        roughnessFactor = clamp(roughnessFactor + voRough, 0.08, 0.96);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (voDetail > 0.01) {
+          vec3 vp = -vViewPosition;
+          vec3 dPdx = dFdx(vp);
+          vec3 dPdy = dFdy(vp);
+          vec3 r1 = cross(dPdy, normal);
+          vec3 r2 = cross(normal, dPdx);
+          float fDet = dot(dPdx, r1);
+          if (abs(fDet) > 1e-8) {
+            float dhdx = dFdx(voBumpH);
+            float dhdy = dFdy(voBumpH);
+            vec3 surfGrad = sign(fDet) * (dhdx * r1 + dhdy * r2) / max(abs(fDet), 1e-6);
+            float sgLen = length(surfGrad);
+            if (sgLen > 0.18) surfGrad *= 0.18 / sgLen;
+            normal = normalize(normal - surfGrad);
+          }
+        }`,
       );
   };
   return mat;
@@ -1486,47 +2124,59 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
 
   const mHullWhite = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.hullWhite, metalness: 0.14 }),
-    pbr.hullSteel, 0.36, 0.62, 0.42, 0.85, 'hull',
+    pbr.hullSteel, 0.34, 0.58, 0.32, 0.74, 'hull',
   );
   const mBootBlue = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.bootBlue, metalness: 0.12 }),
-    pbr.hullSteel, 0.34, 0.56, 0.35, 0.72, 'bottom',
+    pbr.hullSteel, 0.30, 0.52, 0.28, 0.64, 'boot',
   );
   const mBottomDark = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.bottomDark, metalness: 0.10 }),
-    pbr.hullSteel, 0.48, 0.74, 0.45, 0.90, 'bottom',
+    pbr.hullSteel, 0.44, 0.72, 0.38, 0.84, 'bottom',
   );
   const mSuperWhite = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.superWhite, metalness: 0.10 }),
-    pbr.superEnamel, 0.30, 0.52, 0.30, 0.66, 'super',
+    pbr.superEnamel, 0.28, 0.50, 0.22, 0.58, 'super',
   );
   const mBandSlate = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.bandSlate, metalness: 0.18 }),
-    pbr.superEnamel, 0.42, 0.64, 0.35, 0.70, 'slate',
+    pbr.superEnamel, 0.38, 0.60, 0.28, 0.64, 'slate',
   );
   const mTeak = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.teakDeck, metalness: 0.04 }),
-    pbr.teakDeck, 0.68, 0.86, 0.55, 1.0, 'teak',
+    pbr.teakDeck, 0.66, 0.86, 0.48, 0.92, 'teak',
   );
   const mWorkDeck = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.workDeckGray, metalness: 0.08 }),
-    pbr.workDeck, 0.66, 0.86, 0.48, 0.92, 'deck',
+    pbr.workDeck, 0.64, 0.86, 0.42, 0.86, 'deck',
   );
   const mStackBlack = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.stackBlack, metalness: 0.24 }),
-    pbr.superEnamel, 0.44, 0.68, 0.40, 0.82, 'stack',
+    pbr.superEnamel, 0.44, 0.68, 0.34, 0.76, 'stack',
   );
   const mGlassDark = registerPbr(
     new THREE.MeshStandardMaterial({ color: pal.glassDark, metalness: 0.28 }),
-    pbr.glassCurtain, 0.16, 0.26, 0.12, 0.24,
+    pbr.glassCurtain, 0.14, 0.25, 0.10, 0.22, 'glass',
   );
-  const mGlassBridge = new THREE.MeshStandardMaterial({
-    color: pal.glassBridge, roughness: 0.14, metalness: 0.36, transparent: true, opacity: 0.88,
-  });
+  const mGlassSkylight = registerPbr(
+    new THREE.MeshStandardMaterial({ color: '#1a3958', metalness: 0.36 }),
+    pbr.glassCurtain, 0.10, 0.20, 0.08, 0.18, 'skylight',
+  );
+  const mGlassBridge = applyVoWeatherShader(
+    new THREE.MeshStandardMaterial({
+      color: pal.glassBridge, roughness: 0.14, metalness: 0.36, transparent: true, opacity: 0.88,
+    }),
+    'bridge',
+    uWeathering,
+  );
   const mGlassRail = new THREE.MeshStandardMaterial({
     color: '#7da2ba', roughness: 0.14, metalness: 0.25, transparent: true, opacity: 0.42, side: THREE.DoubleSide,
   });
-  const mSafetyOrange = new THREE.MeshStandardMaterial({ color: pal.safetyOrange, roughness: 0.36, metalness: 0.08 });
+  const mSafetyOrange = applyVoWeatherShader(
+    new THREE.MeshStandardMaterial({ color: pal.safetyOrange, roughness: 0.36, metalness: 0.08 }),
+    'lifeboat',
+    uWeathering,
+  );
   const mRubberBlack = new THREE.MeshStandardMaterial({ color: pal.rubberBlack, roughness: 0.88, metalness: 0.05 });
   const mHardwareGray = new THREE.MeshStandardMaterial({ color: pal.hardwareGray, roughness: 0.48, metalness: 0.45 });
   const mDarkSteel = new THREE.MeshStandardMaterial({ color: pal.darkSteel, roughness: 0.52, metalness: 0.55 });
@@ -1535,7 +2185,11 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
     color: pal.warmGlow, emissive: pal.warmGlow, emissiveIntensity: 0.48, roughness: 0.4,
   });
   const mRecessDark = new THREE.MeshStandardMaterial({ color: pal.recessDark, roughness: 0.92, metalness: 0.05 });
-  const mRadomeWhite = new THREE.MeshStandardMaterial({ color: '#f3f5f6', roughness: 0.28, metalness: 0.05 });
+  const mRadomeWhite = applyVoWeatherShader(
+    new THREE.MeshStandardMaterial({ color: '#f3f5f6', roughness: 0.30, metalness: 0.05 }),
+    'radome',
+    uWeathering,
+  );
 
   // Helper to add a symmetric box into foreGroup (if z1 <= 0) or aftGroup (if z0 >= 0)
   const addBoxSplit = (
@@ -1790,20 +2444,40 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   );
 
   // Row 2 (Deck 3 continuous slate band: y = 7.72 .. 10.30, interrupted for lifeboat recess z = -11.0 .. +29.5!)
-  addWindowBand(-72.0 * sL, -11.0 * sL, 7.72 * sD, 10.30 * sD, 11.70 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
-  // Forward swept-angled slate bow cheek extension (Deck 3, flush with curved hull — pol_detroit_bow.jpg!)
-  foreGroup.add(makeLoftedDeckSlab(-84.5 * sL, -72.0 * sL, 7.72 * sD, 10.30 * sD, (z) => hs.halfXAt(z, 9.0 * sD) * 0.96, mBandSlate, 10));
-  foreGroup.add(makeLoftedDeckSlab(-84.5 * sL, -72.0 * sL, 10.30 * sD, 10.72 * sD, (z) => hs.halfXAt(z, 10.3 * sD) * 0.98, mSuperWhite, 10));
+  // Parallel midship ends at z = -50 m; forward section tapers cleanly with hull sheer!
+  addWindowBand(-50.0 * sL, -11.0 * sL, 7.72 * sD, 10.30 * sD, 11.70 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
+  const halfXDeck3 = (z: number) => hs.halfXAt(z, 9.0 * sD) * 0.985;
+  foreGroup.add(makeLoftedDeckSlab(-84.5 * sL, -50.0 * sL, 7.72 * sD, 10.30 * sD, halfXDeck3, mBandSlate, 18));
+  foreGroup.add(makeLoftedDeckSlab(-84.5 * sL, -50.0 * sL, 10.30 * sD, 10.72 * sD, (z) => hs.halfXAt(z, 10.3 * sD) * 0.992, mSuperWhite, 18));
+  addTaperedSideWindows(foreGroup, -74.0 * sL, -50.5 * sL, 7.72 * sD, 10.30 * sD, 4.4 * sL, halfXDeck3, mGlassDark, mDarkSteel, mWarmGlow, true, sB, sL);
   // Aft Row 2 beyond lifeboat recess (z = +29.5 .. +82.0)
   addWindowBand(29.5 * sL, 82.0 * sL, 7.72 * sD, 10.30 * sD, 11.48 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
 
   // Row 3 (Deck 4 continuous slate band: y = 10.72 .. 13.45, interrupted for lifeboat recess z = -11.0 .. +29.5!)
-  addWindowBand(-70.0 * sL, -11.0 * sL, 10.72 * sD, 13.45 * sD, 11.68 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
+  addWindowBand(-50.0 * sL, -11.0 * sL, 10.72 * sD, 13.45 * sD, 11.68 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
   addWindowBand(29.5 * sL, 77.5 * sL, 10.72 * sD, 13.45 * sD, 11.42 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
+  // Forward tapered Deck 4 side cabins (z = -68.0 .. -50.0)
+  const halfXDeck4 = (z: number) => hs.halfXAt(z, 11.8 * sD) * 0.985;
+  foreGroup.add(makeLoftedDeckSlab(-68.0 * sL, -50.0 * sL, 10.72 * sD, 13.45 * sD, halfXDeck4, mBandSlate, 12));
+  foreGroup.add(makeLoftedDeckSlab(-68.0 * sL, -50.0 * sL, 13.45 * sD, 13.90 * sD, (z) => hs.halfXAt(z, 13.5 * sD) * 0.992, mSuperWhite, 12));
+  addTaperedSideWindows(foreGroup, -66.5 * sL, -50.5 * sL, 10.72 * sD, 13.45 * sD, 4.4 * sL, halfXDeck4, mGlassDark, mDarkSteel, mWarmGlow, true, sB, sL);
 
-  // Forward "The Bow" & "Explorers' Lounge" lower glass step (z = -80.5 .. -70.0, y = 10.72 .. 13.45)
-  foreGroup.add(makeLoftedDeckSlab(-80.0 * sL, -70.0 * sL, 10.72 * sD, 13.45 * sD, (z) => hs.halfXAt(z, 11.8 * sD) * 0.90, mGlassDark, 8));
-  foreGroup.add(makeLoftedDeckSlab(-80.8 * sL, -70.0 * sL, 13.45 * sD, 13.90 * sD, (z) => hs.halfXAt(z, 13.5 * sD) * 0.93, mSuperWhite, 8));
+  // Curved Lower Bow Observation Terrace aft of golden teak foredeck (Duluth aerial photo!)
+  foreGroup.add(makeRoundedFrontSlab(-67.8 * sL, -79.2 * sL, -85.8 * sL, 10.20 * sB, 7.65 * sB, 11.45 * sD, 11.92 * sD, mSuperWhite, 28, 0.86));
+  foreGroup.add(makeRoundedFrontSlab(-68.0 * sL, -79.2 * sL, -85.3 * sL, 9.90 * sB, 7.35 * sB, 11.90 * sD, 11.98 * sD, mTeak, 28, 0.86));
+  foreGroup.add(makeCurvedRailing(11.95 * sD, 1.15 * sD, 7.55 * sB, -79.2 * sL, -85.65 * sL, mGlassRail, mSuperWhite, mSuperWhite, 28, -74.6 * sL, 8.42 * sB, 0.86, true));
+
+  // Deck 4 curved dark panoramic glass forward wall (z = -81.4 .. -67.5)
+  const d4Bot: CurvedArcProfile = { y: 11.92 * sD, halfW: 8.55 * sB, zShoulder: -74.0 * sL, zApex: -81.4 * sL, zBack: -67.6 * sL, halfWBack: 10.18 * sB };
+  const d4Top: CurvedArcProfile = { y: 13.52 * sD, halfW: 8.55 * sB, zShoulder: -74.0 * sL, zApex: -81.4 * sL, zBack: -67.6 * sL, halfWBack: 10.18 * sB };
+  foreGroup.add(makeRoundedFrontSlab(-67.5 * sL, -74.0 * sL, -81.2 * sL, 10.05 * sB, 8.45 * sB, 11.40 * sD, 13.52 * sD, mRecessDark, 28, 0.86));
+  foreGroup.add(makeCurvedLoftedWall(d4Bot, d4Top, mGlassDark, 28, 0.86, 4.0));
+  addCurvedArcMullions(foreGroup, d4Bot, d4Top, 11, 0.11 * sB, 0.10 * sL, mHardwareGray, 0.86, 0.94);
+
+  // Deck 5 curved white terrace slab + inset teak strip + curved white railing
+  foreGroup.add(makeRoundedFrontSlab(-67.5 * sL, -74.2 * sL, -82.6 * sL, 10.45 * sB, 8.95 * sB, 13.48 * sD, 13.95 * sD, mSuperWhite, 28, 0.86));
+  foreGroup.add(makeRoundedFrontSlab(-67.8 * sL, -74.2 * sL, -82.2 * sL, 10.15 * sB, 8.65 * sB, 13.93 * sD, 14.00 * sD, mTeak, 28, 0.86));
+  foreGroup.add(makeCurvedRailing(13.95 * sD, 1.05 * sD, 8.85 * sB, -74.2 * sL, -82.4 * sL, mGlassRail, mSuperWhite, mSuperWhite, 28, -68.0 * sL, 10.20 * sB, 0.86, true));
 
   // White structural recessed core behind the 2-deck Lifeboat & Tender alcove (z = -11.0 .. +29.5, y = 7.72 .. 13.85!)
   addBoxSplit(15.6 * sB, 6.15 * sD, -11.0 * sL, 29.5 * sL, mSuperWhite, 0, 10.78 * sD, 4.5);
@@ -1820,77 +2494,149 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   }
 
   // Row 4 (Deck 5 continuous slate band right OVER the lifeboat alcove: y = 13.90 .. 16.40!)
-  addWindowBand(-68.0 * sL, 74.5 * sL, 13.90 * sD, 16.40 * sD, 11.65 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
-  // Forward Deck 5 panoramic glass tier (z = -76.0 .. -68.0) with crisp white mullions
-  foreGroup.add(makeLoftedDeckSlab(-75.5 * sL, -68.0 * sL, 13.90 * sD, 16.40 * sD, (z) => hs.halfXAt(z, 14.5 * sD) * 0.90, mGlassDark, 8));
-  for (let mx = -7.5; mx <= 7.5; mx += 3.0) {
-    foreGroup.add(makeBox(0.18 * sB, 2.48 * sD, 0.24 * sL, mSuperWhite, mx * sB, 15.15 * sD, -75.5 * sL, 1.0));
-  }
-  foreGroup.add(makeLoftedDeckSlab(-76.5 * sL, -68.0 * sL, 16.40 * sD, 16.86 * sD, (z) => hs.halfXAt(z, 16.5 * sD) * 0.93, mSuperWhite, 8));
+  addWindowBand(-50.0 * sL, 74.5 * sL, 13.90 * sD, 16.40 * sD, 11.65 * sB, 4.4 * sL, mBandSlate, mGlassDark, mSuperWhite, true, true);
+  // Forward tapered Deck 5 side cabins (z = -66.0 .. -50.0)
+  const halfXDeck5 = (z: number) => lerp(10.35 * sB, 11.65 * sB, smooth01((z + 66.0 * sL) / (16.0 * sL)));
+  foreGroup.add(makeLoftedDeckSlab(-66.0 * sL, -50.0 * sL, 13.90 * sD, 16.40 * sD, halfXDeck5, mBandSlate, 10));
+  foreGroup.add(makeLoftedDeckSlab(-66.0 * sL, -50.0 * sL, 16.40 * sD, 16.86 * sD, (z) => halfXDeck5(z) + 0.08 * sB, mSuperWhite, 10));
+  addTaperedSideWindows(foreGroup, -64.5 * sL, -50.5 * sL, 13.90 * sD, 16.40 * sD, 4.4 * sL, halfXDeck5, mGlassDark, mDarkSteel, mWarmGlow, true, sB, sL);
+
+  // Deck 5 curved gently backward-raked panoramic lounge tier
+  const d5Bot: CurvedArcProfile = { y: 13.95 * sD, halfW: 8.85 * sB, zShoulder: -72.0 * sL, zApex: -79.5 * sL, zBack: -65.5 * sL, halfWBack: 10.32 * sB };
+  const d5Top: CurvedArcProfile = { y: 16.45 * sD, halfW: 8.95 * sB, zShoulder: -71.2 * sL, zApex: -78.6 * sL, zBack: -65.5 * sL, halfWBack: 10.32 * sB };
+  const d5BotIn: CurvedArcProfile = { y: 13.95 * sD, halfW: 8.69 * sB, zShoulder: -71.84 * sL, zApex: -79.32 * sL, zBack: -65.5 * sL, halfWBack: 10.16 * sB };
+  const d5TopIn: CurvedArcProfile = { y: 16.45 * sD, halfW: 8.79 * sB, zShoulder: -71.04 * sL, zApex: -78.42 * sL, zBack: -65.5 * sL, halfWBack: 10.16 * sB };
+  foreGroup.add(makeCurvedLoftedWall(d5BotIn, d5TopIn, mRecessDark, 28, 0.86, 4.0));
+  foreGroup.add(makeCurvedLoftedWall(d5Bot, d5Top, mGlassDark, 28, 0.86, 4.0));
+  addCurvedArcMullions(foreGroup, d5Bot, d5Top, 13, 0.11 * sB, 0.10 * sL, mHardwareGray, 0.86, 0.96);
+
+  // Curved white Deck 6 promenade brow slab (y = 16.42 .. 16.88)
+  foreGroup.add(makeRoundedFrontSlab(-65.5 * sL, -71.4 * sL, -79.5 * sL, 10.55 * sB, 9.25 * sB, 16.42 * sD, 16.88 * sD, mSuperWhite, 30, 0.86));
 
   // Row 5 (Deck 6 — continuous dark panoramic lounge/promenade glazing: y = 16.86 .. 19.60!)
-  addWindowBand(-65.0 * sL, 67.0 * sL, 16.86 * sD, 19.60 * sD, 11.35 * sB, 4.2 * sL, mGlassDark, mGlassDark, mSuperWhite, true, true);
-  // Crisp warm teak promenade handrail wrapping Deck 6 (signature horizontal line on pol_detroit_bow.jpg!)
+  addWindowBand(-50.0 * sL, 67.0 * sL, 16.86 * sD, 19.60 * sD, 11.35 * sB, 4.2 * sL, mGlassDark, mGlassDark, mSuperWhite, true, true);
+  // Crisp warm teak promenade handrail wrapping straight sides (-50..+68 m) + curved bow arc!
   for (const side of [-1, 1] as const) {
-    addBoxSplit(0.18 * sB, 0.16 * sD, -72.0 * sL, 68.0 * sL, mTeak, side * (11.55 * sB), 17.85 * sD, 3.0);
+    addBoxSplit(0.18 * sB, 0.16 * sD, -50.0 * sL, 68.0 * sL, mTeak, side * (11.55 * sB), 17.85 * sD, 3.0);
   }
-  // Forward raked Explorers' Lounge dark glazing wrapping bow (z = -72.0 .. -65.0)
-  foreGroup.add(makeLoftedDeckSlab(-71.8 * sL, -64.5 * sL, 16.86 * sD, 19.55 * sD, (z) => 10.6 * sB * lerp(0.84, 1.0, clamp((z + 71.8 * sL) / (7.3 * sL), 0, 1)), mGlassDark, 8));
-  for (let mx = -7.2; mx <= 7.2; mx += 2.4) {
-    foreGroup.add(makeBox(0.18 * sB, 2.66 * sD, 0.24 * sL, mSuperWhite, mx * sB, 18.22 * sD, -71.82 * sL, 1.0));
-  }
-  foreGroup.add(makeLoftedDeckSlab(-72.8 * sL, -64.5 * sL, 19.55 * sD, 20.02 * sD, (z) => 10.9 * sB * lerp(0.84, 1.0, clamp((z + 72.8 * sL) / (8.3 * sL), 0, 1)), mSuperWhite, 8));
+  foreGroup.add(makeCurvedRailing(16.88 * sD, 0.98 * sD, 9.15 * sB, -71.4 * sL, -79.3 * sL, mGlassRail, mTeak, mSuperWhite, 30, -50.0 * sL, 11.52 * sB, 0.86, false));
+
+  // Forward tapered Deck 6 side lounge transition (z = -64.5 .. -50.0)
+  const halfXDeck6 = (z: number) => lerp(10.35 * sB, 11.35 * sB, smooth01((z + 64.5 * sL) / (14.5 * sL)));
+  foreGroup.add(makeLoftedDeckSlab(-64.5 * sL, -50.0 * sL, 16.86 * sD, 19.55 * sD, halfXDeck6, mGlassDark, 10));
+  foreGroup.add(makeLoftedDeckSlab(-64.5 * sL, -50.0 * sL, 19.55 * sD, 20.02 * sD, (z) => halfXDeck6(z) + 0.18 * sB, mSuperWhite, 10));
+  addTaperedSideWindows(foreGroup, -63.0 * sL, -50.5 * sL, 16.86 * sD, 19.55 * sD, 4.2 * sL, halfXDeck6, mGlassDark, mDarkSteel, mWarmGlow, false, sB, sL);
+
+  // SIGNATURE CURVED BACKWARD-SLOPED DARK-BLUE PANORAMIC SKYLIGHT BROW (Explorers' Lounge — Duluth photo!)
+  const d6Bot: CurvedArcProfile = { y: 16.88 * sD, halfW: 9.05 * sB, zShoulder: -70.6 * sL, zApex: -78.4 * sL, zBack: -64.2 * sL, halfWBack: 10.35 * sB };
+  const d6Top: CurvedArcProfile = { y: 19.62 * sD, halfW: 8.95 * sB, zShoulder: -66.8 * sL, zApex: -73.4 * sL, zBack: -64.2 * sL, halfWBack: 10.35 * sB };
+  const d6BotIn: CurvedArcProfile = { y: 16.88 * sD, halfW: 8.89 * sB, zShoulder: -70.44 * sL, zApex: -78.22 * sL, zBack: -64.2 * sL, halfWBack: 10.18 * sB };
+  const d6TopIn: CurvedArcProfile = { y: 19.62 * sD, halfW: 8.79 * sB, zShoulder: -66.64 * sL, zApex: -73.22 * sL, zBack: -64.2 * sL, halfWBack: 10.18 * sB };
+  foreGroup.add(makeCurvedLoftedWall(d6BotIn, d6TopIn, mRecessDark, 32, 0.85, 4.0));
+  foreGroup.add(makeCurvedLoftedWall(d6Bot, d6Top, mGlassSkylight, 32, 0.85, 5.0));
+  // Closure cap sealing top of skylight cavity cleanly beneath bridge visor slab
+  foreGroup.add(makeRoundedFrontSlab(-64.2 * sL, -66.64 * sL, -73.22 * sL, 10.18 * sB, 8.79 * sB, 19.50 * sD, 19.68 * sD, mRecessDark, 28, 0.85));
+  // 13 radial dark-steel skylight ribs + curved mid-transom bar + crisp white brow frames
+  addCurvedArcMullions(foreGroup, d6Bot, d6Top, 13, 0.10 * sB, 0.08 * sL, mDarkSteel, 0.85, 0.98);
+  foreGroup.add(makeCurvedRailBar(18.25 * sD, 0.055 * sB, 0.045 * sD, 9.03 * sB, -68.7 * sL, -75.95 * sL, mDarkSteel, 32, undefined, undefined, 0.85));
+  foreGroup.add(makeCurvedRailBar(16.92 * sD, 0.12 * sB, 0.07 * sD, 9.07 * sB, -70.6 * sL, -78.4 * sL, mSuperWhite, 32, -64.2 * sL, 10.37 * sB, 0.85));
+  foreGroup.add(makeCurvedRailBar(19.58 * sD, 0.12 * sB, 0.07 * sD, 8.97 * sB, -66.8 * sL, -73.4 * sL, mSuperWhite, 32, -64.2 * sL, 10.37 * sB, 0.85));
 
   // ---------------------------------------------------------------------------
-  // 3. NAVIGATION BRIDGE, CANTILEVERED WINGS & FORWARD CROWN (Deck 7 & 8)
+  // 3. ROUNDED NAVIGATION BRIDGE, SWEPT WINGS & OBSERVATION CROWN (Deck 7 & 8)
   // ---------------------------------------------------------------------------
-  // Deck 7 bridge house block (z = -69.5 .. -52.0, y = 20.02 .. 22.85)
-  foreGroup.add(makeBox(20.6 * sB, 2.75 * sD, 16.5 * sL, mSuperWhite, 0, 21.40 * sD, -60.2 * sL, 4.5));
-  // Dark angled forward panoramic bridge windshield band + crisp white vertical mullions
-  const brGlass = makeBox(19.8 * sB, 2.15 * sD, 5.2 * sL, mGlassBridge, 0, 21.55 * sD, -67.8 * sL, 3.0);
-  brGlass.rotation.x = 0.22; // authentic outward-top marine anti-glare rake!
-  foreGroup.add(brGlass);
-  for (let mx = -8.4; mx <= 8.4; mx += 2.8) {
-    const mul = makeBox(0.18 * sB, 2.22 * sD, 0.34 * sL, mSuperWhite, mx * sB, 21.55 * sD, -70.35 * sL, 1.0);
-    mul.rotation.x = 0.22;
-    foreGroup.add(mul);
-  }
-  // Subtle interior helm console silhouette visible behind glass
-  foreGroup.add(makeBox(14.5 * sB, 0.95 * sD, 1.4 * sL, mDarkSteel, 0, 20.85 * sD, -68.2 * sL, 2.0));
-  // Sleek white overhanging bridge roof eyebrow
-  foreGroup.add(makeBox(22.2 * sB, 0.56 * sD, 19.8 * sL, mSuperWhite, 0, 22.92 * sD, -60.8 * sL, 4.5));
+  // Curved white bridge deck visor base (y = 19.58 .. 20.05)
+  foreGroup.add(makeRoundedFrontSlab(-52.0 * sL, -66.4 * sL, -74.0 * sL, 10.65 * sB, 9.65 * sB, 19.58 * sD, 20.05 * sD, mSuperWhite, 32, 0.86));
+  // Solid curved aft bridge house core (z = -69.5 .. -52.0)
+  foreGroup.add(makeRoundedFrontSlab(-52.0 * sL, -64.5 * sL, -69.5 * sL, 10.30 * sB, 9.20 * sB, 20.05 * sD, 22.68 * sD, mSuperWhite, 24, 0.86));
 
-  // Wide cantilevered BRIDGE WINGS overhanging past hull beam (outer span 28.4 m!)
+  // Curved white lower bridge apron wall (y = 20.05 .. 20.68)
+  const brApronBot: CurvedArcProfile = { y: 20.05 * sD, halfW: 9.55 * sB, zShoulder: -66.2 * sL, zApex: -72.6 * sL, zBack: -63.0 * sL, halfWBack: 10.18 * sB };
+  const brApronTop: CurvedArcProfile = { y: 20.68 * sD, halfW: 9.62 * sB, zShoulder: -66.3 * sL, zApex: -72.75 * sL, zBack: -63.0 * sL, halfWBack: 10.22 * sB };
+  foreGroup.add(makeCurvedLoftedWall(brApronBot, brApronTop, mSuperWhite, 32, 0.86, 4.0));
+
+  // Curved outward-raked panoramic bridge windshield (marine anti-glare rake!)
+  const brBot: CurvedArcProfile = { y: 20.68 * sD, halfW: 9.60 * sB, zShoulder: -66.3 * sL, zApex: -72.75 * sL, zBack: -63.0 * sL, halfWBack: 10.22 * sB };
+  const brTop: CurvedArcProfile = { y: 22.66 * sD, halfW: 9.92 * sB, zShoulder: -66.65 * sL, zApex: -73.40 * sL, zBack: -63.0 * sL, halfWBack: 10.36 * sB };
+  foreGroup.add(makeCurvedLoftedWall(brBot, brTop, mGlassBridge, 32, 0.86, 4.0));
+  // Dark interior floor / helm console arc (strictly below bridgeEye.y = 21.65*sD!)
+  foreGroup.add(makeRoundedFrontSlab(-64.0 * sL, -65.5 * sL, -71.5 * sL, 8.80 * sB, 7.80 * sB, 20.05 * sD, 21.02 * sD, mDarkSteel, 24, 0.86));
+  // 13 slender dark-steel outward-raked bridge windshield mullions
+  addCurvedArcMullions(foreGroup, brBot, brTop, 13, 0.095 * sB, 0.09 * sL, mDarkSteel, 0.86, 0.94);
+
+  // Curved overhanging white bridge roof visor (y = 22.65 .. 23.18)
+  foreGroup.add(makeRoundedFrontSlab(-52.0 * sL, -66.8 * sL, -74.2 * sL, 10.95 * sB, 10.25 * sB, 22.65 * sD, 23.18 * sD, mSuperWhite, 32, 0.86));
+  // Open curved white tubular safety railing wrapping entire bridge roof perimeter
+  foreGroup.add(makeCurvedRailing(23.18 * sD, 1.04 * sD, 10.05 * sB, -66.8 * sL, -73.95 * sL, null, mSuperWhite, mSuperWhite, 32, -52.5 * sL, 10.75 * sB, 0.86, true));
+  // Twin small navigation light / sensor mast posts on curved bridge roof shoulders
+  for (const side of [-1, 1] as const) {
+    foreGroup.add(makeCyl(0.08 * sB, 0.14 * sB, 2.4 * sD, mSuperWhite, side * (7.4 * sB), 24.4 * sD, -68.5 * sL, 8));
+    foreGroup.add(makeBox(0.95 * sB, 0.08 * sD, 0.12 * sL, mSuperWhite, side * (7.4 * sB), 25.05 * sD, -68.5 * sL, 1.0));
+  }
+
+  // Sleek swept & rounded cantilevered BRIDGE WINGS overhanging past hull beam (outer span 28.4 m!)
   const wingHalfSpan = VIKING_OCTANTIS_SPECS.bridgeWingSpan * 0.5 * sB; // 14.2 m
   for (const side of [-1, 1] as const) {
-    const wingLen = 5.4 * sL;
-    const wingW = wingHalfSpan - 10.2 * sB;
-    const wx = side * (10.2 * sB + wingW * 0.5);
-    const wz = -66.0 * sL;
-    foreGroup.add(makeBox(wingW, 0.42 * sD, wingLen, mSuperWhite, wx, 20.22 * sD, wz, 2.5));
-    // Curved white wing cab wall + panoramic wing glass + open observation tip
-    foreGroup.add(makeBox(wingW * 0.72, 2.05 * sD, wingLen * 0.74, mGlassBridge, side * (10.2 * sB + wingW * 0.36), 21.45 * sD, wz, 2.5));
-    foreGroup.add(makeBox(wingW, 0.38 * sD, wingLen, mSuperWhite, wx, 22.72 * sD, wz, 2.5));
-    // Wing bottom support diagonal bracket strut anchored cleanly inside Deck 5 fascia slab
+    const xIn = 9.45 * sB;
+    const xCabOut = 12.6 * sB;
+    const xOut = wingHalfSpan;
+    const zForeIn = -66.6 * sL;
+    const zForeOut = -65.4 * sL;
+    const zAftIn = -61.8 * sL;
+    const zAftOut = -62.2 * sL;
+    const wzMid = (zForeOut + zAftOut) * 0.5;
+    // Swept rounded wing floor, lower white apron, enclosed panoramic cab glass, and matching roof
+    foreGroup.add(makeBridgeWingSlab(side, xIn, xOut, zForeIn, zForeOut, zAftIn, zAftOut, 19.72 * sD, 20.12 * sD, mSuperWhite, 8));
+    foreGroup.add(makeBridgeWingSlab(side, xIn, xCabOut, zForeIn + 0.15 * sL, zForeOut + 0.25 * sL, zAftIn - 0.15 * sL, zAftOut - 0.25 * sL, 20.12 * sD, 20.72 * sD, mSuperWhite, 6));
+    foreGroup.add(makeBridgeWingSlab(side, xIn, xCabOut, zForeIn + 0.22 * sL, zForeOut + 0.30 * sL, zAftIn - 0.22 * sL, zAftOut - 0.30 * sL, 20.72 * sD, 22.62 * sD, mGlassBridge, 6));
+    foreGroup.add(makeBridgeWingSlab(side, xIn, xOut - 0.10 * sB, zForeIn - 0.06 * sL, zForeOut + 0.06 * sL, zAftIn + 0.06 * sL, zAftOut - 0.06 * sL, 22.62 * sD, 23.02 * sD, mSuperWhite, 8));
+    // Angled white underside support bracket strut anchored cleanly inside Deck 6 side slab
     foreGroup.add(
       makeRod(
-        new THREE.Vector3(side * (10.45 * sB), 18.85 * sD, wz),
-        new THREE.Vector3(side * (wingHalfSpan - 0.7 * sB), 20.1 * sD, wz),
+        new THREE.Vector3(side * (10.1 * sB), 18.85 * sD, wzMid),
+        new THREE.Vector3(side * (13.4 * sB), 19.78 * sD, wzMid),
         0.22 * sD,
         mSuperWhite,
         8,
       ),
     );
-    // Wing-tip white handrail, vertical stanchions & glass windbreak
-    foreGroup.add(makeBox(0.14 * sB, 1.05 * sD, wingLen * 0.92, mGlassRail, side * (wingHalfSpan - 0.08 * sB), 20.95 * sD, wz, 1.5));
-    foreGroup.add(makeBox(0.16 * sB, 0.09 * sD, wingLen * 0.94, mTeak, side * (wingHalfSpan - 0.08 * sB), 21.50 * sD, wz, 1.5));
-    for (const sz of [-wingLen * 0.42, 0, wingLen * 0.42]) {
-      foreGroup.add(makeBox(0.08 * sB, 1.08 * sD, 0.08 * sL, mSuperWhite, side * (wingHalfSpan - 0.08 * sB), 20.96 * sD, wz + sz, 1.0));
+    // Curved wingtip observation windbreak, teak top rail & stanchions
+    const tipRz = Math.max(0.4, (zAftOut - zForeOut) * 0.5) - 0.14 * sL;
+    const tipRx = Math.min(xOut - xIn, tipRz * 0.85) - 0.12 * sB;
+    const tipCx = xOut - 0.12 * sB - tipRx;
+    const tipPts: Array<[number, number]> = [];
+    for (let i = 0; i <= 8; i++) {
+      const a = lerp(Math.PI * 0.5, -Math.PI * 0.5, i / 8);
+      tipPts.push([side * (tipCx + Math.cos(a) * tipRx), wzMid - Math.sin(a) * tipRz]);
     }
-    // Exterior forward angled side stairs descending from Deck 5 to "The Bow" (pol_detroit_bow.jpg!)
-    const stair = makeBox(1.1 * sB, 0.24 * sD, 5.2 * sL, mSuperWhite, side * (8.4 * sB), 12.65 * sD, -79.2 * sL, 2.0);
-    stair.rotation.x = -0.52;
-    foreGroup.add(stair);
+    for (let i = 0; i < tipPts.length - 1; i++) {
+      const [ax, az] = tipPts[i]!;
+      const [bx, bz] = tipPts[i + 1]!;
+      foreGroup.add(makeRod(new THREE.Vector3(ax, 21.18 * sD, az), new THREE.Vector3(bx, 21.18 * sD, bz), 0.055 * sD, mTeak, 6));
+      const midX = (ax + bx) * 0.5;
+      const midZ = (az + bz) * 0.5;
+      const segLen = Math.hypot(bx - ax, bz - az);
+      const pane = makeBox(segLen, 0.96 * sD, 0.08 * sB, mGlassRail, midX, 20.62 * sD, midZ, 1.0);
+      pane.rotation.y = -Math.atan2(bz - az, bx - ax);
+      foreGroup.add(pane);
+    }
+    for (let i = 0; i <= 8; i += 2) {
+      const [px, pz] = tipPts[i]!;
+      foreGroup.add(makeBox(0.075 * sB, 1.06 * sD, 0.075 * sL, mSuperWhite, px, 20.66 * sD, pz, 1.0));
+    }
+
+    // Tucked exterior forward side stairs (Deck 4 -> Deck 5), strictly behind curved terrace railing
+    const stairGrp = new THREE.Group();
+    stairGrp.rotation.order = 'YXZ';
+    stairGrp.position.set(side * (8.20 * sB), 12.92 * sD, -75.8 * sL);
+    stairGrp.rotation.y = side * 0.22;
+    stairGrp.rotation.x = -0.50;
+    stairGrp.add(makeBox(0.84 * sB, 0.18 * sD, 3.7 * sL, mSuperWhite, 0, 0, 0, 2.0));
+    stairGrp.add(makeRod(new THREE.Vector3(side * 0.40 * sB, 0.72 * sD, -1.75 * sL), new THREE.Vector3(side * 0.40 * sB, 0.72 * sD, 1.75 * sL), 0.045 * sD, mSuperWhite, 6));
+    for (const sz of [-1.6, 0, 1.6]) {
+      stairGrp.add(makeBox(0.06 * sB, 0.72 * sD, 0.06 * sL, mSuperWhite, side * 0.40 * sB, 0.36 * sD, sz * sL, 1.0));
+    }
+    foreGroup.add(stairGrp);
   }
 
   // Mid-Deck 7 open teak Sun / Pool deck spanning aft of bridge (-52 .. +66 m)
@@ -1903,34 +2649,31 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   // Upper Deck 7 aft-of-bridge lounge house blocks (forward of funnel!)
   addBoxSplit(17.8 * sB, 2.55 * sD, -52.0 * sL, -22.0 * sL, mSuperWhite, 0, 21.65 * sD, 5.0);
   addBoxSplit(18.2 * sB, 1.85 * sD, -51.0 * sL, -24.0 * sL, mGlassDark, 0, 21.75 * sD, 4.0);
-  // Upper Deck 8 Observation Crown dome above bridge (sleek lower profile matching pol_detroit_bow.jpg!)
-  const crownPts: Array<[number, number]> = [
-    [-58.4 * sL, 23.15 * sD],
-    [-30.5 * sL, 23.15 * sD],
-    [-30.5 * sL, 25.35 * sD],
-    [-55.6 * sL, 25.35 * sD],
-  ];
-  foreGroup.add(makeExtrudeZ(crownPts, 15.6 * sB, mSuperWhite, 0, 4.5));
-  const crownGlassPts: Array<[number, number]> = [
-    [-58.1 * sL, 23.48 * sD],
-    [-55.9 * sL, 25.08 * sD],
-    [-55.3 * sL, 25.08 * sD],
-    [-57.5 * sL, 23.48 * sD],
-  ];
-  foreGroup.add(makeExtrudeZ(crownGlassPts, 14.6 * sB, mGlassBridge, 0, 3.0));
-  for (let cmx = -6.0; cmx <= 6.0; cmx += 3.0) {
-    const cm = makeBox(0.22 * sB, 2.05 * sD, 0.36 * sL, mSuperWhite, cmx * sB, 24.30 * sD, -57.1 * sL, 1.0);
-    cm.rotation.x = 0.88;
-    foreGroup.add(cm);
-  }
-  foreGroup.add(makeBox(16.0 * sB, 0.34 * sD, 26.2 * sL, mSuperWhite, 0, 25.42 * sD, -43.0 * sL, 4.5));
-  // Side glass along crown with white mullions
+
+  // Upper Deck 8 Observation Crown — CURVED BACKWARD-SLOPED PANORAMIC DOME (Duluth photo!)
+  foreGroup.add(makeRoundedFrontSlab(-30.5 * sL, -57.2 * sL, -62.5 * sL, 7.90 * sB, 7.65 * sB, 23.15 * sD, 23.50 * sD, mSuperWhite, 28, 0.86));
+  foreGroup.add(makeRoundedFrontSlab(-30.5 * sL, -54.2 * sL, -58.5 * sL, 7.50 * sB, 7.15 * sB, 23.45 * sD, 25.22 * sD, mSuperWhite, 24, 0.86));
+  const crBot: CurvedArcProfile = { y: 23.48 * sD, halfW: 7.68 * sB, zShoulder: -57.0 * sL, zApex: -62.3 * sL, zBack: -31.2 * sL, halfWBack: 7.86 * sB };
+  const crTop: CurvedArcProfile = { y: 25.22 * sD, halfW: 7.36 * sB, zShoulder: -53.8 * sL, zApex: -58.4 * sL, zBack: -31.2 * sL, halfWBack: 7.76 * sB };
+  foreGroup.add(makeCurvedLoftedWall(crBot, crTop, mGlassSkylight, 28, 0.86, 4.0));
+  addCurvedArcMullions(foreGroup, crBot, crTop, 9, 0.14 * sB, 0.12 * sL, mSuperWhite, 0.86, 0.90);
+  // White side mullions along aft crown flank (z = -52 .. -33)
   for (const side of [-1, 1] as const) {
-    foreGroup.add(makeBox(0.24 * sB, 1.45 * sD, 22.0 * sL, mGlassDark, side * (7.82 * sB), 24.25 * sD, -43.2 * sL, 3.5));
-    for (let mz = -52.0; mz <= -34.0; mz += 4.5) {
-      foreGroup.add(makeBox(0.28 * sB, 1.50 * sD, 0.24 * sL, mSuperWhite, side * (7.84 * sB), 24.25 * sD, mz * sL, 1.5));
+    for (let mz = -52.0; mz <= -33.0; mz += 4.5) {
+      const mxBot = lerp(7.68 * sB, 7.86 * sB, clamp((mz + 57.0 * sL) / (25.8 * sL), 0, 1));
+      const mxTop = lerp(7.36 * sB, 7.76 * sB, clamp((mz + 53.8 * sL) / (22.6 * sL), 0, 1));
+      foreGroup.add(
+        makeRod(
+          new THREE.Vector3(side * mxBot, 23.48 * sD, mz * sL),
+          new THREE.Vector3(side * mxTop, 25.22 * sD, mz * sL),
+          0.11 * sB,
+          mSuperWhite,
+          6,
+        ),
+      );
     }
   }
+  foreGroup.add(makeRoundedFrontSlab(-30.2 * sL, -53.6 * sL, -58.6 * sL, 8.05 * sB, 7.65 * sB, 25.20 * sD, 25.55 * sD, mSuperWhite, 28, 0.86));
 
   // Forward Pool / Sun deck area (-22 .. +22) with white deck cabanas & teak loungers
   addBoxSplit(15.0 * sB, 2.25 * sD, -21.0 * sL, -4.0 * sL, mSuperWhite, 0, 21.48 * sD, 4.5);
@@ -2107,7 +2850,7 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   // 6. FORWARD RADAR MAST, DUAL ROTATING SCANNERS & FLAGS
   // ---------------------------------------------------------------------------
   const mastBaseZ = -53.2 * sL;
-  const mastBaseY = 25.8 * sD;
+  const mastBaseY = 25.48 * sD;
   // Sleek swept white A-frame radar mast matching pol_detroit_bow.jpg
   const mastPts: Array<[number, number]> = [
     [-55.2 * sL, mastBaseY],
@@ -2152,15 +2895,9 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   // ---------------------------------------------------------------------------
   // 7. AFT CASCADES — THE AULA & FINSE TERRACE (z = +65 .. +102.5 m)
   // ---------------------------------------------------------------------------
-  // Iconic diagonal sweeping white side cheek wings descending from Deck 6 down to Finse Terrace
+  // Iconic diagonal sweeping white side cheek wings descending from Deck 6 down to Finse Terrace (hull-hugging!)
   for (const side of [-1, 1] as const) {
-    const cheekPts: Array<[number, number]> = [
-      [66.5 * sL, 19.6 * sD],
-      [71.5 * sL, 19.6 * sD],
-      [89.5 * sL, 8.65 * sD],
-      [84.5 * sL, 8.65 * sD],
-    ];
-    aftGroup.add(makeExtrudeZ(cheekPts, 0.85 * sB, mSuperWhite, side * (11.12 * sB), 4.0));
+    aftGroup.add(buildHullHuggingCheek(hs, side, 66.5 * sL, 71.5 * sL, 19.6 * sD, 84.5 * sL, 89.5 * sL, 8.65 * sD, 0.85 * sB, mSuperWhite, 10));
   }
   // The Aula curved wraparound panoramic dark glass stern arc (matches pol_tor_dep_6.jpg & pol_detroit_full.jpg!)
   const aulaHalfW = (z: number) => {
@@ -2198,10 +2935,8 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
       const bx = hs.halfXAt(bz * sL, 11.4 * sD) * 0.72;
       foreGroup.add(makeCyl(0.22 * sB, 0.24 * sB, 0.78 * sD, mDarkSteel, side * bx, 11.9 * sD, bz * sL, 10));
     }
-    // Bow glass windbreak railing
-    foreGroup.add(makeBox(0.14 * sB, 1.1 * sD, 11.5 * sL, mGlassRail, side * (7.2 * sB), 12.1 * sD, -86.0 * sL, 2.5));
     // Crisp low white bow bulwark lip hugging curved bow sheer (avoids Z-fighting against teak bow deck!)
-    foreGroup.add(buildCurvedHullRibbon(hs, side, -100.6 * sL, -85.0 * sL, 11.42 * sD, 11.88 * sD, 0.04 * sB, mHullWhite, 12, 1));
+    foreGroup.add(buildCurvedHullRibbon(hs, side, -100.6 * sL, -82.0 * sL, 11.42 * sD, 11.88 * sD, 0.04 * sB, mHullWhite, 14, 1));
   }
 
   // ---------------------------------------------------------------------------
@@ -2280,18 +3015,18 @@ export function createVikingOctantis(options: VikingOctantisOptions = {}): THREE
   };
   setWeathering(initialWeathering);
 
-  const bridgeEye = new THREE.Vector3(0, 21.65 * sD, -67.0 * sL);
+  const bridgeEye = new THREE.Vector3(0, 21.65 * sD, -71.2 * sL);
   const equipment: VikingOctantisEquipmentAnchors = {
     sideSpanM: VIKING_OCTANTIS_SPECS.bridgeWingSpan * sB,
     sideY: 22.0 * sD,
-    sideZ: -66.0 * sL,
+    sideZ: -64.0 * sL,
     mastForeY: 33.8 * sD,
     mastForeZ: -53.2 * sL,
     mastAftY: 31.8 * sD,
     mastAftZ: 38.6 * sL,
     sternY: 9.8 * sD,
     sternZ: zTrans - 0.1 * sL,
-    searchlightOrigin: new THREE.Vector3(0, 23.15 * sD, -68.8 * sL),
+    searchlightOrigin: new THREE.Vector3(0, 23.22 * sD, -73.2 * sL),
     whistleOrigin: new THREE.Vector3(0, 32.1 * sD, 33.4 * sL),
   };
 
