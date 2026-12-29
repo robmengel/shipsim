@@ -5,6 +5,7 @@ import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
 import { isInBelleIsleRoadMask } from './BelleIsleVisuals';
 import { isInChicagoMainStemRoadMask } from './ChicagoRiverVisuals';
+import { isInDetroitRiverfrontRoadMask } from './DetroitRiverfrontVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const ROAD_CHUNK_MAGIC = 0x53524f44; // "SROD"
@@ -468,7 +469,9 @@ export class ShorelineRoadStreamer extends ShorelineChunkStreamer<ParsedRoadChun
           this.activeLake === 'michigan'
             ? isInChicagoMainStemRoadMask
             : this.activeLake === 'stclair'
-              ? isInBelleIsleRoadMask
+              ? (lat, lon, elevated) =>
+                  isInBelleIsleRoadMask(lat, lon, elevated) ||
+                  isInDetroitRiverfrontRoadMask(lat, lon, elevated)
               : undefined,
         ),
     });

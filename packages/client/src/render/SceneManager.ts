@@ -42,6 +42,10 @@ import {
   isInChicagoMainStemShoreWallMask,
 } from './landmarks/ChicagoRiverVisuals';
 import { buildDetroitRiverLight, isDetroitRiverLightMarker } from './landmarks/DetroitRiverLight';
+import {
+  buildDetroitRiverfrontVisuals,
+  detroitRiverfrontTerrainCap,
+} from './landmarks/DetroitRiverfrontVisuals';
 import { buildMarinaBoatsGroup, type MarinaBoatsHandle } from './landmarks/MarinaBoats';
 import { ShorelineBuildingStreamer } from './landmarks/ShorelineBuildings';
 import { ShorelineRoadStreamer } from './landmarks/ShorelineRoads';
@@ -152,6 +156,7 @@ export class SceneManager {
   private readonly chicagoRiverNightUniform = { value: 0 };
   private belleIsleGroup: THREE.Group | null = null;
   private readonly belleIsleNightUniform = { value: 0 };
+  private detroitRiverfrontGroup: THREE.Group | null = null;
   private detroitRiverLightGroup: THREE.Group | null = null;
   private bridgesBuiltForLake: LakeId | null = null;
   private depthField: DepthField | null = null;
@@ -253,6 +258,9 @@ export class SceneManager {
     if (this.belleIsleGroup) {
       this.belleIsleGroup.position.y = -waterLevelM;
     }
+    if (this.detroitRiverfrontGroup) {
+      this.detroitRiverfrontGroup.position.y = -waterLevelM;
+    }
     if (this.detroitRiverLightGroup) {
       this.detroitRiverLightGroup.position.y = -waterLevelM;
     }
@@ -346,6 +354,9 @@ export class SceneManager {
     }
     if (this.belleIsleGroup) {
       this.belleIsleGroup.position.y = -waterLevelM;
+    }
+    if (this.detroitRiverfrontGroup) {
+      this.detroitRiverfrontGroup.position.y = -waterLevelM;
     }
     if (this.detroitRiverLightGroup) {
       this.detroitRiverLightGroup.position.y = -waterLevelM;
@@ -472,6 +483,16 @@ export class SceneManager {
         this.belleIsleGroup.position.y = -this.waterLevelM;
         this.scene.add(this.belleIsleGroup);
       }
+      if (this.detroitRiverfrontGroup) {
+        this.scene.remove(this.detroitRiverfrontGroup);
+        this.disposeGroupResources(this.detroitRiverfrontGroup);
+        this.detroitRiverfrontGroup = null;
+      }
+      if (lake === 'stclair') {
+        this.detroitRiverfrontGroup = buildDetroitRiverfrontVisuals(lakeGeo, this.belleIsleNightUniform);
+        this.detroitRiverfrontGroup.position.y = -this.waterLevelM;
+        this.scene.add(this.detroitRiverfrontGroup);
+      }
       if (this.detroitRiverLightGroup) {
         this.scene.remove(this.detroitRiverLightGroup);
         this.disposeGroupResources(this.detroitRiverLightGroup);
@@ -522,7 +543,10 @@ export class SceneManager {
           : this.lake === 'michigan'
             ? { evalSurfaceY: chicagoRiverBedLift, bedOnly: true, capDryElevM: chicagoMainStemTerrainCap }
             : this.lake === 'stclair'
-              ? { capDryElevM: belleIsleTerrainCap }
+              ? {
+                  capDryElevM: (lat: number, lon: number) =>
+                    belleIsleTerrainCap(lat, lon) ?? detroitRiverfrontTerrainCap(lat, lon),
+                }
               : undefined;
     const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
     const refine = this.terrainRefineFor(this.depthField, isCoarse);

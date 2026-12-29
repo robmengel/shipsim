@@ -5,6 +5,7 @@ import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { TerrainDraper } from '../terrain/TerrainDraper';
 import { GLSL_GRASS_BIOME_PARS } from '../terrain/GrassBiome';
 import { isInBelleIsleSurfaceMask } from './BelleIsleVisuals';
+import { isInDetroitRiverfrontSurfaceMask } from './DetroitRiverfrontVisuals';
 import { ShorelineChunkStreamer } from './ShorelineChunkStreamer';
 
 export const SURFACE_CHUNK_MAGIC = 0x53535246; // "SSRF"
@@ -888,7 +889,11 @@ export class ShorelineSurfaceStreamer extends ShorelineChunkStreamer<ParsedSurfa
           surfaceMaterial,
           treeMaterial,
           draper,
-          this.activeLake === 'stclair' ? isInBelleIsleSurfaceMask : undefined,
+          this.activeLake === 'stclair'
+            ? (lat, lon, surfaceClass) =>
+                isInBelleIsleSurfaceMask(lat, lon, surfaceClass) ||
+                isInDetroitRiverfrontSurfaceMask(lat, lon, surfaceClass)
+            : undefined,
         ),
     });
   }

@@ -12,6 +12,7 @@ import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { ParsedBuildingChunk } from '../landmarks/ShorelineBuildings';
 import { isInBelleIsleGrassMask } from '../landmarks/BelleIsleVisuals';
 import { isInChicagoMainStemGrassMask } from '../landmarks/ChicagoRiverVisuals';
+import { isInDetroitRiverfrontGrassMask } from '../landmarks/DetroitRiverfrontVisuals';
 import { ROAD_FLAG_ELEVATED_DECK, type ParsedRoadChunk } from '../landmarks/ShorelineRoads';
 import type { ParsedSurfaceChunk } from '../landmarks/ShorelineSurfaces';
 import { gbHash12Cpu, sampleGrassBiomeCpu, sampleGrassTuftColorCpu, type GrassTuftMode } from './GrassBiome';
@@ -626,7 +627,7 @@ export class ShorelineGrass {
           if (isInChicagoMainStemGrassMask(ll.lat, ll.lon)) continue;
         } else if (this.lake === 'stclair' && this.geo) {
           const ll = this.geo.toLatLon(e, n);
-          if (isInBelleIsleGrassMask(ll.lat, ll.lon)) continue;
+          if (isInBelleIsleGrassMask(ll.lat, ll.lon) || isInDetroitRiverfrontGrassMask(ll.lat, ll.lon)) continue;
         }
         if (this.structureMask?.isInside(e, n)) continue;
         if (this.isInLockApron(e, n) || this.isOnBerthApron(e, n)) continue;
