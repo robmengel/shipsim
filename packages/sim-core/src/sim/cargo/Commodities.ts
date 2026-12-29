@@ -138,6 +138,14 @@ export const VESSEL_CARGO_SPECS: Record<string, VesselCargoSpec> = {
     capacityTons108: 0,
     selfUnloader: false,
   },
+  'viking-octantis': {
+    defId: 'viking-octantis',
+    eligible: false,
+    designDraftM: 6.0,
+    capacityTons100: 0,
+    capacityTons108: 0,
+    selfUnloader: false,
+  },
 };
 
 const UNKNOWN_CARGO_SPEC: VesselCargoSpec = {

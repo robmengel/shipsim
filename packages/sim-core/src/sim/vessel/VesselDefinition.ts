@@ -112,6 +112,7 @@ export interface VisualDef {
     | 'silversides'
     | 'ss-badger'
     | 'tug-minnesota'
+    | 'viking-octantis'
     | 'rec-sloop'
     | 'rec-ketch'
     | 'rec-cruiser'

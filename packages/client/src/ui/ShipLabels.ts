@@ -47,6 +47,7 @@ interface LabelCandidate {
 function mastLiftM(v: VesselSnapshot, def?: VesselDefinition): number {
   const freeboard = def ? Math.max(1.5, def.dimensions.depth - v.draft) : Math.max(2, v.lengthM * 0.03);
   if (def?.visual.style === 'tug-minnesota') return freeboard + 9.5;
+  if (def?.visual.style === 'viking-octantis') return Math.max(36, freeboard + 28);
   if (def?.visual.style === 'mark-v' || v.lengthM < 35) return freeboard + 6;
   if (def?.visual.style === 'tug') return freeboard + 16;
   if (def?.visual.style === 'barge') return freeboard + 10;

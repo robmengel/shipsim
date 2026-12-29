@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <title>Viking Octantis (VARD Polar Class 6) — Geometry & PBR Preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #adc0d4; font-family: system-ui, sans-serif; }
+      #ui { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; max-width: calc(100vw - 20px); }
+      button { padding: 5px 9px; border: 0; border-radius: 5px; background: #1a2433; color: #eef; cursor: pointer; font-size: 12px; }
+      button.active { background: #8f1c2e; }
+      label.ctrl { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 5px; background: #1a2433; color: #eef; font-size: 12px; }
+      label.ctrl input { width: 92px; accent-color: #8f1c2e; }
+    </style>
+  </head>
+  <body>
+    <div id="ui"></div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+      import { createVikingOctantis } from '/packages/client/src/render/vessels/VikingOctantisMesh.ts';
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#c2d3e4');
+      scene.add(new THREE.HemisphereLight('#f4f8fc', '#4e5d66', 1.9));
+
+      // Lightweight procedural sky/water PMREM envMap so tinted marine glass & bronze catch daylight reflections
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(new THREE.Mesh(
+        new THREE.SphereGeometry(20, 16, 12),
+        new THREE.ShaderMaterial({
+          side: THREE.BackSide,
+          vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+          fragmentShader: 'varying vec3 vD; void main(){ float h = clamp(vD.y * 0.5 + 0.5, 0.0, 1.0); vec3 col = mix(vec3(0.24,0.38,0.44), mix(vec3(0.76,0.84,0.92), vec3(0.45,0.65,0.86), smoothstep(0.5, 1.0, h)), smoothstep(0.35, 0.58, h)); gl_FragColor = vec4(col, 1.0); }',
+        }),
+      ));
+      scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+      pmrem.dispose();
+
+      const sun = new THREE.DirectionalLight('#fff8ec', 2.4);
+      sun.position.set(160, 140, -110);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 20;
+      sun.shadow.camera.far = 480;
+      sun.shadow.camera.left = -135;
+      sun.shadow.camera.right = 135;
+      sun.shadow.camera.top = 75;
+      sun.shadow.camera.bottom = -55;
+      scene.add(sun);
+
+      const fill = new THREE.DirectionalLight('#bed4ec', 1.15);
+      fill.position.set(-160, 90, 110);
+      scene.add(fill);
+
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(1800, 1800),
+        new THREE.MeshStandardMaterial({
+          color: '#345862',
+          roughness: 0.36,
+          metalness: 0.14,
+          transparent: true,
+          opacity: 0.90,
+        }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      water.receiveShadow = true;
+      scene.add(water);
+
+      const params = new URLSearchParams(location.search);
+      const wParam = parseFloat(params.get('w') ?? '22');
+      const initialW = Number.isFinite(wParam) ? Math.max(0, Math.min(100, wParam)) : 22;
+      const isStatic = params.get('static') === '1';
+
+      const ship = createVikingOctantis({ weathering: initialW / 100 });
+      scene.add(ship);
+      const parts = ship.userData.vikingOctantis;
+
+      const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.5, 2500);
+      const controls = new OrbitControls(camera, renderer.domElement);
+
+      const views = {
+        'Stbd Broadside (Detroit Ref)': { pos: [330, 15, 0], target: [0, 13, 0], fov: 22 },
+        'Port Broadside': { pos: [-330, 15, 0], target: [0, 13, 0], fov: 22 },
+        'Port Bow 3/4 (Octantis Ref)': { pos: [-145, 16, -155], target: [0, 11, -18], fov: 30 },
+        'Stbd Bow 3/4 (Detroit Ref)': { pos: [145, 20, -155], target: [0, 12, -16], fov: 30 },
+        'Dead Ahead Plumb Bow': { pos: [2, 16, -165], target: [0, 12, -60], fov: 30 },
+        'Stbd Bow Close-Up (Detroit Ref)': { pos: [74, 15, -72], target: [4, 13, -72], fov: 34 },
+        'Midsection & Lifeboats (Detroit Ref)': { pos: [78, 16, 15], target: [6, 14, 15], fov: 34 },
+        'Bridge & Forward Lounge Close-Up': { pos: [48, 25, -88], target: [0, 20, -60], fov: 32 },
+        'Stbd Stern 3/4 (Finse & Aula)': { pos: [115, 18, 145], target: [0, 12, 48], fov: 30 },
+        'Dead Astern Transom & Hangar': { pos: [10, 11, 160], target: [0, 8, 86], fov: 30 },
+        'Drydock Stern (Twin ABB Azipods)': { pos: [22, -4, 118], target: [0, -3.5, 86], fov: 34, hideWater: true },
+        'Drydock Bow (Bulb & Thrusters)': { pos: [34, -4, -122], target: [0, -2, -88], fov: 34, hideWater: true },
+      };
+
+      const ui = document.getElementById('ui');
+      function setView(name) {
+        const v = views[name];
+        if (!v) return;
+        camera.position.set(...v.pos);
+        controls.target.set(...v.target);
+        camera.fov = v.fov ?? 30;
+        camera.updateProjectionMatrix();
+        controls.update();
+        water.visible = !v.hideWater;
+        scene.background = new THREE.Color(v.hideWater ? '#cfd6dc' : '#c2d3e4');
+        [...ui.querySelectorAll('button.view-btn')].forEach((b) => b.classList.toggle('active', b.textContent === name));
+      }
+      for (const name of Object.keys(views)) {
+        const b = document.createElement('button');
+        b.className = 'view-btn';
+        b.textContent = name;
+        b.onclick = () => setView(name);
+        ui.appendChild(b);
+      }
+
+      const wLabel = document.createElement('label');
+      wLabel.className = 'ctrl';
+      const wText = document.createElement('span');
+      wText.textContent = `Weathering ${Math.round(initialW)}%`;
+      const wSlider = document.createElement('input');
+      wSlider.type = 'range';
+      wSlider.min = '0';
+      wSlider.max = '100';
+      wSlider.value = String(Math.round(initialW));
+      wSlider.oninput = () => {
+        const val = Number(wSlider.value);
+        wText.textContent = `Weathering ${val}%`;
+        parts.setWeathering(val / 100);
+      };
+      wLabel.append(wText, wSlider);
+      ui.appendChild(wLabel);
+
+      const rLabel = document.createElement('label');
+      rLabel.className = 'ctrl';
+      const rText = document.createElement('span');
+      rText.textContent = 'Azipod 0°';
+      const rSlider = document.createElement('input');
+      rSlider.type = 'range';
+      rSlider.min = '-45';
+      rSlider.max = '45';
+      rSlider.value = '0';
+      rSlider.oninput = () => {
+        const deg = Number(rSlider.value);
+        rText.textContent = `Azipod ${deg}°`;
+        const rad = THREE.MathUtils.degToRad(deg);
+        parts.rudders.forEach((r) => (r.rotation.y = rad));
+      };
+      rLabel.append(rText, rSlider);
+      ui.appendChild(rLabel);
+
+      const hLabel = document.createElement('label');
+      hLabel.className = 'ctrl';
+      const hText = document.createElement('span');
+      hText.textContent = 'Hangar 0%';
+      const hSlider = document.createElement('input');
+      hSlider.type = 'range';
+      hSlider.min = '0';
+      hSlider.max = '100';
+      hSlider.value = '0';
+      hSlider.oninput = () => {
+        const val = Number(hSlider.value);
+        hText.textContent = `Hangar ${val}%`;
+        parts.setHangarDoorOpen(val / 100);
+      };
+      hLabel.append(hText, hSlider);
+      ui.appendChild(hLabel);
+
+      const hashIdx = parseInt(location.hash.slice(1), 10);
+      setView(Object.keys(views)[Number.isFinite(hashIdx) ? hashIdx : 0]);
+      if (Number.isFinite(hashIdx)) ui.style.display = 'none';
+
+      window.setView = setView;
+      window.setWeathering = (pct) => {
+        wSlider.value = String(pct);
+        wText.textContent = `Weathering ${Math.round(pct)}%`;
+        parts.setWeathering(pct / 100);
+      };
+      window.setRudderDeg = (deg) => {
+        rSlider.value = String(deg);
+        rText.textContent = `Azipod ${Math.round(deg)}°`;
+        const rad = THREE.MathUtils.degToRad(deg);
+        parts.rudders.forEach((r) => (r.rotation.y = rad));
+      };
+      window.setHangarDoor = (pct) => {
+        hSlider.value = String(pct);
+        hText.textContent = `Hangar ${Math.round(pct)}%`;
+        parts.setHangarDoorOpen(pct / 100);
+      };
+
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+
+      let last = performance.now();
+      renderer.setAnimationLoop((now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        if (!isStatic) {
+          parts.primaryRadar.rotation.y += dt * 1.55;
+          parts.auxRadar.rotation.y += dt * 2.15;
+          if (parts.propellers[0]) parts.propellers[0].rotation.z -= dt * 4.5;
+          if (parts.propellers[1]) parts.propellers[1].rotation.z += dt * 4.5;
+          parts.mastFlags.forEach((f, idx) => {
+            f.rotation.y = Math.sin(now * 0.004 + idx * 1.1) * 0.08;
+          });
+        }
+        renderer.render(scene, camera);
+      });
+    </script>
+  </body>
+</html>

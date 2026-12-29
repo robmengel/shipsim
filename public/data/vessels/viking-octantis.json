@@ -1,0 +1,119 @@
+{
+  "id": "viking-octantis",
+  "name": "Viking Octantis",
+  "description": "672.6 ft × 77.1 ft VARD Polar Class 6 Great Lakes & Polar expedition ship (2022, IMO 9863194, sister ship Viking Polaris) — twin 5,500 kW ABB Azipod drives, twin 1,000 kW Brunvoll bow thrusters, Seawaymax hull, internal stern Hangar.",
+  "dimensions": {
+    "length": 205.0,
+    "beam": 23.5,
+    "draft": 6.0,
+    "depth": 14.2,
+    "blockCoefficient": 0.62
+  },
+  "gyrationRadiusFrac": 0.24,
+  "resistance": {
+    "wettedArea": 5100,
+    "Ct": 0.0029,
+    "asternFactor": 1.32
+  },
+  "mmg": {
+    "mx": 0.022,
+    "my": 0.125,
+    "Jz": 0.0065,
+    "Xvv": -0.04,
+    "Xvr": 0.003,
+    "Xrr": 0.011,
+    "Xvvvv": 0.68,
+    "Yv": -0.31,
+    "Yr": 0.042,
+    "Yvvv": -1.52,
+    "Yvvr": 0.36,
+    "Yvrr": -0.37,
+    "Yrrr": 0.008,
+    "Nv": -0.068,
+    "Nr": -0.046,
+    "Nvvv": -0.03,
+    "Nvvr": -0.28,
+    "Nvrr": 0.052,
+    "Nrrr": -0.014
+  },
+  "driveUnits": [
+    {
+      "y": -4.6,
+      "propeller": {
+        "diameter": 4.2,
+        "maxRpm": 155,
+        "rpmRate": 24,
+        "kt": [0.46, -0.3, -0.1],
+        "wakeFraction": 0.18,
+        "thrustDeduction": 0.14,
+        "asternFactor": 0.82
+      },
+      "rudder": {
+        "area": 11.5,
+        "span": 4.2,
+        "aspectRatio": 1.55,
+        "maxAngleDeg": 45,
+        "rateDegPerSec": 8.5,
+        "xR": -0.46,
+        "tR": 0.22,
+        "aH": 0.22,
+        "xH": -0.43,
+        "epsilon": 1.08,
+        "kappa": 0.6,
+        "lR": -0.88,
+        "gammaR": 0.52
+      }
+    },
+    {
+      "y": 4.6,
+      "propeller": {
+        "diameter": 4.2,
+        "maxRpm": 155,
+        "rpmRate": 24,
+        "kt": [0.46, -0.3, -0.1],
+        "wakeFraction": 0.18,
+        "thrustDeduction": 0.14,
+        "asternFactor": 0.82
+      },
+      "rudder": {
+        "area": 11.5,
+        "span": 4.2,
+        "aspectRatio": 1.55,
+        "maxAngleDeg": 45,
+        "rateDegPerSec": 8.5,
+        "xR": -0.46,
+        "tR": 0.22,
+        "aH": 0.22,
+        "xH": -0.43,
+        "epsilon": 1.08,
+        "kappa": 0.6,
+        "lR": -0.88,
+        "gammaR": 0.52
+      }
+    }
+  ],
+  "bowThruster": {
+    "x": 84.0,
+    "maxThrust": 260000,
+    "rampTime": 3.0,
+    "fadeSpeed": 2.2
+  },
+  "structural": {
+    "designBendingMomentMNm": 1650,
+    "fatigueLimit": 240
+  },
+  "windage": {
+    "frontalArea": 520,
+    "lateralArea": 3650
+  },
+  "visual": {
+    "style": "viking-octantis",
+    "hullColor": "#eceff1",
+    "bottomColor": "#152232",
+    "deckColor": "#9c754d",
+    "houseColor": "#f1f3f5",
+    "stackColor": "#171d24",
+    "trimColor": "#484f56",
+    "stackBandColor": "#8f1c2e"
+  }
+}

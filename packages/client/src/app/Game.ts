@@ -439,7 +439,8 @@ export class Game {
       !this.currentResolved.isPlaning &&
         !this.currentResolved.isSubmersible &&
         this.currentChoice.id !== 'great-lakes-tug' &&
-        this.currentChoice.id !== 'tug-minnesota',
+        this.currentChoice.id !== 'tug-minnesota' &&
+        this.currentChoice.id !== 'viking-octantis',
     );
     this.bridge.onModeChanged = (online) => {
       syncOnlineUi();
@@ -709,7 +710,8 @@ export class Game {
       !resolved.isPlaning &&
         !resolved.isSubmersible &&
         choice.id !== 'great-lakes-tug' &&
-        choice.id !== 'tug-minnesota',
+        choice.id !== 'tug-minnesota' &&
+        choice.id !== 'viking-octantis',
     );
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
@@ -1320,7 +1322,8 @@ export class Game {
     this.hud.setContractsSupported(
       !this.currentResolved.isPlaning &&
         this.currentChoice.id !== 'great-lakes-tug' &&
-        this.currentChoice.id !== 'tug-minnesota',
+        this.currentChoice.id !== 'tug-minnesota' &&
+        this.currentChoice.id !== 'viking-octantis',
     );
     this.logTracker.resetPositionAnchor();
 
