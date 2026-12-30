@@ -6,8 +6,10 @@ import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
 import {
   DEFAULT_BERTHS,
+  DepthSounderModel,
   EMPTY_ARPA_RESULT,
   EMPTY_ROUTE_GUIDANCE,
+  EMPTY_SOUNDER_SNAPSHOT,
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
   FLAG_SUBMERGE,
@@ -28,6 +30,7 @@ import {
   type FogVisibilityId,
   type RouteGuidanceSnapshot,
   type ShareTargetRecord,
+  type SounderSnapshot,
   type TimeOfDayId,
 } from '@shipsim/sim-core';
 import { AudioEngine } from '../audio/AudioEngine';
@@ -139,6 +142,8 @@ export class Game {
   private lastArpaEvalMs = -Infinity;
   private lastRadarAlarmMs = -Infinity;
   private lastArpaResult: ArpaEvaluationResult = EMPTY_ARPA_RESULT;
+  private readonly sounderModel = new DepthSounderModel();
+  private lastShoalAlarmMs = -Infinity;
   private helmConsole!: HelmConsole;
   private hud!: Hud;
   private lockHud!: LockHud;
@@ -384,6 +389,7 @@ export class Game {
       },
       onToggleHelm: () => this.helmConsole.toggle(),
       onToggleRadar: () => this.helmConsole.toggleTab('radar'),
+      onToggleSounder: () => this.helmConsole.toggleTab('sounder'),
       onToggleAutopilot: () => this.toggleAutopilot(),
       onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
       onApDisengage: () => {
@@ -456,6 +462,19 @@ export class Game {
         onRadarAutoGuardChanged: (enabled) => {
           this.arpaAutoGuard = enabled;
           this.lastArpaEvalMs = -Infinity;
+        },
+        onSounderCycleRange: () => {
+          this.sounderModel.cycleRangeMode();
+        },
+        onSounderStepThreshold: (dir) => {
+          this.sounderModel.stepAlarmThreshold(dir);
+        },
+        onSounderAck: () => {
+          this.sounderModel.ackAlarm();
+        },
+        onSounderClear: () => {
+          this.sounderModel.clear();
+          this.lastShoalAlarmMs = -Infinity;
         },
       },
     );
@@ -696,6 +715,8 @@ export class Game {
         this.routePlanner.clear();
       }
       this.controls.reset();
+      this.sounderModel.clear();
+      this.lastShoalAlarmMs = -Infinity;
       const savedPlayer = restore?.world.vessels[0];
       if (savedPlayer) {
         this.controls.setThrottle(savedPlayer.input.throttle);
@@ -898,6 +919,8 @@ export class Game {
     this.ackedDangerIds.clear();
     this.lastArpaResult = EMPTY_ARPA_RESULT;
     this.lastArpaEvalMs = -Infinity;
+    this.sounderModel.clear();
+    this.lastShoalAlarmMs = -Infinity;
     this.helmConsole.resetRadarState();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
@@ -936,6 +959,8 @@ export class Game {
     this.ackedDangerIds.clear();
     this.lastArpaResult = EMPTY_ARPA_RESULT;
     this.lastArpaEvalMs = -Infinity;
+    this.sounderModel.clear();
+    this.lastShoalAlarmMs = -Infinity;
     this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -976,6 +1001,9 @@ export class Game {
         break;
       case 'radarToggle':
         this.helmConsole.toggleTab('radar');
+        break;
+      case 'sounderToggle':
+        this.helmConsole.toggleTab('sounder');
         break;
       case 'autopilotToggle':
         this.toggleAutopilot();
@@ -1294,6 +1322,8 @@ export class Game {
     } else {
       this.autopilot.disengage();
       this.routePlanner.clear();
+      this.sounderModel.clear();
+      this.lastShoalAlarmMs = -Infinity;
       this.controls.reset();
       this.cameraRig.resetTarget();
       this.chart.clearTrail();
@@ -1548,11 +1578,52 @@ export class Game {
       this.lastRadarAlarmMs = now;
     }
 
+    let sounderSnap: SounderSnapshot = EMPTY_SOUNDER_SNAPSHOT;
+    if (world && playerSnap) {
+      const coupling = couplings.find((c) => c.tugId === playerSnap.id);
+      const bargeSnap = coupling ? world.vessels.find((x) => x.id === coupling.bargeId) : undefined;
+      const bargeWorse = Boolean(
+        bargeSnap && bargeSnap.ukc !== null && (playerSnap.ukc === null || bargeSnap.ukc < playerSnap.ukc),
+      );
+      const effDepthM = bargeWorse ? bargeSnap!.depth : playerSnap.depth;
+      const effDraftM = bargeWorse ? bargeSnap!.draft : playerSnap.draft;
+      const effSquatM = Math.max(playerSnap.squat, bargeSnap?.squat ?? 0);
+      const effUkcM = bargeWorse ? bargeSnap!.ukc : playerSnap.ukc;
+      const effGrounded = playerSnap.damage.isGrounded || Boolean(bargeSnap?.damage.isGrounded);
+      sounderSnap = this.sounderModel.update({
+        simTime,
+        depthM: effDepthM,
+        draftM: effDraftM,
+        squatM: effSquatM,
+        ukcM: effUkcM,
+        isGrounded: effGrounded,
+        east: playerSnap.east,
+        north: playerSnap.north,
+        headingRad: playerSnap.heading,
+        lengthM: activeNotch ? this.currentResolved.unitLength : this.currentResolved.tugLengthM,
+        waterLevelM: this.currentWaterLevelM,
+        depthField: this.depthField,
+        geo: this.currentGeo,
+      });
+      if (
+        sounderSnap.unackedAlarm &&
+        !world.paused &&
+        (sounderSnap.alarmJustTriggered || now - this.lastShoalAlarmMs >= 12_000)
+      ) {
+        this.audio.triggerShoalAlarm();
+        this.lastShoalAlarmMs = now;
+      }
+    }
+
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs(), routeSnap);
     this.hud.syncAutopilotState(apSnap, routeSnap);
     this.hud.setRadarState(
       this.helmConsole.isOpen() && this.helmConsole.getActiveTab() === 'radar',
       this.lastArpaResult.dangerCount,
+    );
+    this.hud.setSounderState(
+      this.helmConsole.isOpen() && this.helmConsole.getActiveTab() === 'sounder',
+      sounderSnap.alarmState,
     );
     const look = this.cameraRig.getBridgeLookDeg();
     this.helmConsole.update({
@@ -1562,6 +1633,7 @@ export class Game {
       routeSnap,
       arpaResult: this.lastArpaResult,
       unackedDanger,
+      sounderSnap,
       realDt: dt,
       cameraMode: this.cameraRig.mode,
       bridgeStation: look.station,
@@ -1679,6 +1751,8 @@ export class Game {
     this.ackedDangerIds.clear();
     this.lastArpaResult = EMPTY_ARPA_RESULT;
     this.lastArpaEvalMs = -Infinity;
+    this.sounderModel.clear();
+    this.lastShoalAlarmMs = -Infinity;
     this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -1703,6 +1777,8 @@ export class Game {
     this.logTracker.resetPositionAnchor();
     this.logTracker.recordChallengeAttempt(spec.id);
     this.autopilot.disengage();
+    this.sounderModel.clear();
+    this.lastShoalAlarmMs = -Infinity;
     this.controls.reset();
     if (spec.spawn.initialThrottle !== undefined) {
       this.controls.setThrottle(spec.spawn.initialThrottle);
@@ -1767,6 +1843,8 @@ export class Game {
     this.controls.setMaxRudder(resolved.maxRudder);
     this.autopilot.disengage();
     this.routePlanner.clear();
+    this.sounderModel.clear();
+    this.lastShoalAlarmMs = -Infinity;
     this.manualArpaIds.clear();
     this.ackedDangerIds.clear();
     this.lastArpaResult = EMPTY_ARPA_RESULT;

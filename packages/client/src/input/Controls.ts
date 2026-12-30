@@ -36,6 +36,7 @@ export type UiAction =
   | 'fireTorpedoStern'
   | 'helmConsole'
   | 'radarToggle'
+  | 'sounderToggle'
   | 'autopilotToggle'
   | 'autopilotTrack'
   | 'apHeadingLeft'
@@ -55,6 +56,7 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyU: 'toggleCoupling',
   KeyL: 'lockAction',
   KeyN: 'helmConsole',
+  KeyY: 'sounderToggle',
   KeyO: 'autopilotToggle',
   Comma: 'apHeadingLeft',
   Period: 'apHeadingRight',

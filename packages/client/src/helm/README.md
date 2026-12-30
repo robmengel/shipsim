@@ -1,4 +1,4 @@
-# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9C`)
+# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9D`)
 
 Modular bridge helm controls and electronic navigation instruments mounted over the simulation HUD.
 
@@ -20,6 +20,10 @@ Modular bridge helm controls and electronic navigation instruments mounted over 
 - `instruments/RadarPpi.ts`: X-band PPI canvas (`0.5..16 NM`, `N-UP`/`H-UP`/`C-UP`, `TRUE`/`REL` 3/6/12-min vectors, rotating sweep afterglow, EBL/VRM hover cursor, sea clutter & gain controls) with cached offscreen land/structure/bridge/lock/buoy radar returns and day-green / night-amber phosphor modes.
 - `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `HELM` / `RADAR` tabs (`Shift+N`), danger badge & procedural bridge CPA double-pip alarm with `ACK` silencing.
 
-## Planned (`9D`–`9E`)
-- `9D`: Depth-sounder echogram & UKC shoal alarm.
+## Shipped (`9D`)
+- `@shipsim/sim-core` `DepthSounderModel.ts` (`packages/sim-core/src/sim/nav/DepthSounderModel.ts`): headless 180-sample sim-time ring buffer (`1.0 s` cadence), forward-looking `DepthField` bow profile, auto-ranging scales (`30/60/120/300 ft` with downward hysteresis), and UKC shoal alarm FSM (`clear` / `caution` / `alarm` / `grounded`).
+- `instruments/DepthSounder.ts`: high-DPI scrolling echogram canvas (78% seabed history, 22% ahead-of-bow forecast) with static draft, dynamic squat keel, and UKC alarm floor lines, `DEPTH` / `UKC` / `DRAFT` / `SQUAT` / `AHEAD MIN` telemetry, and `RNG` / `ALM ±` / `ACK` / `CLR` controls.
+- `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `DEPTH` tab (`Y`), shoal alarm badge, coupled-barge worst-UKC aggregation, and descending two-tone chime with `ACK` silencing.
+
+## Planned (`9E`)
 - `9E`: Automated VHF marine radio & Great Lakes security calls.

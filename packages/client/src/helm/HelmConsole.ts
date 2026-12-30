@@ -2,6 +2,7 @@
 // bow thruster panel, RudderIndicator, bridge-wing station controls, and night dimming.
 
 import type { ArpaEvaluationResult } from '@shipsim/sim-core/sim/nav/Arpa';
+import type { SounderSnapshot } from '@shipsim/sim-core/sim/nav/DepthSounderModel';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { AutopilotMode, AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
@@ -11,11 +12,12 @@ import type { BridgeStation, CameraMode } from '../render/camera/CameraRig';
 import type { ShorelineData } from '../render/terrain/ShorelineMesh';
 import { EngineTelegraph } from './controls/EngineTelegraph';
 import { getHelmPalette, resolveHelmNightBlend, type HelmDimMode } from './helmTheme';
+import { DepthSounder } from './instruments/DepthSounder';
 import { GyroTape } from './instruments/GyroTape';
 import { RadarPpi } from './instruments/RadarPpi';
 import { RudderIndicator } from './instruments/RudderIndicator';
 
-export type HelmTab = 'helm' | 'radar';
+export type HelmTab = 'helm' | 'radar' | 'sounder';
 
 export interface HelmConsoleCallbacks {
   onThrottle: (val: number) => void;
@@ -32,6 +34,10 @@ export interface HelmConsoleCallbacks {
   onRadarToggleAcquire: (id: string) => void;
   onRadarAckAlarm: () => void;
   onRadarAutoGuardChanged?: (enabled: boolean) => void;
+  onSounderCycleRange: () => void;
+  onSounderStepThreshold: (dir: -1 | 1) => void;
+  onSounderAck: () => void;
+  onSounderClear: () => void;
 }
 
 const HELM_CSS = `
@@ -48,6 +54,34 @@ const HELM_CSS = `
 .helm-console.helm-night .hc-tab.active{background:rgba(180,52,36,.36);border-color:rgba(255,112,84,.72);color:#ffd0be}
 .helm-console .hc-radar-pane{display:none}
 .helm-console .hc-radar-pane.show{display:block}
+.helm-console .hc-sounder-pane{display:none}
+.helm-console .hc-sounder-pane.show{display:block}
+.helm-console .hc-sounder{display:grid;grid-template-columns:minmax(260px,1fr) 168px;gap:8px;align-items:stretch}
+.helm-console .hc-snd-chart-wrap{min-width:0;border-radius:6px;overflow:hidden;border:1px solid rgba(140,196,232,.24);background:#06131f}
+.helm-console.helm-night .hc-snd-chart-wrap{border-color:rgba(205,76,58,.36);background:#120406}
+.helm-console .hc-snd-canvas{display:block;width:100%;height:178px}
+.helm-console .hc-snd-side{display:flex;flex-direction:column;gap:5px;min-width:0}
+.helm-console .hc-snd-bigcard{padding:5px 7px;border-radius:6px;background:rgba(11,24,38,.82);border:1px solid rgba(140,196,232,.22)}
+.helm-console.helm-night .hc-snd-bigcard{background:rgba(26,8,10,.88);border-color:rgba(205,76,58,.32)}
+.helm-console .hc-snd-lbl{font-size:9px;font-weight:700;letter-spacing:.08em;color:#8fb0c6}
+.helm-console.helm-night .hc-snd-lbl{color:#be604e}
+.helm-console .hc-snd-bigrow{display:flex;align-items:baseline;gap:5px;margin-top:1px}
+.helm-console .hc-snd-big{font-size:24px;font-weight:700;line-height:1.05}
+.helm-console .hc-snd-unit{font-size:10px;color:#8fb0c6}
+.helm-console.helm-night .hc-snd-unit{color:#be604e}
+.helm-console .hc-snd-stats{display:flex;flex-direction:column;gap:2px;padding:5px 7px;border-radius:6px;background:rgba(11,24,38,.78);border:1px solid rgba(140,196,232,.2);font-size:10px}
+.helm-console.helm-night .hc-snd-stats{background:rgba(26,8,10,.86);border-color:rgba(205,76,58,.32)}
+.helm-console .hc-snd-row{display:flex;justify-content:space-between;gap:5px}
+.helm-console .hc-snd-row span{color:#8fb0c6}
+.helm-console.helm-night .hc-snd-row span{color:#be604e}
+.helm-console .hc-snd-row b.warn{color:#ffd257}
+.helm-console .hc-snd-row b.bad{color:#ff5d55}
+.helm-console .hc-snd-rng{width:100%;text-align:center}
+.helm-console .hc-snd-ctrl-row{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.helm-console .hc-snd-ctrl-lbl{font-size:9.5px;font-weight:700;color:#8fb0c6;letter-spacing:.05em}
+.helm-console.helm-night .hc-snd-ctrl-lbl{color:#be604e}
+.helm-console .hc-snd-alm-val{font-size:11px;font-weight:700;min-width:32px;text-align:center}
+.helm-console .hc-snd-act-row{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:auto}
 .helm-console .hc-radar{display:grid;grid-template-columns:214px minmax(220px,1fr);gap:8px;align-items:stretch}
 .helm-console .hc-radar-ppi{display:flex;align-items:center;justify-content:center}
 .helm-console .hc-radar-canvas{display:block;border-radius:50%;cursor:crosshair}
@@ -146,6 +180,7 @@ const HELM_CSS = `
   .helm-console{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));max-width:none;padding:6px 8px;gap:5px}
   .helm-console .hc-deck{grid-template-columns:1fr 1fr;gap:6px}
   .helm-console .hc-radar{grid-template-columns:1fr;gap:6px}
+  .helm-console .hc-sounder{grid-template-columns:1fr;gap:6px}
   .helm-console .hc-center{grid-column:1 / -1;order:-1}
   .helm-console .hc-tele-body{min-height:76px}
   .helm-console .hc-btn{padding:4px 7px;font-size:10.5px}
@@ -179,10 +214,13 @@ export class HelmConsole {
   private readonly root: HTMLDivElement;
   private readonly helmTabBtn: HTMLButtonElement;
   private readonly radarTabBtn: HTMLButtonElement;
+  private readonly sounderTabBtn: HTMLButtonElement;
   private readonly chipEl: HTMLSpanElement;
   private readonly deckEl: HTMLDivElement;
   private readonly radarPaneEl: HTMLDivElement;
   private readonly radarPpi: RadarPpi;
+  private readonly sounderPaneEl: HTMLDivElement;
+  private readonly depthSounder: DepthSounder;
   private readonly wingsEl: HTMLDivElement;
   private readonly wingBtns = new Map<BridgeStation, HTMLButtonElement>();
   private readonly dimBtn: HTMLButtonElement;
@@ -214,6 +252,7 @@ export class HelmConsole {
   private lastNightClass = false;
   private lastChartVisible = true;
   private lastRadarTabTxt = 'RADAR';
+  private lastSounderTabTxt = 'DEPTH';
 
   constructor(
     parent: HTMLElement,
@@ -259,10 +298,19 @@ export class HelmConsole {
       this.radarTabBtn.blur();
       this.openTab('radar');
     });
+    this.sounderTabBtn = document.createElement('button');
+    this.sounderTabBtn.type = 'button';
+    this.sounderTabBtn.className = 'hc-tab';
+    this.sounderTabBtn.textContent = 'DEPTH';
+    this.sounderTabBtn.title = 'Depth-Sounder Echogram & Shoal Alarm (Y)';
+    this.sounderTabBtn.addEventListener('click', () => {
+      this.sounderTabBtn.blur();
+      this.openTab('sounder');
+    });
     this.chipEl = document.createElement('span');
     this.chipEl.className = 'hc-chip';
     this.chipEl.textContent = '0.0 kn · UKC --';
-    tabs.append(this.helmTabBtn, this.radarTabBtn, this.chipEl);
+    tabs.append(this.helmTabBtn, this.radarTabBtn, this.sounderTabBtn, this.chipEl);
 
     const tools = document.createElement('div');
     tools.className = 'hc-tools';
@@ -521,7 +569,17 @@ export class HelmConsole {
     });
     this.radarPaneEl.appendChild(this.radarPpi.element);
 
-    this.root.append(head, this.routeBarEl, deck, this.radarPaneEl);
+    this.sounderPaneEl = document.createElement('div');
+    this.sounderPaneEl.className = 'hc-sounder-pane';
+    this.depthSounder = new DepthSounder({
+      onCycleRange: () => this.cb.onSounderCycleRange(),
+      onStepThreshold: (dir) => this.cb.onSounderStepThreshold(dir),
+      onAckAlarm: () => this.cb.onSounderAck(),
+      onClearTrace: () => this.cb.onSounderClear(),
+    });
+    this.sounderPaneEl.appendChild(this.depthSounder.element);
+
+    this.root.append(head, this.routeBarEl, deck, this.radarPaneEl, this.sounderPaneEl);
     parent.appendChild(this.root);
     this.syncTabDom();
     this.setChartVisible(true);
@@ -537,10 +595,14 @@ export class HelmConsole {
 
   private syncTabDom(): void {
     const isHelm = this.activeTab === 'helm';
+    const isRadar = this.activeTab === 'radar';
+    const isSounder = this.activeTab === 'sounder';
     this.helmTabBtn.classList.toggle('active', isHelm);
-    this.radarTabBtn.classList.toggle('active', !isHelm);
+    this.radarTabBtn.classList.toggle('active', isRadar);
+    this.sounderTabBtn.classList.toggle('active', isSounder);
     this.deckEl.style.display = isHelm ? '' : 'none';
-    this.radarPaneEl.classList.toggle('show', !isHelm);
+    this.radarPaneEl.classList.toggle('show', isRadar);
+    this.sounderPaneEl.classList.toggle('show', isSounder);
     if (!isHelm) {
       this.routeBarEl.classList.remove('show');
     }
@@ -628,13 +690,25 @@ export class HelmConsole {
     routeSnap: RouteGuidanceSnapshot;
     arpaResult: ArpaEvaluationResult;
     unackedDanger: boolean;
+    sounderSnap: SounderSnapshot;
     realDt: number;
     cameraMode: CameraMode;
     bridgeStation: BridgeStation;
     bridgeLookYawDeg: number;
   }): void {
     if (!this.open || !params.world || !params.player) return;
-    const { world, player, apSnap, routeSnap, arpaResult, unackedDanger, realDt, cameraMode, bridgeStation } = params;
+    const {
+      world,
+      player,
+      apSnap,
+      routeSnap,
+      arpaResult,
+      unackedDanger,
+      sounderSnap,
+      realDt,
+      cameraMode,
+      bridgeStation,
+    } = params;
 
     const rTabTxt = arpaResult.dangerCount > 0 ? 'RADAR ⚠' : 'RADAR';
     if (rTabTxt !== this.lastRadarTabTxt) {
@@ -642,6 +716,14 @@ export class HelmConsole {
       this.radarTabBtn.textContent = rTabTxt;
     }
     this.radarTabBtn.classList.toggle('danger', arpaResult.dangerCount > 0);
+
+    const sIsAlert = sounderSnap.alarmState === 'alarm' || sounderSnap.alarmState === 'grounded';
+    const sTabTxt = sIsAlert ? 'DEPTH ⚠' : 'DEPTH';
+    if (sTabTxt !== this.lastSounderTabTxt) {
+      this.lastSounderTabTxt = sTabTxt;
+      this.sounderTabBtn.textContent = sTabTxt;
+    }
+    this.sounderTabBtn.classList.toggle('danger', sIsAlert);
 
     const nightBlend = resolveHelmNightBlend(this.dimMode, world.atmosphere?.nightFactor ?? 0);
     const pal = getHelmPalette(nightBlend);
@@ -682,6 +764,10 @@ export class HelmConsole {
         palette: pal,
         realDt,
       });
+      return;
+    }
+    if (this.activeTab === 'sounder') {
+      this.depthSounder.update(sounderSnap, world.waterLevelM, pal);
       return;
     }
 

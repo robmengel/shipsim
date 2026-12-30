@@ -543,6 +543,31 @@ export class AudioEngine {
     }
   }
 
+  /** Bridge depth-sounder shoal/UKC alarm descending two-tone chime. */
+  triggerShoalAlarm(): void {
+    if (!this.ctx || !this.simMasterGain || this.hiddenMuted) return;
+    const now = this.ctx.currentTime;
+    const tones: readonly [number, number, number][] = [
+      [0, 980, 0.11],
+      [0.125, 740, 0.15],
+    ];
+    for (const [offset, freq, dur] of tones) {
+      const t0 = now + offset;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.085, t0 + 0.014);
+      g.gain.setValueAtTime(0.085, t0 + dur - 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(this.simMasterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
   update(u: AudioUpdateInput): void {
     this.horns?.stepSalute(u.realDt);
 

@@ -6,6 +6,7 @@ import type { SaluteId } from '../audio/HornSynthesizer';
 import { getCommoditySpec } from '@shipsim/sim-core';
 import type { AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
+import type { ShoalAlarmState } from '@shipsim/sim-core/sim/nav/DepthSounderModel';
 import type { TorpedoStatusSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -30,6 +31,7 @@ export interface HudCallbacks {
   onVolumeChange?: (vol: number) => void;
   onToggleHelm?: () => void;
   onToggleRadar?: () => void;
+  onToggleSounder?: () => void;
   onToggleAutopilot?: () => void;
   onApNudge?: (deltaDeg: number) => void;
   onApDisengage?: () => void;
@@ -152,7 +154,7 @@ V        submerge / surface (submarine)
 T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
-N / Shift+N helm · radar   O / Shift+O autopilot HDG / TRACK
+N / Shift+N / Y helm · radar · depth   O / Shift+O AP HDG / TRACK
 1/2/3 bridge wings (in bridge cam) · drag to look
 K contracts  J logbook  M moor / chart  Tab map
 -/= zoom · R reset · ?/H hide help · drag to orbit`;
@@ -256,7 +258,9 @@ export class Hud {
   private readonly aimBar: HTMLElement;
   private readonly helmBtn: HTMLButtonElement;
   private readonly radarBtn: HTMLButtonElement;
+  private readonly sounderBtn: HTMLButtonElement;
   private lastRadarTxt = 'RADAR';
+  private lastSounderTxt = 'DEPTH';
   private readonly blEl: HTMLElement;
   private readonly apCompactBtn: HTMLButtonElement;
   private readonly apBar: HTMLElement;
@@ -382,6 +386,9 @@ export class Hud {
 
     this.radarBtn = makeButton('RADAR', 'btn', actions, () => cb.onToggleRadar?.());
     this.radarBtn.title = 'Toggle Marine Radar / ARPA PPI (Shift+N)';
+
+    this.sounderBtn = makeButton('DEPTH', 'btn', actions, () => cb.onToggleSounder?.());
+    this.sounderBtn.title = 'Toggle Depth-Sounder Echogram (Y)';
 
     this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
     this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
@@ -551,6 +558,19 @@ export class Hud {
     if (txt !== this.lastRadarTxt) {
       this.lastRadarTxt = txt;
       this.radarBtn.textContent = txt;
+    }
+  }
+
+  setSounderState(open: boolean, alarmState: ShoalAlarmState): void {
+    const isAlarm = alarmState === 'alarm' || alarmState === 'grounded';
+    const isCaution = alarmState === 'caution';
+    this.sounderBtn.classList.toggle('active', open);
+    this.sounderBtn.classList.toggle('torp-btn', isAlarm);
+    this.sounderBtn.classList.toggle('warn-btn', !isAlarm && isCaution);
+    const txt = isAlarm ? 'DEPTH !' : 'DEPTH';
+    if (txt !== this.lastSounderTxt) {
+      this.lastSounderTxt = txt;
+      this.sounderBtn.textContent = txt;
     }
   }
 

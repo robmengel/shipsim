@@ -66,6 +66,20 @@ export {
   type RadarRangeNm,
 } from './sim/nav/Arpa';
 export {
+  DepthSounderModel,
+  EMPTY_SOUNDER_SNAPSHOT,
+  SOUNDER_ALARM_PRESETS_FT,
+  SOUNDER_SCALES_FT,
+  resolveSounderScaleFt,
+  type DepthSample,
+  type ForwardSoundingPoint,
+  type ShoalAlarmState,
+  type SounderRangeMode,
+  type SounderScaleFt,
+  type SounderSnapshot,
+  type SounderUpdateInput,
+} from './sim/nav/DepthSounderModel';
+export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,
   WELLAND_LOCK_IDS,
