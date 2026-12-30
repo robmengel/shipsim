@@ -7,7 +7,6 @@ import type { ArpaEvaluationResult } from '@shipsim/sim-core/sim/nav/Arpa';
 import type { AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { SounderSnapshot } from '@shipsim/sim-core/sim/nav/DepthSounderModel';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
-import { VHF_CHANNEL_META, type VhfSnapshot } from '@shipsim/sim-core/sim/nav/VhfRadioModel';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { clamp } from '@shipsim/sim-core/sim/core/math';
 import { mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
@@ -26,7 +25,6 @@ export interface PilothouseDisplayInput {
   routeSnap: RouteGuidanceSnapshot;
   arpaResult: ArpaEvaluationResult;
   sounderSnap: SounderSnapshot;
-  vhfSnap: VhfSnapshot;
   weather: WindshieldWeatherState;
   nightFactor: number;
   maxRudderRad: number;
@@ -97,7 +95,6 @@ export class PilothouseDisplays {
   readonly mfdRadarTex: THREE.CanvasTexture | null;
   readonly mfdSounderTex: THREE.CanvasTexture | null;
   readonly mfdEcdisTex: THREE.CanvasTexture | null;
-  readonly mfdVhfTex: THREE.CanvasTexture | null;
   readonly gyroTex: THREE.CanvasTexture | null;
   readonly rudderTex: THREE.CanvasTexture | null;
   readonly wingRepeaterTex: THREE.CanvasTexture | null;
@@ -106,7 +103,6 @@ export class PilothouseDisplays {
   private readonly radarSurf: Surface | null;
   private readonly sounderSurf: Surface | null;
   private readonly ecdisSurf: Surface | null;
-  private readonly vhfSurf: Surface | null;
   private readonly gyroSurf: Surface | null;
   private readonly rudderSurf: Surface | null;
   private readonly wingSurf: Surface | null;
@@ -121,7 +117,6 @@ export class PilothouseDisplays {
     this.radarSurf = createSurface(256, 256);
     this.sounderSurf = createSurface(256, 192);
     this.ecdisSurf = createSurface(224, 192);
-    this.vhfSurf = createSurface(256, 112);
     this.gyroSurf = createSurface(192, 192);
     this.rudderSurf = createSurface(256, 96);
     this.wingSurf = createSurface(192, 192);
@@ -130,7 +125,6 @@ export class PilothouseDisplays {
     this.mfdRadarTex = this.radarSurf?.tex ?? null;
     this.mfdSounderTex = this.sounderSurf?.tex ?? null;
     this.mfdEcdisTex = this.ecdisSurf?.tex ?? null;
-    this.mfdVhfTex = this.vhfSurf?.tex ?? null;
     this.gyroTex = this.gyroSurf?.tex ?? null;
     this.rudderTex = this.rudderSurf?.tex ?? null;
     this.wingRepeaterTex = this.wingSurf?.tex ?? null;
@@ -144,7 +138,6 @@ export class PilothouseDisplays {
       this.drawRadar(input, isNight);
       this.drawSounder(input, isNight);
       this.drawEcdis(input, isNight);
-      this.drawVhf(input, isNight);
       this.drawGyro(input, isNight);
       this.drawRudder(input, isNight);
       this.drawWingRepeater(input, isNight);
@@ -456,72 +449,6 @@ export class PilothouseDisplays {
     ctx.beginPath();
     ctx.arc(cx, cy, 3, 0, Math.PI * 2);
     ctx.fill();
-  }
-
-  private drawVhf(input: PilothouseDisplayInput, isNight: boolean): void {
-    const s = this.vhfSurf;
-    if (!s) return;
-    const { ctx, canvas } = s;
-    const w = canvas.width;
-    const h = canvas.height;
-    const vhf = input.vhfSnap;
-    const meta = VHF_CHANNEL_META[vhf.activeChannel];
-
-    ctx.fillStyle = isNight ? '#1b0706' : '#081e1b';
-    ctx.fillRect(0, 0, w, h);
-
-    // Top status strip
-    ctx.fillStyle = isNight ? '#34100d' : '#0f332d';
-    ctx.fillRect(0, 0, w, 28);
-    ctx.font = 'bold 14px ui-monospace, Menlo, monospace';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = isNight ? '#ffb074' : '#7ef2c8';
-    ctx.fillText(`${meta.label} · ${meta.freqMhz}`, 8, 14);
-
-    // Badges: DW / RX / TX
-    const drawBadge = (label: string, x: number, active: boolean, activeBg: string, activeFg: string) => {
-      ctx.fillStyle = active ? activeBg : 'rgba(255,255,255,0.08)';
-      ctx.fillRect(x, 6, 26, 16);
-      ctx.fillStyle = active ? activeFg : isNight ? '#8e4f42' : '#58827a';
-      ctx.font = 'bold 10px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, x + 13, 14);
-    };
-    drawBadge('DW', w - 90, vhf.dualWatch, isNight ? '#b44824' : '#248f5c', '#ffffff');
-    drawBadge('RX', w - 60, vhf.rxActive, '#5ee08a', '#062111');
-    drawBadge('TX', w - 30, vhf.txActive, '#ff7060', '#2b0604');
-
-    // Latest 2 transcript lines
-    const tail = vhf.messages.slice(-2);
-    ctx.textAlign = 'left';
-    if (tail.length === 0) {
-      ctx.fillStyle = isNight ? '#b86c58' : '#78aca2';
-      ctx.font = '11px ui-monospace, Menlo, monospace';
-      ctx.fillText('STANDING BY · MONITORING', 8, 56);
-      if (vhf.nearestZoneName) {
-        ctx.fillText(clipText(`CIP: ${vhf.nearestZoneName}`, 32), 8, 78);
-      }
-    } else {
-      tail.forEach((m, idx) => {
-        const yBase = 48 + idx * 32;
-        ctx.fillStyle =
-          m.priority === 'distress' || m.priority === 'urgent'
-            ? '#ff7060'
-            : m.priority === 'security'
-              ? '#ffd257'
-              : isNight
-                ? '#ffc4a0'
-                : '#b6f7e0';
-        ctx.font = 'bold 10px ui-monospace, Menlo, monospace';
-        ctx.fillText(clipText(`CH${m.channel} ${m.sender}`, 34), 8, yBase);
-        ctx.fillStyle = isNight ? '#eb9b7d' : '#d0eee6';
-        ctx.font = '10px ui-monospace, Menlo, monospace';
-        ctx.fillText(clipText(m.text, 36), 8, yBase + 13);
-      });
-    }
-
-    s.tex.needsUpdate = true;
   }
 
   private drawGyro(input: PilothouseDisplayInput, isNight: boolean): void {
@@ -836,7 +763,6 @@ export class PilothouseDisplays {
     this.radarSurf?.tex.dispose();
     this.sounderSurf?.tex.dispose();
     this.ecdisSurf?.tex.dispose();
-    this.vhfSurf?.tex.dispose();
     this.gyroSurf?.tex.dispose();
     this.rudderSurf?.tex.dispose();
     this.wingSurf?.tex.dispose();

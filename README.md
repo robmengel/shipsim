@@ -3,7 +3,7 @@ If this software is hosted or provided as a web service, this copyright notice a
 
 # ShipSim — Great Lakes
 
-Drive Great Lakes freighters, tug-barge units, ferries, tugs, expedition ships, planing craft, and a Gato-class submarine across all 8 navigable Great Lakes regions—with real NOAA/CHS bathymetry, locks, cargo contracts, Captain's Challenges, full bridge helm & electronic navigation (`9A–9E`), procedural audio, night/fog atmosphere, and authoritative multiplayer.
+Drive Great Lakes freighters, tug-barge units, ferries, tugs, expedition ships, planing craft, and a Gato-class submarine across all 8 navigable Great Lakes regions—with real NOAA/CHS bathymetry, locks, cargo contracts, Captain's Challenges, full bridge helm & electronic navigation (`9A–9D`), procedural audio, night/fog atmosphere, and authoritative multiplayer.
 
 ## Run locally
 ```sh
@@ -51,7 +51,6 @@ Configure these in **GitHub Repository Settings → Secrets and variables → Ac
 | `M` / `Tab` / `-` / `=` | Toggle 2D nautical chart / expanded AIS & ECDIS chart / zoom |
 | `N` / `Shift+N` | Toggle Bridge Helm Console / X-band Radar PPI tab |
 | `Y` | Toggle Depth-Sounder echogram tab |
-| `Shift+V` | Toggle VHF marine radio tab |
 | `O` / `Shift+O` | Toggle Heading-Hold (`HDG`) / `TRACK` autopilot |
 | `,` / `.` (`Shift+,` / `Shift+.`) | Adjust autopilot heading bug ±1° (±10°) |
 | `K` / `J` | Open Cargo Contracts / Captain's Log |
@@ -61,16 +60,16 @@ Configure these in **GitHub Repository Settings → Secrets and variables → Ac
 ## Shipped Fleet & Highlights
 - **11 playable vessel presets** (`packages/client/src/app/config.ts`): `SS Edmund Fitzgerald` (729 ft), `SS Wilfred Sykes` (678 ft), `MV Paul R. Tregurtha` (1,013.5 ft), `ATB` / `ITB` / `90 m Hawser` Mackinac–Superior tug-barge units, `US Navy Mark V SOC` (82 ft, 50-kt planing craft), `USS Silversides (SS-236)` (312 ft Gato submarine with `KeyV` trim-submergence, Mk 14 torpedoes & sinking physics), `SS Badger` (410.5 ft carferry), `Tug Minnesota` (64 ft Damen Stan Tug 1907 ICE), and `Viking Octantis` (672.6 ft Polar Expedition Ship).
 - **8 regions, 42 spawns, 16 berths & 3 lock complexes**: Lake St. Clair, St. Marys/Soo (**Poe & MacArthur Locks**), Huron, Michigan (**Chicago Harbor Lock** & River Main Stem), Superior, Erie, **Welland Canal (8 locks / 11 chambers)**, and Ontario—backed by NOAA NCEI / CHS `NONNA-10` bathymetry, ENC / OSM `seamark:*` markers, handcrafted landmarks, and living marinas.
-- **Bridge Helm & Electronic Navigation (`9A–9E`)**: Collapsible `HelmConsole` with red/amber night mode, `EngineTelegraph`, `GyroTape`, `RudderIndicator`, Port/Center/Starboard wing stations, `STBY`/`HDG`/`TRACK` autopilot, interactive ECDIS-lite route planner & auto-route, X-band Radar PPI + ARPA collision tracking, scrolling Depth-Sounder echogram + UKC shoal alarm, and automated VHF marine radio covering 31 Great Lakes Calling-In Points.
+- **Bridge Helm & Electronic Navigation (`9A–9D`)**: Collapsible `HelmConsole` with red/amber night mode, `EngineTelegraph`, `GyroTape`, `RudderIndicator`, Port/Center/Starboard wing stations, `STBY`/`HDG`/`TRACK` autopilot, interactive ECDIS-lite route planner & auto-route, X-band Radar PPI + ARPA collision tracking, and scrolling Depth-Sounder echogram + UKC shoal alarm.
 - **Gameplay, audio, atmosphere & multiplayer**: Precision 4-line mooring & continuous 60 Hz bulk cargo transfers across 5 commodities, multi-lake cargo contracts with `PortalHandoffLease` shard handoffs, persistent Captain's Log with optional KV sync, 7 deterministic Captain's Challenges with share links, zero-asset Web Audio & 5-class MP ship horns, unified day/dusk/night & fog lighting with COLREGs nav lights & searchlights, and authoritative 20 Hz multiplayer (`@shipsim/server`).
 
 ## Layout
 | Path | Purpose |
 |---|---|
-| `packages/sim-core/` | 100% headless TypeScript physics, locks, berths, cargo, contracts, challenges, `nav/` (9A–9E), weapons & binary wire protocol (`0x01..0x15`). |
+| `packages/sim-core/` | 100% headless TypeScript physics, locks, berths, cargo, contracts, challenges, `nav/` (9A–9D), weapons & binary wire protocol (`0x01..0x15`). |
 | `packages/server/` | Node 22 authoritative multiplayer runtime (`Gateway`, `ShardWorker`, `InterestManager`, `FsBathymetrySource`). |
 | `packages/client/src/render/` | three.js renderer (WebGPU w/ WebGL2 fallback), ocean/wakes/spray, sky/fog, landmarks, locks, berths & fleet PBR meshes. |
-| `packages/client/src/helm/` | Shipped Bridge Helm Console & nav suite (`9A–9E`): telegraph, gyro, rudder, Radar PPI, Depth Sounder & VHF radio. |
+| `packages/client/src/helm/` | Shipped Bridge Helm Console & nav suite (`9A–9D`): telegraph, gyro, rudder, Radar PPI & Depth Sounder. |
 | `packages/client/src/audio/` | Procedural Web Audio `AudioEngine` & 5-class `HornSynthesizer`. |
 | `packages/client/src/ui/`, `input/`, `net/`, `app/`, `offline/` | Lobby, HUDs, ECDIS chart overlay, modals, controls, transports & solo Web Worker. |
 | `packages/client/src/missions/` | Pointer to shipped cargo, contract, lock & challenge modules. |

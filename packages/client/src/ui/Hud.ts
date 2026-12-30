@@ -7,7 +7,6 @@ import { getCommoditySpec } from '@shipsim/sim-core';
 import type { AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { ShoalAlarmState } from '@shipsim/sim-core/sim/nav/DepthSounderModel';
-import { VHF_CHANNEL_META, type VhfMessage } from '@shipsim/sim-core/sim/nav/VhfRadioModel';
 import type { TorpedoStatusSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -33,7 +32,6 @@ export interface HudCallbacks {
   onToggleHelm?: () => void;
   onToggleRadar?: () => void;
   onToggleSounder?: () => void;
-  onToggleVhf?: () => void;
   onToggleAutopilot?: () => void;
   onApNudge?: (deltaDeg: number) => void;
   onApDisengage?: () => void;
@@ -98,12 +96,6 @@ const CSS = `
 .hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
 .hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);text-align:center;background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:30;pointer-events:none}
 .hud .notice.show{opacity:1}
-.hud .vhf-caption{position:absolute;top:calc(max(14px,env(safe-area-inset-top)) + 36px);left:50%;transform:translateX(-50%);max-width:min(540px,calc(100vw - 24px));background:rgba(8,20,32,.9);border:1px solid rgba(110,195,240,.42);border-radius:6px;padding:5px 11px;font-size:11.5px;line-height:1.3;color:#e8f4fc;opacity:0;pointer-events:none;transition:opacity .25s ease;z-index:29;cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hud .vhf-caption.show{opacity:1;pointer-events:auto}
-.hud .vhf-caption.security{border-color:rgba(255,210,87,.72);color:#ffe9aa}
-.hud .vhf-caption.urgent,.hud .vhf-caption.distress{border-color:rgba(255,98,90,.82);background:rgba(56,16,18,.92);color:#ffd2ce}
-.hud .vhf-caption-ch{font-size:10px;font-weight:700;padding:1px 5px;border-radius:3px;background:rgba(63,167,224,.28);border:1px solid rgba(140,210,250,.45);flex-shrink:0}
-.hud .vhf-caption-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .hud .menu-toggle{display:none;flex-shrink:0}
 .hud .paused,.hud .warn{color:#ffd257;font-weight:600}
 .hud .bad{color:#ff6b63;font-weight:600}
@@ -162,7 +154,7 @@ V        submerge / surface (submarine)
 T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
-N / Shift+N / Y / Shift+V helm · radar · depth · VHF   O / Shift+O AP HDG / TRACK
+N / Shift+N / Y helm · radar · depth   O / Shift+O AP HDG / TRACK
 1/2/3 bridge wings (in bridge cam) · drag to look
 K contracts  J logbook  M moor / chart  Tab map
 -/= zoom · R reset · ?/H hide help · drag to orbit`;
@@ -267,14 +259,8 @@ export class Hud {
   private readonly helmBtn: HTMLButtonElement;
   private readonly radarBtn: HTMLButtonElement;
   private readonly sounderBtn: HTMLButtonElement;
-  private readonly vhfBtn: HTMLButtonElement;
   private lastRadarTxt = 'RADAR';
   private lastSounderTxt = 'DEPTH';
-  private lastVhfTxt = 'VHF';
-  private readonly vhfCaptionEl: HTMLDivElement;
-  private readonly vhfCaptionChEl: HTMLSpanElement;
-  private readonly vhfCaptionTxtEl: HTMLSpanElement;
-  private vhfCaptionTimer: number | null = null;
   private readonly blEl: HTMLElement;
   private readonly apCompactBtn: HTMLButtonElement;
   private readonly apBar: HTMLElement;
@@ -321,15 +307,6 @@ export class Hud {
 
     this.root = el('div', 'hud', parent);
     this.noticeEl = el('div', 'notice', this.root);
-    this.vhfCaptionEl = el('div', 'vhf-caption', this.root);
-    this.vhfCaptionChEl = el('span', 'vhf-caption-ch', this.vhfCaptionEl);
-    this.vhfCaptionTxtEl = el('span', 'vhf-caption-txt', this.vhfCaptionEl);
-    this.vhfCaptionEl.title = 'Click to open VHF Marine Radio (Shift+V)';
-    this.vhfCaptionEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.vhfCaptionEl.addEventListener('click', () => {
-      this.hideVhfCaption();
-      cb.onToggleVhf?.();
-    });
 
     const topBar = el('div', 'top-bar', this.root);
 
@@ -412,9 +389,6 @@ export class Hud {
 
     this.sounderBtn = makeButton('DEPTH', 'btn', actions, () => cb.onToggleSounder?.());
     this.sounderBtn.title = 'Toggle Depth-Sounder Echogram (Y)';
-
-    this.vhfBtn = makeButton('VHF', 'btn', actions, () => cb.onToggleVhf?.());
-    this.vhfBtn.title = 'Toggle Marine VHF Radio (Shift+V)';
 
     this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
     this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
@@ -598,40 +572,6 @@ export class Hud {
       this.lastSounderTxt = txt;
       this.sounderBtn.textContent = txt;
     }
-  }
-
-  setVhfState(open: boolean, unreadCount: number, hasUrgent: boolean): void {
-    this.vhfBtn.classList.toggle('active', open);
-    this.vhfBtn.classList.toggle('torp-btn', hasUrgent);
-    this.vhfBtn.classList.toggle('warn-btn', !hasUrgent && unreadCount > 0);
-    const txt = hasUrgent
-      ? 'VHF !'
-      : unreadCount > 0
-        ? `VHF (${Math.min(9, unreadCount)})`
-        : 'VHF';
-    if (txt !== this.lastVhfTxt) {
-      this.lastVhfTxt = txt;
-      this.vhfBtn.textContent = txt;
-    }
-  }
-
-  showVhfCaption(msg: VhfMessage): void {
-    this.vhfCaptionChEl.textContent = VHF_CHANNEL_META[msg.channel].label;
-    this.vhfCaptionTxtEl.textContent = `${msg.sender}: ${msg.text}`;
-    this.vhfCaptionEl.className = `vhf-caption show ${msg.priority}`;
-    if (this.vhfCaptionTimer !== null) window.clearTimeout(this.vhfCaptionTimer);
-    this.vhfCaptionTimer = window.setTimeout(() => {
-      this.vhfCaptionEl.classList.remove('show');
-      this.vhfCaptionTimer = null;
-    }, 6500);
-  }
-
-  hideVhfCaption(): void {
-    if (this.vhfCaptionTimer !== null) {
-      window.clearTimeout(this.vhfCaptionTimer);
-      this.vhfCaptionTimer = null;
-    }
-    this.vhfCaptionEl.classList.remove('show');
   }
 
   setCompactHelmHidden(hidden: boolean): void {

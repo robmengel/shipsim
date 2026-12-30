@@ -80,23 +80,6 @@ export {
   type SounderUpdateInput,
 } from './sim/nav/DepthSounderModel';
 export {
-  EMPTY_VHF_SNAPSHOT,
-  GREAT_LAKES_VHF_ZONES,
-  VHF_CHANNELS,
-  VHF_CHANNEL_META,
-  VhfRadioModel,
-  defaultVhfChannelForLake,
-  formatBoundDirection,
-  type VhfCategory,
-  type VhfChannel,
-  type VhfChannelInfo,
-  type VhfMessage,
-  type VhfPriority,
-  type VhfSnapshot,
-  type VhfUpdateInput,
-  type VhfZoneSpec,
-} from './sim/nav/VhfRadioModel';
-export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,
   WELLAND_LOCK_IDS,

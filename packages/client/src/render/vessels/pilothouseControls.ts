@@ -20,7 +20,6 @@ export type PilothouseControlId =
   | 'mfd_radar'
   | 'mfd_sounder'
   | 'mfd_ecdis'
-  | 'mfd_vhf'
   | 'wiper';
 
 export interface PilothouseControlVisualState {
@@ -181,8 +180,6 @@ export function formatControlTooltip(
       return 'DEPTH SOUNDER MFD (click open)';
     case 'mfd_ecdis':
       return 'ECDIS CHART / ROUTE (click open)';
-    case 'mfd_vhf':
-      return 'VHF MARINE RADIO (click open)';
     case 'wiper': {
       const mode = (state.wiperMode ?? 'off').toUpperCase();
       return `WIPER / SPIN SCREEN · ${mode} (click cycle)`;

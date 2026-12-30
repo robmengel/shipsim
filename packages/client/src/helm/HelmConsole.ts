@@ -3,7 +3,6 @@
 
 import type { ArpaEvaluationResult } from '@shipsim/sim-core/sim/nav/Arpa';
 import type { SounderSnapshot } from '@shipsim/sim-core/sim/nav/DepthSounderModel';
-import type { VhfChannel, VhfSnapshot } from '@shipsim/sim-core/sim/nav/VhfRadioModel';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { AutopilotMode, AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
@@ -18,9 +17,8 @@ import { DepthSounder } from './instruments/DepthSounder';
 import { GyroTape } from './instruments/GyroTape';
 import { RadarPpi } from './instruments/RadarPpi';
 import { RudderIndicator } from './instruments/RudderIndicator';
-import { VhfRadio } from './instruments/VhfRadio';
 
-export type HelmTab = 'helm' | 'radar' | 'sounder' | 'vhf';
+export type HelmTab = 'helm' | 'radar' | 'sounder';
 
 export interface HelmConsoleCallbacks {
   onThrottle: (val: number) => void;
@@ -43,14 +41,6 @@ export interface HelmConsoleCallbacks {
   onSounderStepThreshold: (dir: -1 | 1) => void;
   onSounderAck: () => void;
   onSounderClear: () => void;
-  onVhfSelectChannel: (ch: VhfChannel) => void;
-  onVhfToggleDualWatch: () => void;
-  onVhfToggleSquelchMute: () => void;
-  onVhfTransmitSecurity: () => void;
-  onVhfTransmitPassing: () => void;
-  onVhfTransmitLockHail: () => void;
-  onVhfRequestWeather: () => void;
-  onVhfClearLog: () => void;
 }
 
 const HELM_CSS = `
@@ -95,48 +85,6 @@ const HELM_CSS = `
 .helm-console.helm-night .hc-snd-ctrl-lbl{color:#be604e}
 .helm-console .hc-snd-alm-val{font-size:11px;font-weight:700;min-width:32px;text-align:center}
 .helm-console .hc-snd-act-row{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:auto}
-.helm-console .hc-vhf-pane{display:none}
-.helm-console .hc-vhf-pane.show{display:block}
-.helm-console .hc-vhf{display:grid;grid-template-columns:minmax(280px,1fr) 172px;gap:8px;align-items:stretch}
-.helm-console .hc-vhf-left{display:flex;flex-direction:column;gap:5px;min-width:0}
-.helm-console .hc-vhf-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:6px;background:rgba(11,24,38,.86);border:1px solid rgba(140,196,232,.24);flex-wrap:wrap}
-.helm-console.helm-night .hc-vhf-bar{background:rgba(26,8,10,.92);border-color:rgba(205,76,58,.36)}
-.helm-console .hc-vhf-lcd-grp{display:flex;align-items:center;gap:4px;min-width:0}
-.helm-console .hc-vhf-lcd{font-size:11px;font-weight:700;letter-spacing:.04em;color:#7ef2c8}
-.helm-console.helm-night .hc-vhf-lcd{color:#ffb074}
-.helm-console .hc-vhf-badge,.helm-console .hc-vhf-led{font-size:8.5px;font-weight:700;padding:1px 4px;border-radius:3px;border:1px solid rgba(140,196,232,.26);color:#6e8fa6;letter-spacing:.05em}
-.helm-console .hc-vhf-badge.on{border-color:rgba(94,224,138,.65);color:#8df2b2;background:rgba(24,96,60,.4)}
-.helm-console.helm-night .hc-vhf-badge.on{border-color:rgba(255,179,92,.7);color:#ffd29c;background:rgba(110,44,18,.45)}
-.helm-console .hc-vhf-led.rx{border-color:rgba(94,224,138,.85);color:#062111;background:#5ee08a}
-.helm-console .hc-vhf-led.tx{border-color:rgba(255,112,96,.9);color:#2b0604;background:#ff7060}
-.helm-console .hc-vhf-zone{font-size:9.5px;color:#9fc3dc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}
-.helm-console.helm-night .hc-vhf-zone{color:#cf7460}
-.helm-console .hc-vhf-log{height:146px;overflow-y:auto;padding:5px 6px;border-radius:6px;background:rgba(6,15,24,.9);border:1px solid rgba(140,196,232,.2);display:flex;flex-direction:column;gap:4px}
-.helm-console.helm-night .hc-vhf-log{background:rgba(16,4,6,.94);border-color:rgba(205,76,58,.3)}
-.helm-console .hc-vhf-empty{margin:auto;font-size:10px;color:#7292a8;text-align:center}
-.helm-console.helm-night .hc-vhf-empty{color:#9a5244}
-.helm-console .hc-vhf-msg{padding:4px 6px;border-radius:4px;background:rgba(14,30,46,.76);border-left:2px solid rgba(120,185,228,.48);font-size:10px;line-height:1.28}
-.helm-console.helm-night .hc-vhf-msg{background:rgba(32,10,12,.8);border-left-color:rgba(210,92,72,.52)}
-.helm-console .hc-vhf-msg.self{background:rgba(18,42,58,.78);border-left-color:#3fa7e0}
-.helm-console .hc-vhf-msg.security{border-left-color:#ffd257}
-.helm-console .hc-vhf-msg.urgent,.helm-console .hc-vhf-msg.distress{border-left-color:#ff5d55;background:rgba(68,18,20,.72)}
-.helm-console .hc-vhf-msg-head{display:flex;align-items:center;gap:5px;margin-bottom:2px;font-size:9px}
-.helm-console .hc-vhf-time{color:#7da0b8}
-.helm-console.helm-night .hc-vhf-time{color:#a85848}
-.helm-console .hc-vhf-ch{font-weight:700;padding:0 4px;border-radius:3px;font-size:8.5px;border:1px solid rgba(140,196,232,.35)}
-.helm-console .hc-vhf-ch.ch16{color:#ffb3ad;border-color:rgba(255,95,85,.72);background:rgba(110,20,20,.55)}
-.helm-console .hc-vhf-ch.ch13{color:#a6e3ff;border-color:rgba(63,167,224,.65);background:rgba(22,68,96,.5)}
-.helm-console .hc-vhf-ch.ch14{color:#ffe599;border-color:rgba(255,210,87,.65);background:rgba(92,68,16,.5)}
-.helm-console .hc-vhf-ch.chwx{color:#9ff7d0;border-color:rgba(94,224,138,.65);background:rgba(20,82,58,.5)}
-.helm-console .hc-vhf-sender{font-weight:700;color:#dcebf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.helm-console.helm-night .hc-vhf-sender{color:#ffc2a8}
-.helm-console .hc-vhf-text{color:#cfe2ee;word-break:break-word}
-.helm-console.helm-night .hc-vhf-text{color:#f2a88c}
-.helm-console .hc-vhf-side{display:flex;flex-direction:column;gap:5px;min-width:0}
-.helm-console .hc-vhf-keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
-.helm-console .hc-vhf-chbtn{text-align:center;padding:4px 2px}
-.helm-console .hc-vhf-util{display:grid;grid-template-columns:1.25fr 1fr .8fr;gap:3px}
-.helm-console .hc-vhf-ptt{display:grid;grid-template-columns:1fr 1fr;gap:3px}
 .helm-console .hc-radar{display:grid;grid-template-columns:214px minmax(220px,1fr);gap:8px;align-items:stretch}
 .helm-console .hc-radar-ppi{display:flex;align-items:center;justify-content:center}
 .helm-console .hc-radar-canvas{display:block;border-radius:50%;cursor:crosshair}
@@ -236,7 +184,6 @@ const HELM_CSS = `
   .helm-console .hc-deck{grid-template-columns:1fr 1fr;gap:6px}
   .helm-console .hc-radar{grid-template-columns:1fr;gap:6px}
   .helm-console .hc-sounder{grid-template-columns:1fr;gap:6px}
-  .helm-console .hc-vhf{grid-template-columns:1fr;gap:6px}
   .helm-console .hc-center{grid-column:1 / -1;order:-1}
   .helm-console .hc-tele-body{min-height:76px}
   .helm-console .hc-btn{padding:4px 7px;font-size:10.5px}
@@ -271,15 +218,12 @@ export class HelmConsole {
   private readonly helmTabBtn: HTMLButtonElement;
   private readonly radarTabBtn: HTMLButtonElement;
   private readonly sounderTabBtn: HTMLButtonElement;
-  private readonly vhfTabBtn: HTMLButtonElement;
   private readonly chipEl: HTMLSpanElement;
   private readonly deckEl: HTMLDivElement;
   private readonly radarPaneEl: HTMLDivElement;
   private readonly radarPpi: RadarPpi;
   private readonly sounderPaneEl: HTMLDivElement;
   private readonly depthSounder: DepthSounder;
-  private readonly vhfPaneEl: HTMLDivElement;
-  private readonly vhfRadio: VhfRadio;
   private readonly wingsEl: HTMLDivElement;
   private readonly wingBtns = new Map<BridgeStation, HTMLButtonElement>();
   private readonly wiperBtn: HTMLButtonElement;
@@ -314,7 +258,6 @@ export class HelmConsole {
   private lastChartVisible = true;
   private lastRadarTabTxt = 'RADAR';
   private lastSounderTabTxt = 'DEPTH';
-  private lastVhfTabTxt = 'VHF';
   private lastWiperTxt = 'WPR';
 
   constructor(
@@ -370,19 +313,10 @@ export class HelmConsole {
       this.sounderTabBtn.blur();
       this.openTab('sounder');
     });
-    this.vhfTabBtn = document.createElement('button');
-    this.vhfTabBtn.type = 'button';
-    this.vhfTabBtn.className = 'hc-tab';
-    this.vhfTabBtn.textContent = 'VHF';
-    this.vhfTabBtn.title = 'Marine VHF Radio & Security Calls (Shift+V)';
-    this.vhfTabBtn.addEventListener('click', () => {
-      this.vhfTabBtn.blur();
-      this.openTab('vhf');
-    });
     this.chipEl = document.createElement('span');
     this.chipEl.className = 'hc-chip';
     this.chipEl.textContent = '0.0 kn · UKC --';
-    tabs.append(this.helmTabBtn, this.radarTabBtn, this.sounderTabBtn, this.vhfTabBtn, this.chipEl);
+    tabs.append(this.helmTabBtn, this.radarTabBtn, this.sounderTabBtn, this.chipEl);
 
     const tools = document.createElement('div');
     tools.className = 'hc-tools';
@@ -671,21 +605,7 @@ export class HelmConsole {
     });
     this.sounderPaneEl.appendChild(this.depthSounder.element);
 
-    this.vhfPaneEl = document.createElement('div');
-    this.vhfPaneEl.className = 'hc-vhf-pane';
-    this.vhfRadio = new VhfRadio({
-      onSelectChannel: (ch) => this.cb.onVhfSelectChannel(ch),
-      onToggleDualWatch: () => this.cb.onVhfToggleDualWatch(),
-      onToggleSquelchMute: () => this.cb.onVhfToggleSquelchMute(),
-      onTransmitSecurity: () => this.cb.onVhfTransmitSecurity(),
-      onTransmitPassing: () => this.cb.onVhfTransmitPassing(),
-      onTransmitLockHail: () => this.cb.onVhfTransmitLockHail(),
-      onRequestWeather: () => this.cb.onVhfRequestWeather(),
-      onClearLog: () => this.cb.onVhfClearLog(),
-    });
-    this.vhfPaneEl.appendChild(this.vhfRadio.element);
-
-    this.root.append(head, this.routeBarEl, deck, this.radarPaneEl, this.sounderPaneEl, this.vhfPaneEl);
+    this.root.append(head, this.routeBarEl, deck, this.radarPaneEl, this.sounderPaneEl);
     parent.appendChild(this.root);
     this.syncTabDom();
     this.setChartVisible(true);
@@ -703,15 +623,12 @@ export class HelmConsole {
     const isHelm = this.activeTab === 'helm';
     const isRadar = this.activeTab === 'radar';
     const isSounder = this.activeTab === 'sounder';
-    const isVhf = this.activeTab === 'vhf';
     this.helmTabBtn.classList.toggle('active', isHelm);
     this.radarTabBtn.classList.toggle('active', isRadar);
     this.sounderTabBtn.classList.toggle('active', isSounder);
-    this.vhfTabBtn.classList.toggle('active', isVhf);
     this.deckEl.style.display = isHelm ? '' : 'none';
     this.radarPaneEl.classList.toggle('show', isRadar);
     this.sounderPaneEl.classList.toggle('show', isSounder);
-    this.vhfPaneEl.classList.toggle('show', isVhf);
     if (!isHelm) {
       this.routeBarEl.classList.remove('show');
     }
@@ -834,7 +751,6 @@ export class HelmConsole {
     arpaResult: ArpaEvaluationResult;
     unackedDanger: boolean;
     sounderSnap: SounderSnapshot;
-    vhfSnap: VhfSnapshot;
     realDt: number;
     cameraMode: CameraMode;
     bridgeStation: BridgeStation;
@@ -851,7 +767,6 @@ export class HelmConsole {
       arpaResult,
       unackedDanger,
       sounderSnap,
-      vhfSnap,
       realDt,
       cameraMode,
       bridgeStation,
@@ -871,17 +786,6 @@ export class HelmConsole {
       this.sounderTabBtn.textContent = sTabTxt;
     }
     this.sounderTabBtn.classList.toggle('danger', sIsAlert);
-
-    const vTabTxt = vhfSnap.hasUrgentUnread
-      ? 'VHF ⚠'
-      : vhfSnap.unreadCount > 0
-        ? `VHF (${Math.min(9, vhfSnap.unreadCount)})`
-        : 'VHF';
-    if (vTabTxt !== this.lastVhfTabTxt) {
-      this.lastVhfTabTxt = vTabTxt;
-      this.vhfTabBtn.textContent = vTabTxt;
-    }
-    this.vhfTabBtn.classList.toggle('danger', vhfSnap.hasUrgentUnread);
 
     const nightBlend = resolveHelmNightBlend(this.dimMode, world.atmosphere?.nightFactor ?? 0);
     const pal = getHelmPalette(nightBlend);
@@ -934,10 +838,6 @@ export class HelmConsole {
     }
     if (this.activeTab === 'sounder') {
       this.depthSounder.update(sounderSnap, world.waterLevelM, pal);
-      return;
-    }
-    if (this.activeTab === 'vhf') {
-      this.vhfRadio.update(vhfSnap, pal);
       return;
     }
 

@@ -21,7 +21,7 @@ export interface PilothouseInteractionCallbacks {
   onToggleSearchlight: () => void;
   onSetSearchlightAim: (yawRad: number, pitchRad: number) => void;
   onCycleAutopilot: () => void;
-  onFocusMfd?: (mfd: 'radar' | 'sounder' | 'ecdis' | 'vhf') => void;
+  onFocusMfd?: (mfd: 'radar' | 'sounder' | 'ecdis') => void;
   onCycleWiper?: () => void;
   onAudioGesture: () => void;
 }
@@ -29,6 +29,7 @@ export interface PilothouseInteractionCallbacks {
 const TIP_CSS = `
 .ph-ctrl-tip{position:absolute;bottom:max(22px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:4px 10px;border-radius:5px;background:rgba(8,18,28,.9);border:1px solid rgba(160,210,245,.45);color:#eef6fc;font:11px/1.25 ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600;letter-spacing:.03em;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .12s ease;z-index:26}
 .ph-ctrl-tip.show{opacity:1}
+@media (max-width:759px){.ph-ctrl-tip{bottom:max(122px,calc(env(safe-area-inset-bottom) + 112px))}}
 `;
 
 export class PilothouseInteraction {
@@ -237,8 +238,6 @@ export class PilothouseInteraction {
         this.cb.onFocusMfd?.('sounder');
       } else if (ctrl === 'mfd_ecdis') {
         this.cb.onFocusMfd?.('ecdis');
-      } else if (ctrl === 'mfd_vhf') {
-        this.cb.onFocusMfd?.('vhf');
       } else if (ctrl === 'helm') {
         if (now - this.lastHelmClickMs < 340) {
           this.cb.onRudder(0);

@@ -42,10 +42,19 @@ describe('pilothouseSpec (Milestone 10A)', () => {
     expect(getPilothouseSpec('tug-minnesota').palette.accent).toBe('#b8322a');
   });
 
-  it('computes bridge wing half-span and clamps USS Silversides', () => {
-    expect(computeBridgeWingHalfSpanM('paul-r-tregurtha', 32.0)).toBeCloseTo(32.0 * 0.48 + 0.6, 5);
-    expect(computeBridgeWingHalfSpanM('mark-v-soc', 5.3)).toBeCloseTo(5.3 * 0.48 + 0.6, 5);
-    expect(computeBridgeWingHalfSpanM('uss-silversides', 8.3)).toBe(1.55);
+  it('restricts cantilevered bridge wings to modern panoramic vessels and clamps wingless stations inside the cabin', () => {
+    for (const v of FLEET_VESSELS) {
+      const spec = getPilothouseSpec(v.defId);
+      const wantWings = v.defId === 'paul-r-tregurtha' || v.defId === 'viking-octantis';
+      expect(spec.hasBridgeWings).toBe(wantWings);
+      const span = computeBridgeWingHalfSpanM(v.defId, v.beamM);
+      if (wantWings) {
+        expect(span).toBeCloseTo(v.beamM * 0.48 + 0.6, 5);
+      } else {
+        expect(span).toBeLessThan(spec.cabinHalfW);
+        expect(span).toBeGreaterThanOrEqual(0.35);
+      }
+    }
   });
 
   it('interpolates day-to-night red chart lamp lighting and subtle glass opacity', () => {

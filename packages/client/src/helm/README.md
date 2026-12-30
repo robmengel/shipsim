@@ -1,4 +1,4 @@
-# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9E`)
+# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9D`)
 
 Modular bridge helm controls and electronic navigation instruments mounted over the simulation HUD.
 
@@ -25,12 +25,7 @@ Modular bridge helm controls and electronic navigation instruments mounted over 
 - `instruments/DepthSounder.ts`: high-DPI scrolling echogram canvas (78% seabed history, 22% ahead-of-bow forecast) with static draft, dynamic squat keel, and UKC alarm floor lines, `DEPTH` / `UKC` / `DRAFT` / `SQUAT` / `AHEAD MIN` telemetry, and `RNG` / `ALM ±` / `ACK` / `CLR` controls.
 - `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `DEPTH` tab (`Y`), shoal alarm badge, coupled-barge worst-UKC aggregation, and descending two-tone chime with `ACK` silencing.
 
-## Shipped (`9E`)
-- `@shipsim/sim-core` `VhfRadioModel.ts` (`packages/sim-core/src/sim/nav/VhfRadioModel.ts`): headless automated Great Lakes VHF marine radio covering 31 Calling-In Points, bridges, straits, and harbors across all 8 regions, lock phase/fit calls, ARPA Ch 13 passing arrangements, harbor dockmaster calls, grounding Pan-Pan, fog/gale advisories, `SimEvent` integration, dual-watch filtering, and manual PTT transmits.
-- `instruments/VhfRadio.ts`: channel LCD with `DW` / `RX` / `TX` indicators, nearest CIP readout, scrollable transcript log, 6-channel keypad (`CH 16/13/14/12/10/WX`), `DW` / `SQL` / `CLR`, and 2×2 quick-transmit PTT buttons.
-- `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `VHF` tab (`Shift+V`), unread/urgent badges, clickable top-center live VHF caption pill, procedural squelch burst with roger/DSC/distress cues, and log preservation across seamless inter-lake transitions.
-
 ## Shipped — 3D Pilothouse (`10A`–`10C`)
 - `10A` (`pilothouseSpec.ts`, `PilothouseInterior.ts`): vessel-class 3D cabins across 5 archetypes (`classic_laker`, `modern_panoramic`, `tug_360`, `naval_open`, `conning_tower`), bridge wing walkways, pelorus stands, eye-clearance alignment, and red night chart-lamp illumination.
 - `10B` (`pilothouseControls.ts`, `PilothouseInteraction.ts`): animated & raycast-interactive helm wheel / tiller, single/twin engine-order telegraph, bow-thruster lever, whistle lanyard, searchlight crank, and autopilot mode switch preserving drag-to-look over open glazing.
-- `10C` (`pilothouseWeather.ts`, `PilothouseDisplays.ts`): diegetic 3D M9 `CanvasTexture` MFDs (Radar/ARPA, Depth Sounder, ECDIS chart, VHF LCD), gyrocompass card, overhead rudder repeater, bridge-wing pelorus repeaters, windshield spray/droplets with animated dual wipers or Kent Clear-View Spin Screen (`classic_laker`), wiper switch, horizon pitch stabilization (`STAB`), and bridge acoustics (cabin ambient hum, wiper swish, detent clicks).
+- `10C` (`pilothouseWeather.ts`, `PilothouseDisplays.ts`): diegetic 3D M9 `CanvasTexture` MFDs (Radar/ARPA, Depth Sounder, ECDIS chart), gyrocompass card, overhead rudder repeater, bridge-wing pelorus repeaters, windshield spray/droplets with animated dual wipers or Kent Clear-View Spin Screen (`classic_laker`), wiper switch, horizon pitch stabilization (`STAB`), and bridge acoustics (cabin ambient hum, wiper swish, detent clicks).

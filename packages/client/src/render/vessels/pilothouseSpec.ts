@@ -37,6 +37,7 @@ export interface PilothouseLayoutSpec {
   hasRoof: boolean;
   hasAftBulkhead: boolean;
   hasChartTable: boolean;
+  hasBridgeWings: boolean;
   /** Forward Z shift (m) applied to both bridge camera eye & interior root to clear exterior hull walls. */
   eyeForwardClearanceM: number;
   maxWingHalfSpanM?: number;
@@ -80,6 +81,7 @@ const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayout
     hasRoof: true,
     hasAftBulkhead: true,
     hasChartTable: true,
+    hasBridgeWings: false,
     palette: {
       deck: '#3b5748',
       lowerWall: '#5b3b22',
@@ -108,6 +110,7 @@ const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayout
     hasRoof: true,
     hasAftBulkhead: true,
     hasChartTable: true,
+    hasBridgeWings: true,
     palette: {
       deck: '#252a30',
       lowerWall: '#2c3238',
@@ -136,6 +139,7 @@ const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayout
     hasRoof: true,
     hasAftBulkhead: false,
     hasChartTable: true,
+    hasBridgeWings: false,
     palette: {
       deck: '#24292e',
       lowerWall: '#2d333a',
@@ -164,6 +168,7 @@ const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayout
     hasRoof: false,
     hasAftBulkhead: false,
     hasChartTable: false,
+    hasBridgeWings: false,
     palette: {
       deck: '#1e2124',
       lowerWall: '#4f565d',
@@ -192,6 +197,7 @@ const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayout
     hasRoof: false,
     hasAftBulkhead: false,
     hasChartTable: false,
+    hasBridgeWings: false,
     maxWingHalfSpanM: 1.55,
     palette: {
       deck: '#4d3e2d',
@@ -246,6 +252,9 @@ export function getPilothouseSpec(defId: string): PilothouseLayoutSpec {
 
 export function computeBridgeWingHalfSpanM(defId: string, beamM: number): number {
   const spec = getPilothouseSpec(defId);
+  if (!spec.hasBridgeWings) {
+    return Math.max(0.4, spec.cabinHalfW - 0.55);
+  }
   const raw = Math.max(beamM, 4) * 0.48 + 0.6;
   return spec.maxWingHalfSpanM !== undefined ? Math.min(raw, spec.maxWingHalfSpanM) : raw;
 }

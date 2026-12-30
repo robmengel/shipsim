@@ -15,7 +15,7 @@ flowchart LR
   Bridge --> UI["client/ui/* & client/helm/*"]
   Core --> Env["environment, bathymetry & hydro"]
   Core --> Ops["locks, berths, cargo, contracts & challenges"]
-  Core --> Nav["nav: Autopilot, RoutePlanner, Arpa, DepthSounderModel, VhfRadioModel"]
+  Core --> Nav["nav: Autopilot, RoutePlanner, Arpa, DepthSounderModel"]
   Core --> Phys["vessel, tugbarge, npc, mooring, damage & weapons"]
 ```
 
@@ -32,12 +32,12 @@ flowchart LR
 - **`packages/sim-core/src/`**
   - `shared/` — constants, units, types, events, worker/session messages, and CRDT logbook schema (`logbook.ts`).
   - `protocol/` — `SimSessionTransport.ts` and compact Little-Endian binary codec (`wire.ts`, `0x01..0x15`).
-  - `sim/` — `World.ts` plus subsystems: `bathymetry/`, `berths/`, `cargo/`, `challenges/`, `contracts/`, `core/`, `damage/`, `environment/`, `hydro/`, `locks/` (Soo, Chicago & Welland 8-lock / 11-chamber staircase), `mooring/`, `nav/` (`Autopilot.ts`, `RoutePlanner.ts`, `Arpa.ts`, `DepthSounderModel.ts`, `VhfRadioModel.ts`), `npc/`, `tugbarge/`, `vessel/`, `weapons/` (`TorpedoSystem.ts`), and `world/`.
+  - `sim/` — `World.ts` plus subsystems: `bathymetry/`, `berths/`, `cargo/`, `challenges/`, `contracts/`, `core/`, `damage/`, `environment/`, `hydro/`, `locks/` (Soo, Chicago & Welland 8-lock / 11-chamber staircase), `mooring/`, `nav/` (`Autopilot.ts`, `RoutePlanner.ts`, `Arpa.ts`, `DepthSounderModel.ts`), `npc/`, `tugbarge/`, `vessel/`, `weapons/` (`TorpedoSystem.ts`), and `world/`.
 - **`packages/server/src/`** — Authoritative Node 22 multiplayer runtime (`index.ts`, `Gateway.ts` with `PortalHandoffLease`, `ShardWorker.ts`, `InterestManager.ts`, `FsBathymetrySource.ts`).
 - **`packages/client/src/`**
   - `app/` — `Game.ts`, `SimBridge.ts`, `SessionStore.ts`, `LogbookStore.ts`, `LogTracker.ts`, `HttpBathymetrySource.ts`, `config.ts`.
   - `net/` & `offline/` — `WorkerSessionTransport.ts`, `WsSessionTransport.ts`, `SnapshotBuffer.ts`, `ClockSync.ts`, `SimWorker.ts`.
-  - `input/` & `helm/` — `Controls.ts`, `HelmConsole.ts`, `helmTheme.ts`, `controls/EngineTelegraph.ts`, and `instruments/` (`GyroTape.ts`, `RudderIndicator.ts`, `RadarPpi.ts`, `DepthSounder.ts`, `VhfRadio.ts`).
+  - `input/` & `helm/` — `Controls.ts`, `HelmConsole.ts`, `helmTheme.ts`, `controls/EngineTelegraph.ts`, and `instruments/` (`GyroTape.ts`, `RudderIndicator.ts`, `RadarPpi.ts`, `DepthSounder.ts`).
   - `audio/` — zero-asset Web Audio `AudioEngine.ts` and `HornSynthesizer.ts`.
   - `render/` — `SceneManager.ts`, `Renderer.ts`, `camera/`, `water/` (`Ocean.ts`, `WakeField.ts`, `WaveSpray.ts`), `sky/`, `terrain/`, `landmarks/`, `locks/`, `berths/`, `weapons/`, and `vessels/` (`NavLights.ts`, `SearchlightRig.ts`, fleet meshes).
   - `ui/` — `LandingPage.ts`, `Hud.ts`, `Menu.ts`, `ChartOverlay.ts`, `DockingHud.ts`, `LockHud.ts`, `ContractsModal.ts`, `LogbookModal.ts`, `ChallengeHud.ts`, `ReportCardModal.ts`, `ShipLabels.ts`, `swipeDismiss.ts`.
@@ -48,4 +48,4 @@ flowchart LR
 - **Seakeeping & wakes:** 16-component fetch-limited JONSWAP directional waves with lake/river sheltering, 11-station strip seakeeping (heave/pitch/roll), Kelvin/Mach wakes, interactive `WakeField` pre-pass, and inter-vessel wake wash.
 - **Hull girder & grounding:** Buoyancy-minus-weight integration along the hull vs. wave profile for hogging/sagging/slamming bending stress and midship breakup; multi-station keel grounding with impact energy, breach, and flooding.
 - **Mooring, locks, cargo & weapons:** Shared 4-line spring/breast mooring and fender contact (`MooringPhysics.ts`) powering berths and locks; continuous 60 Hz cargo hydrostatics (`Vessel.setContinuousLoad`); tug-barge rigid/pinned/hawser couplings; and submarine `KeyV` trim-submergence with Mk 14 torpedoes & sinking physics (`TorpedoSystem.ts`).
-- **Bridge navigation (`sim/nav/`):** Headless `HeadingAutopilot` (`STBY`/`HDG`/`TRACK`), `RoutePlanner` (waypoints, XTE/DTW/ETA, LOS steering, channel/contract auto-route), `Arpa` (CPA/TCPA/BCR/BCT & guard-ring tracking), `DepthSounderModel` (180-sample echogram history, bow forecast, UKC shoal alarm FSM), and `VhfRadioModel` (31 Great Lakes Calling-In Points, lock/ARPA/dockmaster/distress calls, dual-watch & PTT).
+- **Bridge navigation (`sim/nav/`):** Headless `HeadingAutopilot` (`STBY`/`HDG`/`TRACK`), `RoutePlanner` (waypoints, XTE/DTW/ETA, LOS steering, channel/contract auto-route), `Arpa` (CPA/TCPA/BCR/BCT & guard-ring tracking), and `DepthSounderModel` (180-sample echogram history, bow forecast, UKC shoal alarm FSM).

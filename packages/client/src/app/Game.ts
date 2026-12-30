@@ -22,14 +22,12 @@ import {
   EMPTY_ARPA_RESULT,
   EMPTY_ROUTE_GUIDANCE,
   EMPTY_SOUNDER_SNAPSHOT,
-  EMPTY_VHF_SNAPSHOT,
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
   FLAG_SUBMERGE,
   HeadingAutopilot,
   RECREATIONAL_NPC_VESSELS,
   RoutePlanner,
-  VhfRadioModel,
   buildChannelRouteWaypoints,
   collectArpaContacts,
   computeContractDispatchSpawn,
@@ -46,7 +44,6 @@ import {
   type ShareTargetRecord,
   type SounderSnapshot,
   type TimeOfDayId,
-  type VhfSnapshot,
 } from '@shipsim/sim-core';
 import { AudioEngine } from '../audio/AudioEngine';
 import type { NpcFleetEntry } from '@shipsim/sim-core/shared/messages';
@@ -161,10 +158,6 @@ export class Game {
   private readonly sounderModel = new DepthSounderModel();
   private lastShoalAlarmMs = -Infinity;
   private lastSounderSnap: SounderSnapshot = EMPTY_SOUNDER_SNAPSHOT;
-  private readonly vhfModel = new VhfRadioModel();
-  private lastPlayedVhfId = 0;
-  private lastCaptionVhfId = 0;
-  private lastVhfSnap: VhfSnapshot = EMPTY_VHF_SNAPSHOT;
   private readonly windshieldWeather = new WindshieldWeatherModel();
   private wiperMode: WiperMode = 'off';
   private lastBridgeMfdMs = -Infinity;
@@ -420,7 +413,6 @@ export class Game {
       onToggleHelm: () => this.helmConsole.toggle(),
       onToggleRadar: () => this.helmConsole.toggleTab('radar'),
       onToggleSounder: () => this.helmConsole.toggleTab('sounder'),
-      onToggleVhf: () => this.helmConsole.toggleTab('vhf'),
       onToggleAutopilot: () => this.toggleAutopilot(),
       onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
       onApDisengage: () => {
@@ -546,36 +538,6 @@ export class Game {
         onSounderClear: () => {
           this.sounderModel.clear();
           this.lastShoalAlarmMs = -Infinity;
-        },
-        onVhfSelectChannel: (ch) => {
-          this.audio.unlock();
-          this.vhfModel.setChannel(ch);
-        },
-        onVhfToggleDualWatch: () => {
-          this.vhfModel.toggleDualWatch();
-        },
-        onVhfToggleSquelchMute: () => {
-          this.vhfModel.toggleSquelchMute();
-        },
-        onVhfTransmitSecurity: () => {
-          this.audio.unlock();
-          this.vhfModel.transmitSecurityCall();
-        },
-        onVhfTransmitPassing: () => {
-          this.audio.unlock();
-          this.vhfModel.transmitPassingArrangement();
-        },
-        onVhfTransmitLockHail: () => {
-          this.audio.unlock();
-          this.vhfModel.transmitLockOrPortHail();
-        },
-        onVhfRequestWeather: () => {
-          this.audio.unlock();
-          this.vhfModel.requestWeatherBroadcast();
-        },
-        onVhfClearLog: () => {
-          this.vhfModel.clearLog();
-          this.hud.hideVhfCaption();
         },
       },
     );
@@ -764,7 +726,6 @@ export class Game {
         choiceId: this.currentChoice.id,
         isChallengeActive: this.activeChallenge !== null,
       });
-      this.vhfModel.onSimEvent(ev, this.bridge.latest?.simTime ?? 0, this.currentResolved.name);
     };
 
     if (this.logbookStore.getSyncKey()) {
@@ -819,7 +780,7 @@ export class Game {
               : 0;
       this.cameraRig.shiftOrigin(newE - seamless.oldE, seamless.oldN - newN, newSurfaceY - seamless.oldSurfaceY);
       this.routePlanner.resetLegAnchor();
-      this.vhfModel.onLakeTransition(spawn.lake);
+      // Preserve active route, radar, and sounder continuity across seamless transitions
     } else {
       this.autopilot?.disengage();
       if (restore?.route && restore.route.length > 0) {
@@ -831,13 +792,8 @@ export class Game {
       this.sounderModel.clear();
       this.lastShoalAlarmMs = -Infinity;
       this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-      this.vhfModel.reset(spawn.lake);
-      this.lastPlayedVhfId = 0;
-      this.lastCaptionVhfId = 0;
-      this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
       this.windshieldWeather.reset();
       this.lastBridgeMfdMs = -Infinity;
-      this.hud.hideVhfCaption();
       const savedPlayer = restore?.world.vessels[0];
       if (savedPlayer) {
         this.controls.setThrottle(savedPlayer.input.throttle);
@@ -1044,13 +1000,8 @@ export class Game {
     this.sounderModel.clear();
     this.lastShoalAlarmMs = -Infinity;
     this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-    this.vhfModel.reset(this.currentSpawn.lake);
-    this.lastPlayedVhfId = 0;
-    this.lastCaptionVhfId = 0;
-    this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
     this.windshieldWeather.reset();
     this.lastBridgeMfdMs = -Infinity;
-    this.hud.hideVhfCaption();
     this.helmConsole.resetRadarState();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
@@ -1092,13 +1043,8 @@ export class Game {
     this.sounderModel.clear();
     this.lastShoalAlarmMs = -Infinity;
     this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-    this.vhfModel.reset(spawn.lake);
-    this.lastPlayedVhfId = 0;
-    this.lastCaptionVhfId = 0;
-    this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
     this.windshieldWeather.reset();
     this.lastBridgeMfdMs = -Infinity;
-    this.hud.hideVhfCaption();
     this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -1142,9 +1088,6 @@ export class Game {
         break;
       case 'sounderToggle':
         this.helmConsole.toggleTab('sounder');
-        break;
-      case 'vhfToggle':
-        this.helmConsole.toggleTab('vhf');
         break;
       case 'autopilotToggle':
         this.toggleAutopilot();
@@ -1339,7 +1282,7 @@ export class Game {
     this.hud.showNotice(`Horizon stabilization: ${next ? 'ON' : 'OFF'}`, 2000);
   }
 
-  private focusPilothouseMfd(mfd: 'radar' | 'sounder' | 'ecdis' | 'vhf'): void {
+  private focusPilothouseMfd(mfd: 'radar' | 'sounder' | 'ecdis'): void {
     this.audio.unlock();
     this.audio.triggerBridgeDetentClick('switch');
     if (mfd === 'ecdis') {
@@ -1517,13 +1460,8 @@ export class Game {
       this.sounderModel.clear();
       this.lastShoalAlarmMs = -Infinity;
       this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-      this.vhfModel.reset(this.currentSpawn.lake);
-      this.lastPlayedVhfId = 0;
-      this.lastCaptionVhfId = 0;
-      this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
       this.windshieldWeather.reset();
       this.lastBridgeMfdMs = -Infinity;
-      this.hud.hideVhfCaption();
       this.controls.reset();
       this.cameraRig.resetTarget();
       this.chart.clearTrail();
@@ -1726,7 +1664,6 @@ export class Game {
         routeSnap,
         arpaResult: this.lastArpaResult,
         sounderSnap: this.lastSounderSnap,
-        vhfSnap: this.lastVhfSnap,
         weather: weatherState,
         nightFactor: world.atmosphere?.nightFactor ?? 0,
         maxRudderRad: this.currentResolved.maxRudder,
@@ -1906,37 +1843,6 @@ export class Game {
     }
     this.lastSounderSnap = sounderSnap;
 
-    const vhfTabVisible =
-      this.helmConsole.isOpen() && this.helmConsole.getActiveTab() === 'vhf';
-    let vhfSnap: VhfSnapshot = EMPTY_VHF_SNAPSHOT;
-    if (world && playerSnap) {
-      vhfSnap = this.vhfModel.update({
-        lake: this.currentSpawn.lake,
-        vesselName: this.currentResolved.name,
-        world,
-        player: playerSnap,
-        arpa: this.lastArpaResult,
-        geo: this.currentGeo,
-        realDt: dt,
-        tabVisible: vhfTabVisible,
-      });
-      if (vhfSnap.lastMessageId > this.lastPlayedVhfId) {
-        const newest = vhfSnap.messages[vhfSnap.messages.length - 1];
-        if (newest && !vhfSnap.squelchMuted && !world.paused) {
-          this.audio.triggerVhfSquelch(newest.priority, newest.fromSelf);
-        }
-        this.lastPlayedVhfId = vhfSnap.lastMessageId;
-      }
-      if (vhfSnap.lastMessageId > this.lastCaptionVhfId) {
-        const newest = vhfSnap.messages[vhfSnap.messages.length - 1];
-        if (newest && !newest.fromSelf && !vhfTabVisible) {
-          this.hud.showVhfCaption(newest);
-        }
-        this.lastCaptionVhfId = vhfSnap.lastMessageId;
-      }
-    }
-    this.lastVhfSnap = vhfSnap;
-
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs(), routeSnap);
     this.hud.syncAutopilotState(apSnap, routeSnap);
     this.hud.setRadarState(
@@ -1947,7 +1853,6 @@ export class Game {
       this.helmConsole.isOpen() && this.helmConsole.getActiveTab() === 'sounder',
       sounderSnap.alarmState,
     );
-    this.hud.setVhfState(vhfTabVisible, vhfSnap.unreadCount, vhfSnap.hasUrgentUnread);
     const look = this.cameraRig.getBridgeLookDeg();
     this.helmConsole.update({
       world,
@@ -1957,7 +1862,6 @@ export class Game {
       arpaResult: this.lastArpaResult,
       unackedDanger,
       sounderSnap,
-      vhfSnap,
       realDt: dt,
       cameraMode: this.cameraRig.mode,
       bridgeStation: look.station,
@@ -2078,13 +1982,8 @@ export class Game {
     this.sounderModel.clear();
     this.lastShoalAlarmMs = -Infinity;
     this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-    this.vhfModel.reset(this.currentSpawn.lake);
-    this.lastPlayedVhfId = 0;
-    this.lastCaptionVhfId = 0;
-    this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
     this.windshieldWeather.reset();
     this.lastBridgeMfdMs = -Infinity;
-    this.hud.hideVhfCaption();
     this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
@@ -2112,13 +2011,8 @@ export class Game {
     this.sounderModel.clear();
     this.lastShoalAlarmMs = -Infinity;
     this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-    this.vhfModel.reset(this.currentSpawn.lake);
-    this.lastPlayedVhfId = 0;
-    this.lastCaptionVhfId = 0;
-    this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
     this.windshieldWeather.reset();
     this.lastBridgeMfdMs = -Infinity;
-    this.hud.hideVhfCaption();
     this.controls.reset();
     if (spec.spawn.initialThrottle !== undefined) {
       this.controls.setThrottle(spec.spawn.initialThrottle);
@@ -2186,13 +2080,8 @@ export class Game {
     this.sounderModel.clear();
     this.lastShoalAlarmMs = -Infinity;
     this.lastSounderSnap = EMPTY_SOUNDER_SNAPSHOT;
-    this.vhfModel.reset(spec.lake);
-    this.lastPlayedVhfId = 0;
-    this.lastCaptionVhfId = 0;
-    this.lastVhfSnap = EMPTY_VHF_SNAPSHOT;
     this.windshieldWeather.reset();
     this.lastBridgeMfdMs = -Infinity;
-    this.hud.hideVhfCaption();
     this.manualArpaIds.clear();
     this.ackedDangerIds.clear();
     this.lastArpaResult = EMPTY_ARPA_RESULT;
