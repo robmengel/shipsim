@@ -367,7 +367,7 @@ describe('recreational harbors: narrowed docks, moored boats, and weather-gated 
     const w = new World('stclair', stDf, 'calm', 20261207);
     w.spawnVessel('player', fitz.vessel!, { lat: stSpawn.lat, lon: stSpawn.lon, headingDeg: stSpawn.headingDeg });
     w.spawnNpcFleet(fitz.choiceId, fleet);
-    expect(w.npcManager.agentCount).toBe(fleet.length - 1);
+    expect(w.npcManager.agentCount).toBe(fleet.filter((f) => f.tugBarge?.coupling !== 'hawser').length - 1);
     expect(w.npcManager.recreationalAgentCount).toBe(6);
 
     // Calm -> Moderate: 4 seaworthy recreational NPCs
