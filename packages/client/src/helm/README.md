@@ -1,4 +1,4 @@
-# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9D`)
+# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9E`)
 
 Modular bridge helm controls and electronic navigation instruments mounted over the simulation HUD.
 
@@ -25,5 +25,7 @@ Modular bridge helm controls and electronic navigation instruments mounted over 
 - `instruments/DepthSounder.ts`: high-DPI scrolling echogram canvas (78% seabed history, 22% ahead-of-bow forecast) with static draft, dynamic squat keel, and UKC alarm floor lines, `DEPTH` / `UKC` / `DRAFT` / `SQUAT` / `AHEAD MIN` telemetry, and `RNG` / `ALM ±` / `ACK` / `CLR` controls.
 - `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `DEPTH` tab (`Y`), shoal alarm badge, coupled-barge worst-UKC aggregation, and descending two-tone chime with `ACK` silencing.
 
-## Planned (`9E`)
-- `9E`: Automated VHF marine radio & Great Lakes security calls.
+## Shipped (`9E`)
+- `@shipsim/sim-core` `VhfRadioModel.ts` (`packages/sim-core/src/sim/nav/VhfRadioModel.ts`): headless automated Great Lakes VHF marine radio covering 31 Calling-In Points, bridges, straits, and harbors across all 8 regions, lock phase/fit calls, ARPA Ch 13 passing arrangements, harbor dockmaster calls, grounding Pan-Pan, fog/gale advisories, `SimEvent` integration, dual-watch filtering, and manual PTT transmits.
+- `instruments/VhfRadio.ts`: channel LCD with `DW` / `RX` / `TX` indicators, nearest CIP readout, scrollable transcript log, 6-channel keypad (`CH 16/13/14/12/10/WX`), `DW` / `SQL` / `CLR`, and 2×2 quick-transmit PTT buttons.
+- `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `VHF` tab (`Shift+V`), unread/urgent badges, clickable top-center live VHF caption pill, procedural squelch burst with roger/DSC/distress cues, and log preservation across seamless inter-lake transitions.

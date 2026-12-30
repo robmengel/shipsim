@@ -568,6 +568,59 @@ export class AudioEngine {
     }
   }
 
+  /** Procedural marine VHF radio squelch burst and DSC/roger cue. */
+  triggerVhfSquelch(
+    priority: 'routine' | 'security' | 'urgent' | 'distress',
+    fromSelf: boolean,
+  ): void {
+    if (!this.ctx || !this.simMasterGain || !this.whiteNoiseBuf || this.hiddenMuted) return;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1450;
+    bp.Q.value = 2.6;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(0.042, now + 0.008);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.simMasterGain);
+    src.start(now);
+    src.stop(now + 0.072);
+
+    const scheduleTone = (offset: number, freq: number, dur: number, peak: number) => {
+      const t0 = now + offset;
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + 0.008);
+      g.gain.setValueAtTime(peak, Math.max(t0 + 0.012, t0 + dur - 0.014));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(this.simMasterGain!);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.008);
+    };
+
+    if (fromSelf) {
+      scheduleTone(0.055, 1050, 0.045, 0.045);
+    } else if (priority === 'security' || priority === 'urgent') {
+      scheduleTone(0.05, 1300, 0.065, 0.055);
+      scheduleTone(0.125, 1700, 0.065, 0.055);
+    } else if (priority === 'distress') {
+      scheduleTone(0.05, 1300, 0.08, 0.075);
+      scheduleTone(0.14, 2100, 0.08, 0.075);
+      scheduleTone(0.23, 1300, 0.08, 0.075);
+      scheduleTone(0.32, 2100, 0.08, 0.075);
+    }
+  }
+
   update(u: AudioUpdateInput): void {
     this.horns?.stepSalute(u.realDt);
 

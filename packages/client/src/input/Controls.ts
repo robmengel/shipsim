@@ -37,6 +37,7 @@ export type UiAction =
   | 'helmConsole'
   | 'radarToggle'
   | 'sounderToggle'
+  | 'vhfToggle'
   | 'autopilotToggle'
   | 'autopilotTrack'
   | 'apHeadingLeft'
@@ -206,6 +207,10 @@ export class Controls {
       }
       if (code === 'KeyN') {
         this.onAction('radarToggle');
+        return;
+      }
+      if (code === 'KeyV') {
+        this.onAction('vhfToggle');
         return;
       }
     }
