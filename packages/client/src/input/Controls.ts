@@ -36,6 +36,7 @@ export type UiAction =
   | 'fireTorpedoStern'
   | 'helmConsole'
   | 'autopilotToggle'
+  | 'autopilotTrack'
   | 'apHeadingLeft'
   | 'apHeadingRight'
   | 'apHeadingLeftBig'
@@ -194,6 +195,10 @@ export class Controls {
       }
       if (code === 'Period') {
         this.onAction('apHeadingRightBig');
+        return;
+      }
+      if (code === 'KeyO') {
+        this.onAction('autopilotTrack');
         return;
       }
     }

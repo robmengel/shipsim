@@ -38,6 +38,18 @@ export {
   type AutopilotVesselProfile,
 } from './sim/nav/Autopilot';
 export {
+  EMPTY_ROUTE_GUIDANCE,
+  METERS_PER_NM,
+  RoutePlanner,
+  buildChannelRouteWaypoints,
+  formatEtaShort,
+  type RouteGuidanceInput,
+  type RouteGuidanceSnapshot,
+  type RouteLegMetrics,
+  type RouteWaypoint,
+  type SerializedRouteWaypoint,
+} from './sim/nav/RoutePlanner';
+export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,
   WELLAND_LOCK_IDS,

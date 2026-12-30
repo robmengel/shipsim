@@ -5,6 +5,7 @@ import type { UiAction } from '../input/Controls';
 import type { SaluteId } from '../audio/HornSynthesizer';
 import { getCommoditySpec } from '@shipsim/sim-core';
 import type { AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
+import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { TorpedoStatusSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -150,7 +151,7 @@ V        submerge / surface (submarine)
 T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
-N helm   O autopilot   ,/. AP hdg (±1° / Shift ±10°)
+N helm   O/Shift+O autopilot HDG/TRACK   ,/. AP hdg (±1° / Shift ±10°)
 1/2/3 bridge wings (in bridge cam) · drag to look
 K contracts  J logbook  M moor / chart  Tab map
 -/= zoom · R reset · ?/H hide help · drag to orbit`;
@@ -541,7 +542,7 @@ export class Hud {
     this.blEl.style.display = hidden ? 'none' : '';
   }
 
-  syncAutopilotState(ap: AutopilotSnapshot): void {
+  syncAutopilotState(ap: AutopilotSnapshot, routeSnap?: RouteGuidanceSnapshot): void {
     const engaged = ap.mode !== 'stby';
     this.apCompactBtn.classList.toggle('ap-active', engaged);
     this.apBar.classList.toggle('show', engaged);
@@ -549,7 +550,11 @@ export class Hud {
     const hdg = String(Math.round(ap.targetHeadingDeg) % 360).padStart(3, '0');
     const status =
       ap.status === 'low_speed' ? ' · LOW' : ap.status === 'astern' ? ' · AST' : '';
-    const txt = `AP ${ap.mode.toUpperCase()} ${hdg}°${status}`;
+    const trkTag =
+      ap.mode === 'track' && routeSnap?.active
+        ? ` · W${routeSnap.activeIndex + 1}/${routeSnap.waypointCount} · ${routeSnap.distToWptNm.toFixed(1)}nm`
+        : '';
+    const txt = `AP ${ap.mode.toUpperCase()} ${hdg}°${trkTag}${status}`;
     if (txt !== this.lastApBarText) {
       this.lastApBarText = txt;
       this.apBarLbl.textContent = txt;
@@ -656,7 +661,13 @@ export class Hud {
     this.torpSternBtn.disabled = (status.sternReady <= 0 && !sternReload) || status.sternCooldownS > 0.05;
   }
 
-  update(world: WorldSnapshot | null, v: VesselSnapshot | undefined, cameraMode: string, pingMs = 0): void {
+  update(
+    world: WorldSnapshot | null,
+    v: VesselSnapshot | undefined,
+    cameraMode: string,
+    pingMs = 0,
+    routeSnap?: RouteGuidanceSnapshot,
+  ): void {
     if (!world || !v) return;
     this.lastUpdateArgs = { world, v, cameraMode, pingMs };
 
@@ -819,6 +830,10 @@ export class Hud {
           }
         }
 
+        const routeRow = routeSnap?.active
+          ? `<div class="row"><span class="lbl">ROUTE</span><span style="color:#ff9ce9">W${routeSnap.activeIndex + 1}/${routeSnap.waypointCount} · ${routeSnap.distToWptNm.toFixed(1)}nm · XTE ${Math.abs(routeSnap.xteM).toFixed(0)}m${routeSnap.xteM >= 0 ? 'R' : 'L'} · ${formatEtaShort(routeSnap.eteTotalS)}</span></div>`
+          : '';
+
         const navHtml = `
       <div class="row"><span class="lbl">SOG</span><span class="big">${msToKn(v.sog).toFixed(1)} kn</span></div>
       <div class="row"><span class="lbl">HDG</span><span class="big">${fmtDeg(v.heading)}</span></div>
@@ -833,6 +848,7 @@ export class Hud {
       <div class="row"><span class="lbl">STRESS</span><span>${stressStr}</span></div>
       ${couplingRow}
       ${contractRow}
+      ${routeRow}
       ${torpRows}
       <div class="row"><span class="lbl">HULL</span><span>${hullStr}</span></div>
       <div class="row"><span class="lbl">POS</span><span>${fmtLat(v.lat)} ${fmtLon(v.lon)}</span></div>`;

@@ -1,6 +1,14 @@
 // 2D nautical chart minimap + expandable desktop Lake View modal with depth-contour shading,
 // shipping channel, wake trail, full-lake AIS contacts, and clickable vessel roster.
 
+import {
+  EMPTY_ROUTE_GUIDANCE,
+  METERS_PER_NM,
+  formatEtaShort,
+  type AutopilotMode,
+  type RouteGuidanceSnapshot,
+  type RouteWaypoint,
+} from '@shipsim/sim-core';
 import type {
   ActiveContractState,
   AisContactSnapshot,
@@ -83,10 +91,21 @@ function isBargeId(id: string): boolean {
   return id === 'player-barge' || id.endsWith('-barge') || id.endsWith(':barge');
 }
 
+export interface ChartRouteCallbacks {
+  onAddWaypoint: (lat: number, lon: number) => void;
+  onMoveWaypoint: (index: number, lat: number, lon: number) => void;
+  onRemoveWaypoint: (index: number) => void;
+  onSelectWaypoint: (index: number) => void;
+  onReverseRoute: () => void;
+  onClearRoute: () => void;
+  onAutoRouteContract: () => void;
+  onAutoRouteChannel: () => void;
+  onEngageTrack: () => void;
+}
+
 const COMPACT_RANGES_KM = [0.8, 2, 5, 12, 28];
 const EXPANDED_PRESETS_KM = [2, 5, 12, 28, 60, 150] as const;
 const SIZE_PX = 176;
-const METERS_PER_NM = 1852;
 const DESKTOP_MIN_WIDTH = 681;
 
 const MODAL_CSS = `
@@ -102,8 +121,29 @@ const MODAL_CSS = `
 .chart-modal-map{flex:1;min-width:0;position:relative;background:#0d2a36;overflow:hidden}
 .chart-modal-canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
 .chart-modal-canvas.dragging{cursor:grabbing}
-.chart-modal-side{width:244px;flex-shrink:0;border-left:1px solid rgba(140,196,232,.18);display:flex;flex-direction:column;background:rgba(6,16,25,.72)}
-.chart-roster-head{padding:8px 10px;border-bottom:1px solid rgba(140,196,232,.14);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#9fc3dc;display:flex;justify-content:space-between;align-items:center}
+.chart-modal-canvas.plotting{cursor:crosshair}
+.chart-modal-side{width:258px;flex-shrink:0;border-left:1px solid rgba(140,196,232,.18);display:flex;flex-direction:column;background:rgba(6,16,25,.72)}
+.chart-side-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:6px;border-bottom:1px solid rgba(140,196,232,.16);flex-shrink:0}
+.chart-side-tab{padding:5px 6px;border-radius:5px;border:1px solid rgba(140,196,232,.2);background:rgba(12,27,40,.72);color:#9bbbd0;font:inherit;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;cursor:pointer}
+.chart-side-tab.active{background:rgba(63,167,224,.28);border-color:rgba(140,210,250,.65);color:#fff}
+.chart-side-pane{flex:1;min-height:0;display:none;flex-direction:column}
+.chart-side-pane.active{display:flex}
+.chart-roster-head{padding:6px 10px;border-bottom:1px solid rgba(140,196,232,.14);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#9fc3dc;display:flex;justify-content:space-between;align-items:center}
+.chart-route-sum{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;padding:7px 9px;border-bottom:1px solid rgba(140,196,232,.14);font-size:10.5px;background:rgba(10,24,36,.72)}
+.chart-route-kv{display:flex;justify-content:space-between;gap:4px}
+.chart-route-k{color:#7da4be}
+.chart-route-v{color:#eef6fb;font-weight:700}
+.chart-route-actions{display:flex;flex-wrap:wrap;gap:4px;padding:7px 8px;border-bottom:1px solid rgba(140,196,232,.14)}
+.chart-route-actions .btn{flex:1 1 auto;min-width:56px;text-align:center}
+.chart-route-actions .btn.track-on{background:rgba(28,120,76,.56);border-color:rgba(94,224,138,.82);color:#e9fff2}
+.chart-route-hint{font-size:10px;color:#8bb0c8;padding:4px 9px;border-bottom:1px solid rgba(140,196,232,.1);background:rgba(16,32,48,.5)}
+.chart-wp-row{display:flex;align-items:center;gap:5px;padding:5px 7px;border-radius:6px;border:1px solid rgba(140,196,232,.14);background:rgba(12,27,40,.72);color:inherit}
+.chart-wp-row.active{border-color:rgba(255,210,87,.8);background:rgba(48,36,16,.65)}
+.chart-wp-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:0}
+.chart-wp-top{font-size:11px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chart-wp-sub{font-size:10px;color:#9bbbd0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chart-wp-del{flex-shrink:0;width:22px;height:22px;border-radius:4px;border:1px solid rgba(255,107,99,.38);background:rgba(60,18,18,.7);color:#ff9b95;font:inherit;font-size:12px;line-height:1;cursor:pointer}
+.chart-wp-del:hover{background:rgba(130,30,28,.85);color:#fff}
 .chart-roster-sub{font-size:10px;font-weight:500;color:#7da4be;text-transform:none;letter-spacing:0}
 .chart-roster-list{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:4px}
 .chart-roster-sec{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:#7ca1ba;padding:4px 4px 2px}
@@ -132,9 +172,24 @@ export class ChartOverlay {
   private readonly modalCanvas: HTMLCanvasElement;
   private readonly modalCtx: CanvasRenderingContext2D;
   private readonly presetBtns = new Map<string, HTMLButtonElement>();
+  private readonly plotBtn: HTMLButtonElement;
   private readonly centerBtn: HTMLButtonElement;
+  private readonly shipsTabBtn: HTMLButtonElement;
+  private readonly routeTabBtn: HTMLButtonElement;
+  private readonly shipsPane: HTMLDivElement;
+  private readonly routePane: HTMLDivElement;
   private readonly rosterCountEl: HTMLSpanElement;
   private readonly rosterList: HTMLDivElement;
+  private readonly routeSumDtw: HTMLSpanElement;
+  private readonly routeSumRem: HTMLSpanElement;
+  private readonly routeSumXte: HTMLSpanElement;
+  private readonly routeSumEta: HTMLSpanElement;
+  private readonly routePlotBtn: HTMLButtonElement;
+  private readonly routeTrackBtn: HTMLButtonElement;
+  private readonly routeChannelBtn: HTMLButtonElement;
+  private readonly routeContractBtn: HTMLButtonElement;
+  private readonly routeHintEl: HTMLDivElement;
+  private readonly routeList: HTMLDivElement;
 
   private chartBitmap: HTMLCanvasElement | null = null;
   private chartBitmapDirty = false;
@@ -178,6 +233,19 @@ export class ChartOverlay {
   private lastWorld: WorldSnapshot | undefined;
   private lastRosterRenderMs = 0;
   private lastRosterSig = '';
+  private lastRouteListSig = '';
+  private routeCb: ChartRouteCallbacks | null = null;
+  private routeWaypoints: readonly RouteWaypoint[] = [];
+  private routeGuidance: RouteGuidanceSnapshot = EMPTY_ROUTE_GUIDANCE;
+  private apMode: AutopilotMode = 'stby';
+  private hasChannelRoute = false;
+  private hasContractRouteTarget = false;
+  private sideTab: 'ships' | 'route' = 'ships';
+  private plotMode = false;
+  private lastModalView: { centerE: number; centerN: number; pxPerM: number; cssW: number; cssH: number } | null = null;
+  private dragWaypointIdx: number | null = null;
+  private pointerDownPx: { x: number; y: number; button: number } | null = null;
+  private pointerMoved = false;
 
   constructor(parent: HTMLElement) {
     if (!document.getElementById('chart-modal-style')) {
@@ -302,6 +370,8 @@ export class ChartOverlay {
       },
       'full',
     );
+    this.plotBtn = makeToolBtn('Plot', () => this.togglePlotMode());
+    this.plotBtn.title = 'Toggle click-to-plot ECDIS waypoints (drag to move, right-click to delete)';
     this.centerBtn = makeToolBtn('Center', () => {
       this.followPlayer = true;
       this.selectedContactId = null;
@@ -328,6 +398,30 @@ export class ChartOverlay {
 
     const side = document.createElement('div');
     side.className = 'chart-modal-side';
+
+    const sideTabs = document.createElement('div');
+    sideTabs.className = 'chart-side-tabs';
+    this.shipsTabBtn = document.createElement('button');
+    this.shipsTabBtn.type = 'button';
+    this.shipsTabBtn.className = 'chart-side-tab active';
+    this.shipsTabBtn.textContent = 'Ships';
+    this.shipsTabBtn.addEventListener('click', () => {
+      this.shipsTabBtn.blur();
+      this.setSideTab('ships');
+    });
+    this.routeTabBtn = document.createElement('button');
+    this.routeTabBtn.type = 'button';
+    this.routeTabBtn.className = 'chart-side-tab';
+    this.routeTabBtn.textContent = 'Route (0)';
+    this.routeTabBtn.addEventListener('click', () => {
+      this.routeTabBtn.blur();
+      this.setSideTab('route');
+    });
+    sideTabs.append(this.shipsTabBtn, this.routeTabBtn);
+    side.appendChild(sideTabs);
+
+    this.shipsPane = document.createElement('div');
+    this.shipsPane.className = 'chart-side-pane active';
     const rHead = document.createElement('div');
     rHead.className = 'chart-roster-head';
     const rTitle = document.createElement('span');
@@ -336,7 +430,7 @@ export class ChartOverlay {
     this.rosterCountEl.className = 'chart-roster-sub';
     rHead.appendChild(rTitle);
     rHead.appendChild(this.rosterCountEl);
-    side.appendChild(rHead);
+    this.shipsPane.appendChild(rHead);
 
     this.rosterList = document.createElement('div');
     this.rosterList.className = 'chart-roster-list';
@@ -346,7 +440,93 @@ export class ChartOverlay {
       if (!id) return;
       this.focusContact(id);
     });
-    side.appendChild(this.rosterList);
+    this.shipsPane.appendChild(this.rosterList);
+    side.appendChild(this.shipsPane);
+
+    this.routePane = document.createElement('div');
+    this.routePane.className = 'chart-side-pane';
+
+    const sum = document.createElement('div');
+    sum.className = 'chart-route-sum';
+    const makeKv = (lbl: string): HTMLSpanElement => {
+      const kv = document.createElement('div');
+      kv.className = 'chart-route-kv';
+      const k = document.createElement('span');
+      k.className = 'chart-route-k';
+      k.textContent = lbl;
+      const val = document.createElement('span');
+      val.className = 'chart-route-v';
+      val.textContent = '--';
+      kv.append(k, val);
+      sum.appendChild(kv);
+      return val;
+    };
+    this.routeSumDtw = makeKv('DTW');
+    this.routeSumRem = makeKv('REM');
+    this.routeSumXte = makeKv('XTE');
+    this.routeSumEta = makeKv('ETA');
+    this.routePane.appendChild(sum);
+
+    const rActions = document.createElement('div');
+    rActions.className = 'chart-route-actions';
+    const makeRAct = (txt: string, fn: () => void, title = ''): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-mini';
+      b.textContent = txt;
+      if (title) b.title = title;
+      b.addEventListener('click', () => {
+        b.blur();
+        fn();
+      });
+      rActions.appendChild(b);
+      return b;
+    };
+    this.routePlotBtn = makeRAct('Plot', () => this.togglePlotMode(), 'Click map to add waypoints');
+    this.routeTrackBtn = makeRAct('TRACK AP', () => this.routeCb?.onEngageTrack(), 'Engage TRACK autopilot (Shift+O)');
+    this.routeChannelBtn = makeRAct('Channel', () => this.routeCb?.onAutoRouteChannel(), 'Auto-route along lake shipping channel');
+    this.routeChannelBtn.style.display = 'none';
+    this.routeContractBtn = makeRAct('Contract', () => this.routeCb?.onAutoRouteContract(), 'Auto-route to active contract berth');
+    this.routeContractBtn.style.display = 'none';
+    makeRAct('Rev', () => this.routeCb?.onReverseRoute(), 'Reverse route order');
+    makeRAct('Clear', () => this.routeCb?.onClearRoute(), 'Clear all waypoints');
+    this.routePane.appendChild(rActions);
+
+    this.routeHintEl = document.createElement('div');
+    this.routeHintEl.className = 'chart-route-hint';
+    this.routeHintEl.textContent = 'Enable Plot to click waypoints, drag to move, right-click to delete.';
+    this.routePane.appendChild(this.routeHintEl);
+
+    this.routeList = document.createElement('div');
+    this.routeList.className = 'chart-roster-list';
+    this.routeList.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const delBtn = target?.closest<HTMLElement>('.chart-wp-del');
+      if (delBtn?.dataset.wpIdx !== undefined) {
+        const idx = Number(delBtn.dataset.wpIdx);
+        if (Number.isInteger(idx)) this.routeCb?.onRemoveWaypoint(idx);
+        return;
+      }
+      const mainBtn = target?.closest<HTMLElement>('.chart-wp-main');
+      if (mainBtn?.dataset.wpIdx !== undefined) {
+        const idx = Number(mainBtn.dataset.wpIdx);
+        if (Number.isInteger(idx)) {
+          this.routeCb?.onSelectWaypoint(idx);
+          const wp = this.routeWaypoints[idx];
+          if (wp && this.geo) {
+            const [eM, nM] = this.geo.toLocal(wp);
+            this.followPlayer = false;
+            this.fullLakeMode = false;
+            this.panEast = eM;
+            this.panNorth = nM;
+            this.syncPresetButtons();
+          }
+        }
+      }
+    });
+    this.routePane.appendChild(this.routeList);
+    side.appendChild(this.routePane);
+
     body.appendChild(side);
 
     modal.appendChild(body);
@@ -388,7 +568,21 @@ export class ChartOverlay {
     this.modalCanvas.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const rect = this.modalCanvas.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      this.pointerDownPx = { x: localX, y: localY, button: e.button };
+      this.pointerMoved = false;
       this.modalCanvas.setPointerCapture(e.pointerId);
+
+      if (this.plotMode && e.button === 0) {
+        const hitIdx = this.findHitWaypoint(localX, localY, 12);
+        if (hitIdx !== null) {
+          this.dragWaypointIdx = hitIdx;
+          return;
+        }
+      }
+
       if (this.fullLakeMode) {
         const full = this.computeFullLakeView(this.modalCanvasWrap.clientWidth || 640, this.modalCanvasWrap.clientHeight || 520);
         this.panEast = full.centerE;
@@ -399,17 +593,41 @@ export class ChartOverlay {
         this.panEast = this.lastPlayer.east;
         this.panNorth = this.lastPlayer.north;
       }
-      this.followPlayer = false;
       this.dragging = true;
       this.dragLastX = e.clientX;
       this.dragLastY = e.clientY;
       this.modalCanvas.classList.add('dragging');
+      if (!this.plotMode) {
+        this.followPlayer = false;
+      }
       this.syncPresetButtons();
     });
 
     this.modalCanvas.addEventListener('pointermove', (e) => {
       const rect = this.modalCanvas.getBoundingClientRect();
-      this.hoverPx = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      this.hoverPx = { x: localX, y: localY };
+
+      if (this.dragWaypointIdx !== null && this.geo) {
+        const local = this.pxToLocal(localX, localY);
+        if (local) {
+          const { lat, lon } = this.geo.toLatLon(local[0], local[1]);
+          this.routeCb?.onMoveWaypoint(this.dragWaypointIdx, lat, lon);
+        }
+        return;
+      }
+
+      if (this.pointerDownPx && !this.pointerMoved) {
+        if (Math.hypot(localX - this.pointerDownPx.x, localY - this.pointerDownPx.y) > 5) {
+          this.pointerMoved = true;
+          if (this.dragging) {
+            this.followPlayer = false;
+            this.syncPresetButtons();
+          }
+        }
+      }
+
       if (!this.dragging) return;
       const dx = e.clientX - this.dragLastX;
       const dy = e.clientY - this.dragLastY;
@@ -425,13 +643,46 @@ export class ChartOverlay {
       if (this.modalCanvas.hasPointerCapture(e.pointerId)) {
         this.modalCanvas.releasePointerCapture(e.pointerId);
       }
+      if (this.dragWaypointIdx !== null) {
+        this.dragWaypointIdx = null;
+        this.pointerDownPx = null;
+        return;
+      }
+      const wasClick =
+        e.type === 'pointerup' &&
+        this.plotMode &&
+        !this.pointerMoved &&
+        this.pointerDownPx?.button === 0;
+      const rect = this.modalCanvas.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
+
       this.dragging = false;
+      this.pointerDownPx = null;
       this.modalCanvas.classList.remove('dragging');
+
+      if (wasClick && this.geo) {
+        const local = this.pxToLocal(clickX, clickY);
+        if (local) {
+          const { lat, lon } = this.geo.toLatLon(local[0], local[1]);
+          this.routeCb?.onAddWaypoint(lat, lon);
+        }
+      }
     };
     this.modalCanvas.addEventListener('pointerup', stopDrag);
     this.modalCanvas.addEventListener('pointercancel', stopDrag);
     this.modalCanvas.addEventListener('pointerleave', () => {
       this.hoverPx = null;
+    });
+    this.modalCanvas.addEventListener('contextmenu', (e) => {
+      if (!this.plotMode) return;
+      const rect = this.modalCanvas.getBoundingClientRect();
+      const hit = this.findHitWaypoint(e.clientX - rect.left, e.clientY - rect.top, 12);
+      if (hit !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.routeCb?.onRemoveWaypoint(hit);
+      }
     });
 
     window.addEventListener('keydown', (e) => {
@@ -472,7 +723,83 @@ export class ChartOverlay {
       btn.classList.toggle('active', active);
     }
     this.centerBtn.classList.toggle('active', this.followPlayer && !this.fullLakeMode);
+    this.plotBtn.classList.toggle('active', this.plotMode);
+    this.routePlotBtn.classList.toggle('active', this.plotMode);
+    this.modalCanvas.classList.toggle('plotting', this.plotMode);
     this.expandBtn.textContent = this.expanded ? '⤡' : '⤢';
+  }
+
+  private setSideTab(tab: 'ships' | 'route'): void {
+    this.sideTab = tab;
+    this.shipsTabBtn.classList.toggle('active', tab === 'ships');
+    this.routeTabBtn.classList.toggle('active', tab === 'route');
+    this.shipsPane.classList.toggle('active', tab === 'ships');
+    this.routePane.classList.toggle('active', tab === 'route');
+    if (tab === 'route') this.updateRoutePanel();
+  }
+
+  private togglePlotMode(force?: boolean): void {
+    const next = force ?? !this.plotMode;
+    this.plotMode = next;
+    if (next) this.setSideTab('route');
+    this.routeHintEl.textContent = next
+      ? 'Plot ON — click map to add, drag WPT to move, right-click to remove.'
+      : 'Enable Plot to click waypoints, drag to move, right-click to delete.';
+    this.syncPresetButtons();
+  }
+
+  private pxToLocal(px: number, py: number): [number, number] | null {
+    const v = this.lastModalView;
+    if (!v || v.pxPerM <= 0) return null;
+    return [
+      v.centerE + (px - v.cssW * 0.5) / v.pxPerM,
+      v.centerN - (py - v.cssH * 0.5) / v.pxPerM,
+    ];
+  }
+
+  private findHitWaypoint(px: number, py: number, radiusPx = 12): number | null {
+    const v = this.lastModalView;
+    if (!v || !this.geo || this.routeWaypoints.length === 0) return null;
+    let bestIdx: number | null = null;
+    let bestD2 = radiusPx * radiusPx;
+    for (let i = 0; i < this.routeWaypoints.length; i++) {
+      const [e, n] = this.geo.toLocal(this.routeWaypoints[i]!);
+      const wx = (e - v.centerE) * v.pxPerM + v.cssW * 0.5;
+      const wy = (v.centerN - n) * v.pxPerM + v.cssH * 0.5;
+      const d2 = (wx - px) ** 2 + (wy - py) ** 2;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  setRouteCallbacks(cb: ChartRouteCallbacks): void {
+    this.routeCb = cb;
+  }
+
+  setRouteState(
+    waypoints: readonly RouteWaypoint[],
+    guidance: RouteGuidanceSnapshot,
+    apMode: AutopilotMode,
+    opts?: { hasChannel?: boolean; hasContractTarget?: boolean },
+  ): void {
+    this.routeWaypoints = waypoints;
+    this.routeGuidance = guidance;
+    this.apMode = apMode;
+    if (opts?.hasChannel !== undefined) this.hasChannelRoute = opts.hasChannel;
+    if (opts?.hasContractTarget !== undefined) this.hasContractRouteTarget = opts.hasContractTarget;
+    this.routeTabBtn.textContent = `Route (${waypoints.length})`;
+    if (this.expanded) {
+      this.updateRoutePanel();
+    }
+  }
+
+  openRoutePlanner(): void {
+    this.setExpanded(true);
+    this.setSideTab('route');
+    this.togglePlotMode(true);
   }
 
   setVesselDefs(defs: ReadonlyMap<string, VesselDefinition>): void {
@@ -941,6 +1268,10 @@ export class ChartOverlay {
       this.panNorth = centerN;
     }
 
+    const minDim = Math.min(cssW, cssH);
+    const pxPerM = minDim / (rangeKm * 1000);
+    this.lastModalView = { centerE, centerN, pxPerM, cssW, cssH };
+
     this.renderChart(this.modalCtx, cssW, cssH, centerE, centerN, rangeKm, v, world, contacts, true);
     this.modalCtx.restore();
 
@@ -948,6 +1279,7 @@ export class ChartOverlay {
     if (now - this.lastRosterRenderMs >= 450) {
       this.lastRosterRenderMs = now;
       this.updateRoster(v, contacts);
+      if (this.sideTab === 'route') this.updateRoutePanel();
     }
   }
 
@@ -1152,6 +1484,9 @@ export class ChartOverlay {
       ctx.stroke();
       ctx.restore();
     }
+
+    // ECDIS-lite planned route & active LOS steering vector
+    this.drawRouteOverlay(ctx, canvasW, canvasH, v, toPx, pxPerM, expanded);
 
     // Active hawser towlines (player & NPC)
     for (const hawser of world?.couplings ?? []) {
@@ -1556,6 +1891,247 @@ export class ChartOverlay {
     if (html !== this.lastRosterSig) {
       this.lastRosterSig = html;
       this.rosterList.innerHTML = html;
+    }
+  }
+
+  private drawRouteOverlay(
+    ctx: CanvasRenderingContext2D,
+    canvasW: number,
+    canvasH: number,
+    v: VesselSnapshot,
+    toPx: (east: number, north: number) => [number, number],
+    pxPerM: number,
+    expanded: boolean,
+  ): void {
+    const geo = this.geo;
+    if (!geo) return;
+    const wps = this.routeWaypoints;
+
+    if (wps.length > 0) {
+      const localPts = wps.map((w) => geo.toLocal(w));
+      const g = this.routeGuidance;
+      const activeIdx = g.completed ? wps.length : g.activeIndex;
+
+      ctx.save();
+      // Completed legs
+      if (activeIdx >= 2) {
+        ctx.strokeStyle = 'rgba(190, 120, 175, 0.45)';
+        ctx.lineWidth = expanded ? 1.8 : 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        for (let i = 0; i < Math.min(activeIdx, localPts.length); i++) {
+          const [px, py] = toPx(localPts[i]![0], localPts[i]![1]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Upcoming legs
+      if (activeIdx + 1 < localPts.length) {
+        ctx.strokeStyle = '#e44bb8';
+        ctx.lineWidth = expanded ? 2.2 : 1.5;
+        ctx.beginPath();
+        const startI = Math.max(0, activeIdx);
+        for (let i = startI; i < localPts.length; i++) {
+          const [px, py] = toPx(localPts[i]![0], localPts[i]![1]);
+          if (i === startI) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+
+      // Active leg & XTE corridor
+      if (!g.completed && activeIdx < localPts.length) {
+        const [aE, aN] = activeIdx > 0 ? localPts[activeIdx - 1]! : [v.east, v.north];
+        const [bE, bN] = localPts[activeIdx]!;
+        const dx = bE - aE;
+        const dy = bN - aN;
+        const segLen = Math.hypot(dx, dy);
+
+        if (expanded && pxPerM >= 0.04 && segLen > 10) {
+          const nx = (dy / segLen) * 100;
+          const ny = (-dx / segLen) * 100;
+          ctx.strokeStyle = 'rgba(255, 79, 216, 0.28)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([5, 5]);
+          for (const sign of [-1, 1] as const) {
+            const [p0x, p0y] = toPx(aE + sign * nx, aN + sign * ny);
+            const [p1x, p1y] = toPx(bE + sign * nx, bN + sign * ny);
+            ctx.beginPath();
+            ctx.moveTo(p0x, p0y);
+            ctx.lineTo(p1x, p1y);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+        }
+
+        const [aPx, aPy] = toPx(aE, aN);
+        const [bPx, bPy] = toPx(bE, bN);
+        ctx.strokeStyle = '#ff4fd8';
+        ctx.lineWidth = expanded ? 3.0 : 2.0;
+        ctx.beginPath();
+        ctx.moveTo(aPx, aPy);
+        ctx.lineTo(bPx, bPy);
+        ctx.stroke();
+      }
+
+      // Active LOS steering vector in TRACK autopilot mode
+      if (
+        this.apMode === 'track' &&
+        g.active &&
+        g.aimEast !== null &&
+        g.aimNorth !== null
+      ) {
+        const [sx, sy] = toPx(v.east, v.north);
+        const [ax, ay] = toPx(g.aimEast, g.aimNorth);
+        ctx.strokeStyle = '#ffd257';
+        ctx.lineWidth = expanded ? 1.8 : 1.3;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Waypoint double-ring markers & labels
+      ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < wps.length; i++) {
+        const [e, n] = localPts[i]!;
+        const [px, py] = toPx(e, n);
+        if (px < -24 || px > canvasW + 24 || py < -24 || py > canvasH + 24) continue;
+        const isActive = !g.completed && i === activeIdx;
+        const color = isActive ? '#ffd257' : i < activeIdx ? 'rgba(190,120,175,0.65)' : '#ff4fd8';
+
+        ctx.strokeStyle = '#111820';
+        ctx.lineWidth = expanded ? 3.2 : 2.2;
+        ctx.beginPath();
+        ctx.arc(px, py, expanded ? 6 : 4, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = expanded ? 1.8 : 1.3;
+        ctx.beginPath();
+        ctx.arc(px, py, expanded ? 6 : 4, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(px, py, expanded ? 2.2 : 1.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (expanded) {
+          const wp = wps[i]!;
+          const label = wp.name ? wp.name : `W${i + 1}`;
+          const tw = ctx.measureText(label).width + 8;
+          ctx.fillStyle = 'rgba(8, 18, 28, 0.8)';
+          ctx.beginPath();
+          ctx.roundRect(px + 9, py - 8, tw, 15, 3);
+          ctx.fill();
+          ctx.fillStyle = isActive ? '#ffd257' : '#ffb8ee';
+          ctx.fillText(label, px + 13, py);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Plot-mode cursor rubber-band preview line
+    if (expanded && this.plotMode && this.hoverPx && this.dragWaypointIdx === null) {
+      const target = this.pxToLocal(this.hoverPx.x, this.hoverPx.y);
+      if (target) {
+        const [origE, origN] =
+          wps.length > 0 ? geo.toLocal(wps[wps.length - 1]!) : [v.east, v.north];
+        const dE = target[0] - origE;
+        const dN = target[1] - origN;
+        const distM = Math.hypot(dE, dN);
+        if (distM > 5) {
+          const [ox, oy] = toPx(origE, origN);
+          const brg = ((((Math.atan2(dE, dN) * 180) / Math.PI) % 360) + 360) % 360;
+          const badge = `${String(Math.round(brg) % 360).padStart(3, '0')}° · ${(distM / METERS_PER_NM).toFixed(2)} nm`;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 210, 87, 0.72)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(ox, oy);
+          ctx.lineTo(this.hoverPx.x, this.hoverPx.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const bw = ctx.measureText(badge).width + 10;
+          const bx = Math.min(canvasW - bw - 6, this.hoverPx.x + 12);
+          const by = Math.max(8, this.hoverPx.y - 22);
+          ctx.fillStyle = 'rgba(8, 18, 28, 0.88)';
+          ctx.strokeStyle = 'rgba(255, 210, 87, 0.65)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, 17, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffe59c';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badge, bx + 5, by + 9);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  private updateRoutePanel(): void {
+    const g = this.routeGuidance;
+    const wps = this.routeWaypoints;
+
+    this.routeSumDtw.textContent = g.active ? `${g.distToWptNm.toFixed(2)} nm` : '--';
+    this.routeSumRem.textContent = g.active ? `${g.totalRemainingNm.toFixed(2)} nm` : '--';
+    this.routeSumXte.textContent = g.active
+      ? `${Math.abs(g.xteM).toFixed(0)}m ${g.xteM >= 0 ? 'R' : 'L'}`
+      : '--';
+    this.routeSumEta.textContent = g.active ? formatEtaShort(g.eteTotalS) : g.completed ? 'ARR' : '--';
+
+    this.routeTrackBtn.disabled = !g.active;
+    this.routeTrackBtn.classList.toggle('track-on', this.apMode === 'track');
+    this.routeChannelBtn.style.display = this.hasChannelRoute ? '' : 'none';
+    this.routeContractBtn.style.display = this.hasContractRouteTarget ? '' : 'none';
+
+    const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const geo = this.geo;
+    let html = '';
+    if (wps.length === 0) {
+      html = '<div class="chart-roster-empty">No waypoints plotted</div>';
+    } else {
+      const parts: string[] = [];
+      for (let i = 0; i < wps.length; i++) {
+        const wp = wps[i]!;
+        const isActive = !g.completed && i === g.activeIndex;
+        const name = esc(wp.name ?? `WPT ${i + 1}`);
+        let meta = `${Math.abs(wp.lat).toFixed(3)}°N ${Math.abs(wp.lon).toFixed(3)}°W`;
+        if (i > 0 && geo) {
+          const [ae, an] = geo.toLocal(wps[i - 1]!);
+          const [be, bn] = geo.toLocal(wp);
+          const dE = be - ae;
+          const dN = bn - an;
+          const nm = Math.hypot(dE, dN) / METERS_PER_NM;
+          const brg = ((((Math.atan2(dE, dN) * 180) / Math.PI) % 360) + 360) % 360;
+          meta = `Leg ${String(Math.round(brg) % 360).padStart(3, '0')}° · ${nm.toFixed(2)} nm`;
+        } else if (isActive && g.active) {
+          meta = `Direct ${String(Math.round(g.bearingToWptDeg) % 360).padStart(3, '0')}° · ${g.distToWptNm.toFixed(2)} nm`;
+        }
+        parts.push(`<div class="chart-wp-row${isActive ? ' active' : ''}">
+          <button type="button" class="chart-wp-main" data-wp-idx="${i}">
+            <span class="chart-wp-top">#${i + 1} ${name}</span>
+            <span class="chart-wp-sub">${meta}</span>
+          </button>
+          <button type="button" class="chart-wp-del" data-wp-idx="${i}" title="Remove waypoint">×</button>
+        </div>`);
+      }
+      html = parts.join('');
+    }
+    if (html !== this.lastRouteListSig) {
+      this.lastRouteListSig = html;
+      this.routeList.innerHTML = html;
     }
   }
 

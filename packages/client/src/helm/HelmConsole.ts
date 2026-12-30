@@ -1,6 +1,7 @@
 // Collapsible Bridge Helm Console: houses EngineTelegraph, GyroTape, Autopilot strip,
 // bow thruster panel, RudderIndicator, bridge-wing station controls, and night dimming.
 
+import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { AutopilotMode, AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
@@ -14,9 +15,10 @@ export interface HelmConsoleCallbacks {
   onThrottle: (val: number) => void;
   onRudder: (rad: number) => void;
   onThruster: (val: number | null) => void;
-  onApSetMode: (mode: Exclude<AutopilotMode, 'track'>) => void;
+  onApSetMode: (mode: AutopilotMode) => void;
   onApNudge: (deltaDeg: number) => void;
   onApSync: () => void;
+  onOpenRoutePlanner: () => void;
   onBridgeStation: (station: BridgeStation) => void;
   onBridgeRecenter: () => void;
   onOpenChanged: (open: boolean) => void;
@@ -40,6 +42,7 @@ const HELM_CSS = `
 .helm-console .hc-btn:hover{background:rgba(36,78,108,.92)}
 .helm-console .hc-btn.active{background:rgba(63,167,224,.36);border-color:rgba(155,216,250,.75);color:#fff}
 .helm-console .hc-btn.ap-on{background:rgba(28,120,76,.48);border-color:rgba(94,224,138,.78);color:#e9fff2}
+.helm-console .hc-btn:disabled{opacity:.45;cursor:default}
 .helm-console .hc-btn-mini{padding:2px 5px;font-size:10px}
 .helm-console.helm-night .hc-btn{background:rgba(42,12,12,.92);color:#ffaa8e;border-color:rgba(205,76,58,.42)}
 .helm-console.helm-night .hc-btn:hover{background:rgba(68,18,16,.95)}
@@ -74,6 +77,10 @@ const HELM_CSS = `
 .helm-console .hc-ap-status{font-size:9.5px;font-weight:700;letter-spacing:.05em;color:#8fb0c6;text-align:right}
 .helm-console.helm-night .hc-ap-status{color:#be604e}
 .helm-console .hc-thr{display:flex;align-items:center;gap:5px;padding:4px 7px;border-radius:6px;background:rgba(11,24,38,.78);border:1px solid rgba(140,196,232,.2);font-size:10px}
+.helm-console .hc-route{display:none;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:6px;background:rgba(28,14,34,.72);border:1px solid rgba(228,75,184,.42);font-size:10px;color:#ffd0f4}
+.helm-console .hc-route.show{display:flex}
+.helm-console.helm-night .hc-route{background:rgba(30,8,12,.9);border-color:rgba(220,92,72,.45);color:#ffb8a0}
+.helm-console .hc-route-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .helm-console.helm-night .hc-thr{background:rgba(26,8,10,.86);border-color:rgba(205,76,58,.32)}
 .helm-console .hc-thr-bar{position:relative;flex:1;height:14px;background:rgba(255,255,255,.1);border-radius:3px;cursor:pointer;touch-action:none;min-width:54px}
 .helm-console .hc-thr-c{position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35)}
@@ -132,8 +139,11 @@ export class HelmConsole {
   private readonly rudderIndicator: RudderIndicator;
   private readonly apStbyBtn: HTMLButtonElement;
   private readonly apHdgBtn: HTMLButtonElement;
+  private readonly apTrackBtn: HTMLButtonElement;
   private readonly apTargetEl: HTMLSpanElement;
   private readonly apStatusEl: HTMLSpanElement;
+  private readonly routeBarEl: HTMLDivElement;
+  private readonly routeBarTxtEl: HTMLSpanElement;
   private readonly thrWrap: HTMLDivElement;
   private readonly thrFill: HTMLDivElement;
   private readonly thrVal: HTMLSpanElement;
@@ -146,6 +156,7 @@ export class HelmConsole {
   private lastChipText = '';
   private lastApTargetText = '';
   private lastApStatusText = '';
+  private lastRouteBarText = '';
   private lastThrText = '';
   private lastNightClass = false;
   private lastChartVisible = true;
@@ -229,6 +240,16 @@ export class HelmConsole {
       this.dimBtn.textContent = `DIM: ${this.dimMode.toUpperCase()}`;
     });
 
+    const routeBtn = document.createElement('button');
+    routeBtn.type = 'button';
+    routeBtn.className = 'hc-btn hc-btn-mini';
+    routeBtn.textContent = 'ROUTE';
+    routeBtn.title = 'Open ECDIS-lite route planner on chart';
+    routeBtn.addEventListener('click', () => {
+      routeBtn.blur();
+      this.cb.onOpenRoutePlanner();
+    });
+
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'hc-btn hc-btn-mini';
@@ -239,7 +260,7 @@ export class HelmConsole {
       this.setOpen(false, 'user');
     });
 
-    tools.append(this.wingsEl, this.dimBtn, closeBtn);
+    tools.append(this.wingsEl, routeBtn, this.dimBtn, closeBtn);
     head.append(tabs, tools);
 
     // 3-column instrument deck
@@ -279,7 +300,18 @@ export class HelmConsole {
       this.apHdgBtn.blur();
       this.cb.onApSetMode('hdg');
     });
-    modeGrp.append(this.apStbyBtn, this.apHdgBtn);
+
+    this.apTrackBtn = document.createElement('button');
+    this.apTrackBtn.type = 'button';
+    this.apTrackBtn.className = 'hc-btn hc-btn-mini';
+    this.apTrackBtn.textContent = 'TRK';
+    this.apTrackBtn.title = 'Engage TRACK route-follow autopilot (Shift+O)';
+    this.apTrackBtn.disabled = true;
+    this.apTrackBtn.addEventListener('click', () => {
+      this.apTrackBtn.blur();
+      this.cb.onApSetMode('track');
+    });
+    modeGrp.append(this.apStbyBtn, this.apHdgBtn, this.apTrackBtn);
 
     const apLbl = document.createElement('span');
     apLbl.className = 'hc-ap-status';
@@ -394,7 +426,23 @@ export class HelmConsole {
     this.rudderIndicator = new RudderIndicator(maxRudderRad, (rad) => this.cb.onRudder(rad));
 
     deck.append(this.telegraph.element, center, this.rudderIndicator.element);
-    this.root.append(head, deck);
+
+    this.routeBarEl = document.createElement('div');
+    this.routeBarEl.className = 'hc-route';
+    this.routeBarTxtEl = document.createElement('span');
+    this.routeBarTxtEl.className = 'hc-route-txt';
+    const routeEditBtn = document.createElement('button');
+    routeEditBtn.type = 'button';
+    routeEditBtn.className = 'hc-btn hc-btn-mini';
+    routeEditBtn.textContent = 'ROUTE';
+    routeEditBtn.title = 'Edit route on chart';
+    routeEditBtn.addEventListener('click', () => {
+      routeEditBtn.blur();
+      this.cb.onOpenRoutePlanner();
+    });
+    this.routeBarEl.append(this.routeBarTxtEl, routeEditBtn);
+
+    this.root.append(head, this.routeBarEl, deck);
     parent.appendChild(this.root);
     this.setChartVisible(true);
   }
@@ -446,12 +494,13 @@ export class HelmConsole {
     world: WorldSnapshot | null;
     player: VesselSnapshot | undefined;
     apSnap: AutopilotSnapshot;
+    routeSnap: RouteGuidanceSnapshot;
     cameraMode: CameraMode;
     bridgeStation: BridgeStation;
     bridgeLookYawDeg: number;
   }): void {
     if (!this.open || !params.world || !params.player) return;
-    const { world, player, apSnap, cameraMode, bridgeStation } = params;
+    const { world, player, apSnap, routeSnap, cameraMode, bridgeStation } = params;
 
     const nightBlend = resolveHelmNightBlend(this.dimMode, world.atmosphere?.nightFactor ?? 0);
     const pal = getHelmPalette(nightBlend);
@@ -500,7 +549,9 @@ export class HelmConsole {
 
     // Autopilot controls
     this.apStbyBtn.classList.toggle('active', !apEngaged);
-    this.apHdgBtn.classList.toggle('ap-on', apEngaged);
+    this.apHdgBtn.classList.toggle('ap-on', apSnap.mode === 'hdg');
+    this.apTrackBtn.disabled = !routeSnap.active && apSnap.mode !== 'track';
+    this.apTrackBtn.classList.toggle('ap-on', apSnap.mode === 'track');
     const tgtTxt = `${String(Math.round(apSnap.targetHeadingDeg) % 360).padStart(3, '0')}°`;
     if (tgtTxt !== this.lastApTargetText) {
       this.lastApTargetText = tgtTxt;
@@ -512,9 +563,14 @@ export class HelmConsole {
     let statusColor = pal.muted;
     switch (apSnap.status) {
       case 'engaged': {
-        const trimDeg = Math.abs(radToDeg(apSnap.trimRad));
-        const trimTag = trimDeg >= 1 ? ` · TRIM ${apSnap.trimRad > 0 ? 'S' : 'P'}${trimDeg.toFixed(0)}°` : '';
-        statusTxt = `HOLDING${trimTag}`;
+        if (apSnap.mode === 'track' && routeSnap.active) {
+          const xte = `${Math.abs(routeSnap.xteM).toFixed(0)}m${routeSnap.xteM >= 0 ? 'R' : 'L'}`;
+          statusTxt = `TRACK W${routeSnap.activeIndex + 1}/${routeSnap.waypointCount} · XTE ${xte}`;
+        } else {
+          const trimDeg = Math.abs(radToDeg(apSnap.trimRad));
+          const trimTag = trimDeg >= 1 ? ` · TRIM ${apSnap.trimRad > 0 ? 'S' : 'P'}${trimDeg.toFixed(0)}°` : '';
+          statusTxt = `HOLDING${trimTag}`;
+        }
         statusColor = pal.stbd;
         break;
       }
@@ -540,6 +596,19 @@ export class HelmConsole {
       this.apStatusEl.textContent = statusTxt;
     }
     this.apStatusEl.style.color = statusColor;
+
+    // ECDIS route summary strip
+    const showRoute = routeSnap.active || routeSnap.completed;
+    this.routeBarEl.classList.toggle('show', showRoute);
+    if (showRoute) {
+      const rTxt = routeSnap.active
+        ? `W${routeSnap.activeIndex + 1}/${routeSnap.waypointCount} ${routeSnap.activeWaypointName} · BRG ${String(Math.round(routeSnap.bearingToWptDeg) % 360).padStart(3, '0')}° · ${routeSnap.distToWptNm.toFixed(2)} nm · XTE ${Math.abs(routeSnap.xteM).toFixed(0)}m${routeSnap.xteM >= 0 ? 'R' : 'L'} · ETA ${formatEtaShort(routeSnap.eteTotalS)}`
+        : `ROUTE COMPLETE · ${routeSnap.waypointCount} WPT`;
+      if (rTxt !== this.lastRouteBarText) {
+        this.lastRouteBarText = rTxt;
+        this.routeBarTxtEl.textContent = rTxt;
+      }
+    }
 
     // Bow thruster bar
     if (this.hasBowThruster) {

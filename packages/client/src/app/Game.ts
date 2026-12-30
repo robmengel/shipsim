@@ -5,11 +5,15 @@ import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
 import {
+  DEFAULT_BERTHS,
+  EMPTY_ROUTE_GUIDANCE,
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
   FLAG_SUBMERGE,
   HeadingAutopilot,
   RECREATIONAL_NPC_VESSELS,
+  RoutePlanner,
+  buildChannelRouteWaypoints,
   computeContractDispatchSpawn,
   encodeChallengeShareToken,
   findNearestSpawnInLake,
@@ -18,6 +22,7 @@ import {
   type ChallengeSpec,
   type ChallengesFile,
   type FogVisibilityId,
+  type RouteGuidanceSnapshot,
   type ShareTargetRecord,
   type TimeOfDayId,
 } from '@shipsim/sim-core';
@@ -122,6 +127,8 @@ export class Game {
   private fleet: NpcFleetEntry[] = [];
   private controls!: Controls;
   private autopilot!: HeadingAutopilot;
+  private readonly routePlanner = new RoutePlanner();
+  private lastRouteSnap: RouteGuidanceSnapshot = EMPTY_ROUTE_GUIDANCE;
   private helmConsole!: HelmConsole;
   private hud!: Hud;
   private lockHud!: LockHud;
@@ -394,18 +401,20 @@ export class Game {
             }
             return;
           }
+          if (mode === 'track') {
+            this.engageTrackAutopilot();
+            return;
+          }
           const playerSnap = this.bridge.latest?.vessels.find((v) => v.id === 'player');
           if (!playerSnap || this.isAutopilotInhibited(this.bridge.latest, playerSnap)) {
             this.hud.showNotice('Autopilot unavailable while moored/grounded', 2600);
             return;
           }
-          if (this.autopilot.getMode() === 'stby') {
-            this.autopilot.engageHeading(playerSnap.heading);
-            this.hud.showNotice(
-              `Autopilot HDG ${String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0')}°`,
-              2400,
-            );
-          }
+          this.autopilot.engageHeading(playerSnap.heading);
+          this.hud.showNotice(
+            `Autopilot HDG ${String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0')}°`,
+            2400,
+          );
         },
         onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
         onApSync: () => {
@@ -413,6 +422,7 @@ export class Game {
           if (!playerSnap) return;
           this.autopilot.setTargetHeadingDeg((playerSnap.heading * 180) / Math.PI);
         },
+        onOpenRoutePlanner: () => this.chart.openRoutePlanner(),
         onBridgeStation: (station) => this.cameraRig.setBridgeStation(station),
         onBridgeRecenter: () => this.cameraRig.resetBridgeLook(),
         onOpenChanged: (open) => {
@@ -449,6 +459,43 @@ export class Game {
     this.shipLabels = new ShipLabels(this.hud.root);
     this.chart = new ChartOverlay(this.hud.root);
     this.chart.setVesselDefs(this.vesselDefsById);
+    this.chart.setRouteCallbacks({
+      onAddWaypoint: (lat, lon) => {
+        this.routePlanner.addWaypoint(lat, lon);
+        this.lastSaveMs = 0;
+      },
+      onMoveWaypoint: (idx, lat, lon) => {
+        this.routePlanner.moveWaypoint(idx, lat, lon);
+      },
+      onRemoveWaypoint: (idx) => {
+        this.routePlanner.removeWaypoint(idx);
+        if (!this.routePlanner.hasActiveRoute() && this.autopilot.getMode() === 'track') {
+          this.autopilot.disengage();
+          this.controls.setAutopilotRudder(0, 0);
+        }
+        this.lastSaveMs = 0;
+      },
+      onSelectWaypoint: (idx) => {
+        this.routePlanner.setActiveIndex(idx);
+        this.lastSaveMs = 0;
+      },
+      onReverseRoute: () => {
+        this.routePlanner.reverse();
+        this.lastSaveMs = 0;
+      },
+      onClearRoute: () => {
+        this.routePlanner.clear();
+        if (this.autopilot.getMode() === 'track') {
+          this.autopilot.disengage();
+          this.controls.setAutopilotRudder(0, 0);
+          this.hud.showNotice('Route cleared — autopilot STANDBY', 2200);
+        }
+        this.lastSaveMs = 0;
+      },
+      onAutoRouteChannel: () => this.autoRouteToChannel(),
+      onAutoRouteContract: () => this.autoRouteToContract(),
+      onEngageTrack: () => this.engageTrackAutopilot(),
+    });
     if (window.innerWidth <= 600) this.chart.setVisible(false);
     this.helmConsole.setChartVisible(this.chart.isVisible());
 
@@ -612,8 +659,14 @@ export class Game {
               ? queryWellandWorldPoolSurfaceY(newE, newN)
               : 0;
       this.cameraRig.shiftOrigin(newE - seamless.oldE, seamless.oldN - newN, newSurfaceY - seamless.oldSurfaceY);
+      this.routePlanner.resetLegAnchor();
     } else {
       this.autopilot?.disengage();
+      if (restore?.route && restore.route.length > 0) {
+        this.routePlanner.setWaypoints(restore.route, restore.routeActiveIndex ?? 0);
+      } else {
+        this.routePlanner.clear();
+      }
       this.controls.reset();
       const savedPlayer = restore?.world.vessels[0];
       if (savedPlayer) {
@@ -722,6 +775,12 @@ export class Game {
         waterLevelM: this.currentWaterLevelM,
         world: reprojectedWorld,
         trail: reprojectedTrail,
+        ...(this.routePlanner.getWaypoints().length > 0
+          ? {
+              route: this.routePlanner.exportSerialized(),
+              routeActiveIndex: this.routePlanner.getActiveIndex(),
+            }
+          : {}),
       };
       const loaded = await this.loadLake(targetSpawn, persisted, {
         oldGeo,
@@ -797,6 +856,7 @@ export class Game {
     this.cameraRig.setVesselBeam(resolved.beamM);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.autopilot.disengage();
+    this.routePlanner.clear();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
       maxRudderRad: resolved.maxRudder,
@@ -829,6 +889,7 @@ export class Game {
     }
     this.currentSpawn = spawn;
     this.autopilot.disengage();
+    this.routePlanner.clear();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
@@ -868,6 +929,15 @@ export class Game {
         break;
       case 'autopilotToggle':
         this.toggleAutopilot();
+        break;
+      case 'autopilotTrack':
+        if (this.autopilot.getMode() === 'track') {
+          this.autopilot.disengage();
+          this.controls.setAutopilotRudder(0, 0);
+          this.hud.showNotice('Autopilot STANDBY', 2200);
+        } else {
+          this.engageTrackAutopilot();
+        }
         break;
       case 'apHeadingLeft':
         this.nudgeApHeading(-1);
@@ -1013,6 +1083,99 @@ export class Game {
     this.autopilot.nudgeTargetHeadingDeg(deltaDeg);
   }
 
+  private engageTrackAutopilot(): void {
+    const world = this.bridge.latest;
+    const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    if (!playerSnap || this.isAutopilotInhibited(world, playerSnap)) {
+      this.hud.showNotice('Autopilot unavailable while moored/grounded', 2600);
+      return;
+    }
+    if (!this.routePlanner.hasActiveRoute()) {
+      this.hud.showNotice('Plot a route waypoint first (Tab → Plot)', 2600);
+      return;
+    }
+    this.autopilot.engageTrack(this.lastRouteSnap.losHeadingRad ?? playerSnap.heading);
+    const idx = this.routePlanner.getActiveIndex() + 1;
+    const total = this.routePlanner.getWaypoints().length;
+    this.hud.showNotice(`Autopilot TRACK · WPT ${idx}/${total}`, 2400);
+  }
+
+  private autoRouteToChannel(): void {
+    const playerSnap = this.bridge.latest?.vessels.find((v) => v.id === 'player');
+    const channel = this.ports.channels?.find((c) => c.lake === this.currentSpawn.lake);
+    if (!playerSnap || !channel || channel.waypoints.length < 2) {
+      this.hud.showNotice('No shipping channel defined for this lake', 2400);
+      return;
+    }
+    const start = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
+    const wps = buildChannelRouteWaypoints(channel.waypoints, start, null, undefined, this.currentGeo);
+    if (wps.length === 0) return;
+    this.routePlanner.setWaypoints(wps, 0);
+    this.lastSaveMs = 0;
+    this.hud.showNotice(`Channel route plotted (${wps.length} waypoints)`, 2600);
+  }
+
+  private autoRouteToContract(): void {
+    const world = this.bridge.latest;
+    const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    const ctr = world?.contracts?.active;
+    if (!playerSnap || !ctr) {
+      this.hud.showNotice('No active cargo contract', 2400);
+      return;
+    }
+    const targetBerthId =
+      ctr.status === 'accepted' || ctr.status === 'loading'
+        ? ctr.spec.originBerthId
+        : ctr.status === 'in_transit' || ctr.status === 'unloading'
+          ? ctr.spec.destBerthId
+          : null;
+    if (!targetBerthId) {
+      this.hud.showNotice('Contract has no pending berth target', 2400);
+      return;
+    }
+    const berth = DEFAULT_BERTHS.find((b) => b.id === targetBerthId);
+    if (!berth) return;
+
+    const start = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
+    const channel = this.ports.channels?.find((c) => c.lake === this.currentSpawn.lake);
+    if (berth.lake === this.currentSpawn.lake) {
+      const [oe, on] = this.currentGeo.toLocal({ lat: berth.lat, lon: berth.lon });
+      const rad = berth.headingDeg * DEG;
+      const stE = Math.cos(rad);
+      const stN = -Math.sin(rad);
+      const appLatLon = this.currentGeo.toLatLon(
+        oe + 120 * berth.waterNormalSide * stE,
+        on + 120 * berth.waterNormalSide * stN,
+      );
+      const wps = buildChannelRouteWaypoints(
+        channel?.waypoints ?? [],
+        start,
+        appLatLon,
+        berth.berthName,
+        this.currentGeo,
+      );
+      this.routePlanner.setWaypoints(wps, 0);
+      this.lastSaveMs = 0;
+      this.hud.showNotice(`Route plotted to ${berth.berthName}`, 2800);
+      return;
+    }
+    if (world?.locks) {
+      const lockLatLon = this.currentGeo.toLatLon(world.locks.originEast, world.locks.originNorth);
+      const wps = buildChannelRouteWaypoints(
+        channel?.waypoints ?? [],
+        start,
+        lockLatLon,
+        world.locks.title,
+        this.currentGeo,
+      );
+      this.routePlanner.setWaypoints(wps, 0);
+      this.lastSaveMs = 0;
+      this.hud.showNotice(`Route plotted via ${world.locks.title}`, 2800);
+      return;
+    }
+    this.hud.showNotice('Contract berth is in another lake — transit portal first', 3000);
+  }
+
   private toggleSubmergeCommand(): void {
     if (!this.currentResolved.isSubmersible) return;
     this.controls.toggleSubmerge();
@@ -1080,6 +1243,7 @@ export class Game {
       });
     } else {
       this.autopilot.disengage();
+      this.routePlanner.clear();
       this.controls.reset();
       this.cameraRig.resetTarget();
       this.chart.clearTrail();
@@ -1108,6 +1272,32 @@ export class Game {
       (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
     );
     const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    let routeSnap: RouteGuidanceSnapshot = EMPTY_ROUTE_GUIDANCE;
+    if (playerSnap) {
+      routeSnap = this.routePlanner.evaluate({
+        east: playerSnap.east,
+        north: playerSnap.north,
+        headingRad: playerSnap.heading,
+        sogMs: playerSnap.sog,
+        vesselLengthM: activeNotch ? this.currentResolved.unitLength : this.currentResolved.tugLengthM,
+        geo: this.currentGeo,
+      });
+      if (routeSnap.advancedThisStep) {
+        this.hud.showNotice(
+          `Next WPT ${routeSnap.activeIndex + 1}/${routeSnap.waypointCount}: ${routeSnap.activeWaypointName}`,
+          2600,
+        );
+      } else if (routeSnap.completedThisStep) {
+        if (this.autopilot.getMode() === 'track') {
+          this.autopilot.engageHeading(playerSnap.heading);
+          this.hud.showNotice('Route complete — holding final heading (HDG)', 3200);
+        } else {
+          this.hud.showNotice('Arrived at destination waypoint', 3000);
+        }
+      }
+    }
+    this.lastRouteSnap = routeSnap;
+
     let apChanged = false;
     let apSnap: AutopilotSnapshot;
     if (world && playerSnap) {
@@ -1125,6 +1315,7 @@ export class Game {
           surgeMs: playerSnap.u,
           throttle: this.controls.input.throttle,
           inhibited: this.isAutopilotInhibited(world, playerSnap),
+          trackTargetHeadingRad: routeSnap.losHeadingRad,
         },
         simDt,
       );
@@ -1269,13 +1460,14 @@ export class Game {
     } else {
       this.challengeHud.update(undefined, null, undefined);
     }
-    this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
-    this.hud.syncAutopilotState(apSnap);
+    this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs(), routeSnap);
+    this.hud.syncAutopilotState(apSnap, routeSnap);
     const look = this.cameraRig.getBridgeLookDeg();
     this.helmConsole.update({
       world,
       player: playerSnap,
       apSnap,
+      routeSnap,
       cameraMode: this.cameraRig.mode,
       bridgeStation: look.station,
       bridgeLookYawDeg: look.yawDeg,
@@ -1347,6 +1539,18 @@ export class Game {
           activeCtr.status !== 'abandoned',
       ),
     );
+    const hasContractTarget = Boolean(
+      activeCtr &&
+        (activeCtr.status === 'accepted' ||
+          activeCtr.status === 'loading' ||
+          activeCtr.status === 'in_transit' ||
+          activeCtr.status === 'unloading'),
+    );
+    const hasChannel = Boolean(this.ports.channels?.some((c) => c.lake === this.currentSpawn.lake && c.waypoints.length >= 2));
+    this.chart.setRouteState(this.routePlanner.getWaypoints(), routeSnap, apSnap.mode, {
+      hasChannel,
+      hasContractTarget,
+    });
     this.chart.update(playerSnap, world ?? undefined);
     const vw = this.renderer.gl.domElement.clientWidth || window.innerWidth;
     const vh = this.renderer.gl.domElement.clientHeight || window.innerHeight;
@@ -1375,6 +1579,7 @@ export class Game {
     this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
     this.autopilot.disengage();
+    this.routePlanner.clear();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
@@ -1461,6 +1666,7 @@ export class Game {
 
     this.controls.setMaxRudder(resolved.maxRudder);
     this.autopilot.disengage();
+    this.routePlanner.clear();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
       maxRudderRad: resolved.maxRudder,
@@ -1545,6 +1751,7 @@ export class Game {
       this.ports.spawns[0]!;
     this.menu.setSelectedSpawn(fallbackSpawn.id);
     this.autopilot.disengage();
+    this.routePlanner.clear();
     window.history.replaceState(null, '', `${window.location.pathname}?solo=1`);
     await this.loadLake(fallbackSpawn);
   }
@@ -1636,6 +1843,12 @@ export class Game {
       waterLevelM: this.currentWaterLevelM,
       world: extractSavedWorldState(world),
       trail: this.chart.getTrailSnapshot(120),
+      ...(this.routePlanner.getWaypoints().length > 0
+        ? {
+            route: this.routePlanner.exportSerialized(),
+            routeActiveIndex: this.routePlanner.getActiveIndex(),
+          }
+        : {}),
     });
     if (saved) this.lastSaveMs = now;
   }

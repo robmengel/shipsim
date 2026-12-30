@@ -6,6 +6,7 @@ import {
   isValidFogVisibilityId,
   isValidTimeOfDayId,
   type FogVisibilityId,
+  type SerializedRouteWaypoint,
   type TimeOfDayId,
 } from '@shipsim/sim-core';
 import type { SavedWorldState, WorldSnapshot } from '@shipsim/sim-core/shared/types';
@@ -37,6 +38,8 @@ export interface PersistedSession {
   waterLevelM: number;
   world: SavedWorldState;
   trail?: [number, number][];
+  route?: SerializedRouteWaypoint[];
+  routeActiveIndex?: number;
 }
 
 const VALID_COUPLING_STATUSES = new Set(['coupled', 'warning', 'disconnected', 'parted']);
@@ -335,6 +338,35 @@ export function loadPersistedSession(
     void TIME_OF_DAY_IDS;
     void FOG_VISIBILITY_IDS;
 
+    let cleanRoute: SerializedRouteWaypoint[] | undefined;
+    let cleanRouteActiveIndex: number | undefined;
+    if (Array.isArray(parsed.route)) {
+      const valid: SerializedRouteWaypoint[] = [];
+      for (const item of parsed.route) {
+        if (!item || typeof item !== 'object') continue;
+        const r = item as unknown as Record<string, unknown>;
+        if (
+          typeof r.lat !== 'number' ||
+          !Number.isFinite(r.lat) ||
+          typeof r.lon !== 'number' ||
+          !Number.isFinite(r.lon)
+        ) {
+          continue;
+        }
+        const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 32) : undefined;
+        valid.push({ lat: r.lat, lon: r.lon, ...(name ? { name } : {}) });
+        if (valid.length >= 64) break;
+      }
+      if (valid.length > 0) {
+        cleanRoute = valid;
+        const rawIdx =
+          typeof parsed.routeActiveIndex === 'number' && Number.isFinite(parsed.routeActiveIndex)
+            ? Math.floor(parsed.routeActiveIndex)
+            : 0;
+        cleanRouteActiveIndex = Math.max(0, Math.min(valid.length - 1, rawIdx));
+      }
+    }
+
     return {
       version: 1,
       savedAtMs: typeof parsed.savedAtMs === 'number' && Number.isFinite(parsed.savedAtMs) ? parsed.savedAtMs : 0,
@@ -350,6 +382,7 @@ export function loadPersistedSession(
       waterLevelM: WATER_LEVEL_BY_ID[parsed.waterLevelId].offsetM,
       world: w,
       ...(cleanTrail ? { trail: cleanTrail } : {}),
+      ...(cleanRoute ? { route: cleanRoute, routeActiveIndex: cleanRouteActiveIndex } : {}),
     };
   } catch {
     return null;
