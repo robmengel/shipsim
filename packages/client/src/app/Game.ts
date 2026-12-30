@@ -4,6 +4,12 @@ import { Controls, type UiAction } from '../input/Controls';
 import { CameraRig } from '../render/camera/CameraRig';
 import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
+import { computeBridgeWingHalfSpanM, getPilothouseSpec } from '../render/vessels/pilothouseSpec';
+import {
+  nextAutopilotModeFromSwitch,
+  type PilothouseControlVisualState,
+} from '../render/vessels/pilothouseControls';
+import { PilothouseInteraction } from '../render/vessels/PilothouseInteraction';
 import {
   DEFAULT_BERTHS,
   DepthSounderModel,
@@ -116,6 +122,7 @@ interface ResolvedVessel {
   isSubmersible: boolean;
   hasTorpedoes: boolean;
   hasBowThruster: boolean;
+  shaftCount: number;
 }
 
 export class Game {
@@ -150,6 +157,8 @@ export class Game {
   private readonly vhfModel = new VhfRadioModel();
   private lastPlayedVhfId = 0;
   private lastCaptionVhfId = 0;
+  private currentBridgeWingHalfSpanM = 8;
+  private pilothouseInteraction!: PilothouseInteraction;
   private helmConsole!: HelmConsole;
   private hud!: Hud;
   private lockHud!: LockHud;
@@ -277,6 +286,7 @@ export class Game {
             tug.bowThruster ||
               ((choice.tugBarge.coupling === 'itb' || choice.tugBarge.coupling === 'atb') && barge.bowThruster),
           ),
+          shaftCount: tug.driveUnits.length,
         });
       } else if (choice.file) {
         const def = this.vesselDefsByFile.get(choice.file);
@@ -295,6 +305,7 @@ export class Game {
           isSubmersible: Boolean(def.submersible),
           hasTorpedoes: Boolean(def.torpedoes),
           hasBowThruster: Boolean(def.bowThruster),
+          shaftCount: def.driveUnits.length,
         });
       }
     }
@@ -341,6 +352,7 @@ export class Game {
 
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setVesselBeam(resolved.beamM);
+    this.syncCameraBridgeSpecs(resolved);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
 
     this.autopilot = new HeadingAutopilot({
@@ -407,6 +419,31 @@ export class Game {
         }
       },
     });
+    this.pilothouseInteraction = new PilothouseInteraction(
+      this.renderer.camera,
+      this.renderer.gl.domElement,
+      this.hud.root,
+      {
+        onRudder: (rad) => this.controls.setRudder(rad),
+        onThrottle: (val) => this.controls.setThrottle(val),
+        onThruster: (val) => this.controls.setTouchThruster(val),
+        onHornHold: (held) => {
+          this.audio.unlock();
+          this.controls.setTouchHorn(held);
+        },
+        onToggleSearchlight: () => {
+          this.audio.unlock();
+          this.controls.toggleSearchlight();
+        },
+        onSetSearchlightAim: (yaw, pitch) => this.controls.setSearchlightAim(yaw, pitch),
+        onCycleAutopilot: () => this.cycleAutopilotMode(),
+        onAudioGesture: () => this.audio.unlock(),
+      },
+    );
+    this.cameraRig.setBridgePointerFilter(
+      (e) => this.pilothouseInteraction.tryClaimPointerDown(e),
+      () => this.pilothouseInteraction.isRecentControlClick(),
+    );
     this.helmConsole = new HelmConsole(
       this.hud.root,
       resolved.maxRudder,
@@ -716,6 +753,16 @@ export class Game {
     requestAnimationFrame((t) => this.frame(t));
   }
 
+  private syncCameraBridgeSpecs(resolved: ResolvedVessel): number {
+    const playerDefId = 'coupling' in resolved.target ? resolved.target.tug.id : resolved.target.id;
+    const wingHalfSpan = computeBridgeWingHalfSpanM(playerDefId, resolved.beamM);
+    const eyeFwd = getPilothouseSpec(playerDefId).eyeForwardClearanceM;
+    this.cameraRig.setBridgeWingHalfSpan(wingHalfSpan);
+    this.cameraRig.setBridgeEyeForwardOffset(eyeFwd);
+    this.currentBridgeWingHalfSpanM = wingHalfSpan;
+    return wingHalfSpan;
+  }
+
   private rollWeatherSeed(): number {
     this.currentWeatherSeed = (Math.floor(Math.random() * 0x7ffffffe) + 1) >>> 0;
     return this.currentWeatherSeed;
@@ -955,6 +1002,7 @@ export class Game {
     );
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setVesselBeam(resolved.beamM);
+    this.syncCameraBridgeSpecs(resolved);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.autopilot.disengage();
     this.routePlanner.clear();
@@ -1209,6 +1257,32 @@ export class Game {
     this.autopilot.toggleHeadingHold(playerSnap.heading);
     const hdg = String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0');
     this.hud.showNotice(`Autopilot HDG ${hdg}°`, 2400);
+  }
+
+  private cycleAutopilotMode(): void {
+    const next = nextAutopilotModeFromSwitch(
+      this.autopilot.getMode(),
+      this.routePlanner.hasActiveRoute(),
+    );
+    if (next === 'stby') {
+      this.autopilot.disengage();
+      this.controls.setAutopilotRudder(0, 0);
+      this.hud.showNotice('Autopilot STANDBY', 2200);
+      return;
+    }
+    if (next === 'hdg') {
+      const world = this.bridge.latest;
+      const playerSnap = world?.vessels.find((v) => v.id === 'player');
+      if (!playerSnap || this.isAutopilotInhibited(world, playerSnap)) {
+        this.hud.showNotice('Autopilot unavailable while moored/grounded', 2600);
+        return;
+      }
+      this.autopilot.engageHeading(playerSnap.heading);
+      const hdg = String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0');
+      this.hud.showNotice(`Autopilot HDG ${hdg}°`, 2400);
+      return;
+    }
+    this.engageTrackAutopilot();
   }
 
   private nudgeApHeading(deltaDeg: number): void {
@@ -1526,6 +1600,43 @@ export class Game {
 
     this.cameraRig.setFocusOffsetForward(activeNotch ? this.currentResolved.focusForwardM : 0);
 
+    const playerTarget = this.currentResolved.target;
+    const playerDefId = 'coupling' in playerTarget ? playerTarget.tug.id : playerTarget.id;
+    const pilothouseControlState: PilothouseControlVisualState | undefined = playerSnap
+      ? {
+          rudderCmdRad: this.controls.input.rudder,
+          rudderActRad:
+            playerSnap.rudder.reduce((a, b) => a + b, 0) / Math.max(playerSnap.rudder.length, 1),
+          maxRudderRad: this.currentResolved.maxRudder,
+          throttleCmd: this.controls.input.throttle,
+          rpmFrac: playerSnap.rpm.map((r) => r / Math.max(1, this.currentResolved.maxRpm)),
+          thruster: this.controls.input.thruster,
+          hornActive: effectiveHorn,
+          searchlightOn: this.controls.searchlightOn,
+          searchlightYawRad: this.controls.searchlightYawRad,
+          searchlightPitchRad: this.controls.searchlightPitchRad,
+          autopilotMode: apSnap.mode,
+          hasRoute: this.routePlanner.hasActiveRoute(),
+        }
+      : undefined;
+    this.scene.updatePilothouse(
+      playerDefId,
+      this.cameraRig.mode,
+      this.currentBridgeWingHalfSpanM,
+      {
+        shaftCount: this.currentResolved.shaftCount,
+        hasBowThruster: this.currentResolved.hasBowThruster,
+        hasSearchlight: playerDefId !== 'great-lakes-barge',
+      },
+      pilothouseControlState,
+      dt,
+    );
+    this.pilothouseInteraction.setContext({
+      active: this.cameraRig.mode === 'bridge',
+      pilothouse: this.scene.getPilothouse(),
+      state: pilothouseControlState ?? null,
+    });
+
     const playerObj = this.scene.vesselObject('player');
     if (playerObj) this.cameraRig.update(playerObj.group, playerObj.bridgeEye, dt);
     // Re-centre sky/water on the camera after it moved this frame.
@@ -1729,8 +1840,6 @@ export class Game {
       bridgeStation: look.station,
       bridgeLookYawDeg: look.yawDeg,
     });
-    const playerTarget = this.currentResolved.target;
-    const playerDefId = 'coupling' in playerTarget ? playerTarget.tug.id : playerTarget.id;
     this.hud.syncLightingAndAudioState({
       hornActive: effectiveHorn,
       searchlightOn: this.controls.searchlightOn,
@@ -1964,6 +2073,7 @@ export class Game {
     }
     this.cameraRig.setVesselLength(resolved.unitLength);
     this.cameraRig.setVesselBeam(resolved.beamM);
+    this.syncCameraBridgeSpecs(resolved);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.cameraRig.resetTarget();
     this.chart.clearTrail();

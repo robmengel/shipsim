@@ -75,6 +75,9 @@ import {
 import { buildTerrainMeshWithDraper, type TerrainPoolSplit, type TerrainRefine } from './terrain/Terrain';
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
+import { PilothouseInterior, type PilothouseInteriorOptions } from './vessels/PilothouseInterior';
+import type { PilothouseControlVisualState } from './vessels/pilothouseControls';
+import type { CameraMode } from './camera/CameraRig';
 import { Ocean } from './water/Ocean';
 import { WaveSpray } from './water/WaveSpray';
 import { TorpedoVisuals } from './weapons/TorpedoVisuals';
@@ -139,6 +142,9 @@ export class SceneManager {
   private currentNavLightFactor = 0;
   private readonly vessels = new Map<string, VesselMeshInfo>();
   private readonly defs = new Map<string, VesselDefinition>();
+  private pilothouse: PilothouseInterior | null = null;
+  private readonly bridgeCabinLight = new THREE.PointLight(0xff3822, 0, 9, 1.7);
+  private readonly tmpLampWorld = new THREE.Vector3();
   private readonly buoyGroup = new THREE.Group();
   private readonly shorelineSurfaces = new ShorelineSurfaceStreamer();
   private readonly shorelineBuildings = new ShorelineBuildingStreamer();
@@ -204,6 +210,9 @@ export class SceneManager {
     this.scene.add(this.shorelineRoads.group);
     this.scene.add(this.shorelineBuildings.group);
     this.scene.add(this.shorelineGrass.group);
+    this.bridgeCabinLight.castShadow = false;
+    this.bridgeCabinLight.intensity = 0;
+    this.scene.add(this.bridgeCabinLight);
   }
 
   private updateAtmosphere(atmo: AtmosphereState, simTime: number, timeScale: number): void {
@@ -941,6 +950,7 @@ export class SceneManager {
     const activeIds = new Set(vessels.map((v) => v.id));
     for (const [id, info] of this.vessels) {
       if (!activeIds.has(id)) {
+        if (id === 'player') this.disposePilothouse();
         this.scene.remove(info.group);
         info.group.traverse((o) => {
           const geomObj = o as THREE.Mesh | THREE.Line;
@@ -953,6 +963,7 @@ export class SceneManager {
     for (const v of vessels) {
       let info = this.vessels.get(v.id);
       if (info && info.defId !== v.defId) {
+        if (v.id === 'player') this.disposePilothouse();
         this.scene.remove(info.group);
         info.group.traverse((o) => {
           const geomObj = o as THREE.Mesh | THREE.Line;
@@ -1374,6 +1385,73 @@ export class SceneManager {
         this.hawserLines.delete(id);
       }
     }
+  }
+
+  private disposePilothouse(): void {
+    if (!this.pilothouse) return;
+    this.pilothouse.group.parent?.remove(this.pilothouse.group);
+    this.pilothouse.dispose();
+    this.pilothouse = null;
+    this.bridgeCabinLight.intensity = 0;
+  }
+
+  getPilothouse(): PilothouseInterior | null {
+    return this.pilothouse;
+  }
+
+  updatePilothouse(
+    playerDefId: string | undefined,
+    cameraMode: CameraMode,
+    wingHalfSpanM: number,
+    opts?: PilothouseInteriorOptions,
+    controlState?: PilothouseControlVisualState,
+    realDt = 1 / 60,
+  ): void {
+    if (!playerDefId || cameraMode !== 'bridge') {
+      this.pilothouse?.update(false, this.currentNightFactor);
+      this.bridgeCabinLight.intensity = 0;
+      return;
+    }
+    const playerInfo = this.vessels.get('player');
+    if (!playerInfo) {
+      this.bridgeCabinLight.intensity = 0;
+      return;
+    }
+    const wantShafts = Math.max(1, opts?.shaftCount ?? 1);
+    const wantThruster = opts?.hasBowThruster ?? true;
+    const wantSearchlight = opts?.hasSearchlight ?? true;
+    if (
+      !this.pilothouse ||
+      this.pilothouse.defId !== playerDefId ||
+      Math.abs(this.pilothouse.wingHalfSpanM - wingHalfSpanM) > 0.25 ||
+      this.pilothouse.shaftCount !== wantShafts ||
+      this.pilothouse.hasBowThruster !== wantThruster ||
+      this.pilothouse.hasSearchlight !== wantSearchlight
+    ) {
+      this.disposePilothouse();
+      const next = new PilothouseInterior(playerDefId, wingHalfSpanM, {
+        shaftCount: wantShafts,
+        hasBowThruster: wantThruster,
+        hasSearchlight: wantSearchlight,
+      });
+      next.group.position.set(
+        playerInfo.bridgeEye.x,
+        playerInfo.bridgeEye.y,
+        playerInfo.bridgeEye.z - next.spec.eyeForwardClearanceM,
+      );
+      const mountParent = playerInfo.bridgeEye.z < 0 ? playerInfo.foreGroup : playerInfo.aftGroup;
+      mountParent.add(next.group);
+      this.pilothouse = next;
+    }
+    const lighting = this.pilothouse.update(true, this.currentNightFactor);
+    if (controlState) {
+      this.pilothouse.updateControls(controlState, realDt);
+    }
+    this.pilothouse.group.updateMatrixWorld(true);
+    this.tmpLampWorld.copy(this.pilothouse.anchors.chartLampPos).applyMatrix4(this.pilothouse.group.matrixWorld);
+    this.bridgeCabinLight.position.copy(this.tmpLampWorld);
+    this.bridgeCabinLight.color.setHex(lighting.lampHex);
+    this.bridgeCabinLight.intensity = lighting.chartLampIntensity;
   }
 
   vesselObject(id: string): VesselMeshInfo | undefined {

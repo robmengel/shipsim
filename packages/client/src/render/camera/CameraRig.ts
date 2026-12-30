@@ -18,6 +18,8 @@ export class CameraRig {
   private topHeight = 900;
   private vesselLength = 61;
   private vesselBeam = 16;
+  private bridgeWingHalfSpan: number | null = null;
+  private bridgeEyeForwardOffset = 0;
   private focusForwardM = 0;
   private bridgeYawRad = 0;
   private bridgePitchRad = -0.02;
@@ -26,6 +28,8 @@ export class CameraRig {
   private bridgeDragPointerId: number | null = null;
   private bridgeDragX = 0;
   private bridgeDragY = 0;
+  private bridgePointerFilter: ((e: PointerEvent) => boolean) | null = null;
+  private bridgeDblClickFilter: (() => boolean) | null = null;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
   private readonly tmp3 = new THREE.Vector3();
@@ -89,6 +93,7 @@ export class CameraRig {
     dom.addEventListener('pointerdown', (e) => {
       if (this.mode !== 'bridge') return;
       if (e.pointerType !== 'touch' && e.button !== 0) return;
+      if (this.bridgePointerFilter?.(e)) return;
       this.bridgeDragging = true;
       this.bridgeDragPointerId = e.pointerId;
       this.bridgeDragX = e.clientX;
@@ -101,7 +106,7 @@ export class CameraRig {
       this.bridgeDragX = e.clientX;
       this.bridgeDragY = e.clientY;
       this.bridgeYawRad = THREE.MathUtils.clamp(this.bridgeYawRad + dx * 0.0045, -2.18, 2.18);
-      this.bridgePitchRad = THREE.MathUtils.clamp(this.bridgePitchRad - dy * 0.0035, -0.6, 0.44);
+      this.bridgePitchRad = THREE.MathUtils.clamp(this.bridgePitchRad - dy * 0.0035, -0.78, 0.46);
     });
     const endBridgeDrag = (e: PointerEvent) => {
       if (e.pointerId === this.bridgeDragPointerId) {
@@ -112,7 +117,9 @@ export class CameraRig {
     dom.addEventListener('pointerup', endBridgeDrag);
     dom.addEventListener('pointercancel', endBridgeDrag);
     dom.addEventListener('dblclick', () => {
-      if (this.mode === 'bridge') this.resetBridgeLook();
+      if (this.mode !== 'bridge') return;
+      if (this.bridgeDblClickFilter?.()) return;
+      this.resetBridgeLook();
     });
   }
 
@@ -124,6 +131,22 @@ export class CameraRig {
 
   setVesselBeam(beamM: number): void {
     this.vesselBeam = Math.max(beamM, 4);
+  }
+
+  setBridgeWingHalfSpan(halfSpanM: number | null): void {
+    this.bridgeWingHalfSpan = halfSpanM;
+  }
+
+  setBridgeEyeForwardOffset(forwardM: number): void {
+    this.bridgeEyeForwardOffset = Math.max(0, forwardM);
+  }
+
+  setBridgePointerFilter(
+    onPointerDown: ((e: PointerEvent) => boolean) | null,
+    shouldIgnoreDblClick?: (() => boolean) | null,
+  ): void {
+    this.bridgePointerFilter = onPointerDown;
+    this.bridgeDblClickFilter = shouldIgnoreDblClick ?? null;
   }
 
   setBridgeStation(station: BridgeStation): void {
@@ -181,6 +204,7 @@ export class CameraRig {
     this.controls.enabled = m === 'orbit';
     this.camera.up.set(0, 1, 0);
     this.camera.fov = m === 'bridge' ? 65 : 55;
+    this.camera.near = m === 'bridge' ? 0.12 : 1.5;
     this.camera.updateProjectionMatrix();
     if (m === 'orbit') {
       this.needsOrbitSeat = true;
@@ -223,10 +247,11 @@ export class CameraRig {
         const targetBlend = this.bridgeStation === 'port' ? -1 : this.bridgeStation === 'stbd' ? 1 : 0;
         const k = 1 - Math.exp(-Math.max(dt, 0) * 9);
         this.bridgeStationBlend += (targetBlend - this.bridgeStationBlend) * k;
-        const wingX = this.bridgeStationBlend * (this.vesselBeam * 0.48 + 0.6);
+        const wingSpan = this.bridgeWingHalfSpan ?? this.vesselBeam * 0.48 + 0.6;
+        const wingX = this.bridgeStationBlend * wingSpan;
         const ex = bridgeEye.x + wingX;
         const ey = bridgeEye.y;
-        const ez = bridgeEye.z;
+        const ez = bridgeEye.z - this.bridgeEyeForwardOffset;
         const cosP = Math.cos(this.bridgePitchRad);
         const dx = Math.sin(this.bridgeYawRad) * cosP;
         const dy = Math.sin(this.bridgePitchRad);
