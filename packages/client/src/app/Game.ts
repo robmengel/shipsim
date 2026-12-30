@@ -8,10 +8,12 @@ import {
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
   FLAG_SUBMERGE,
+  HeadingAutopilot,
   RECREATIONAL_NPC_VESSELS,
   computeContractDispatchSpawn,
   encodeChallengeShareToken,
   findNearestSpawnInLake,
+  type AutopilotSnapshot,
   type CargoContractSpec,
   type ChallengeSpec,
   type ChallengesFile,
@@ -51,6 +53,7 @@ import {
 } from '@shipsim/sim-core/sim/world/LakeTransitions';
 import type { PortsFile, PortSpawn } from '@shipsim/sim-core/sim/world/Ports';
 import { ChallengeHud } from '../ui/ChallengeHud';
+import { HelmConsole } from '../helm/HelmConsole';
 import { ChartOverlay } from '../ui/ChartOverlay';
 import { ContractsModal } from '../ui/ContractsModal';
 import { DockingHud } from '../ui/DockingHud';
@@ -91,6 +94,8 @@ interface ResolvedVessel {
   maxRudder: number;
   maxRpm: number;
   unitLength: number;
+  tugLengthM: number;
+  beamM: number;
   focusForwardM: number;
   isPlaning: boolean;
   isSubmersible: boolean;
@@ -116,6 +121,8 @@ export class Game {
   } | null = null;
   private fleet: NpcFleetEntry[] = [];
   private controls!: Controls;
+  private autopilot!: HeadingAutopilot;
+  private helmConsole!: HelmConsole;
   private hud!: Hud;
   private lockHud!: LockHud;
   private dockingHud!: DockingHud;
@@ -232,6 +239,8 @@ export class Game {
           maxRudder: Math.max(...tug.driveUnits.map((d) => d.rudder.maxAngleDeg)) * DEG,
           maxRpm: Math.max(...tug.driveUnits.map((d) => d.propeller.maxRpm)),
           unitLength: isHawser ? 185 : 162,
+          tugLengthM: tug.dimensions.length,
+          beamM: Math.max(tug.dimensions.beam, barge.dimensions.beam),
           focusForwardM: isHawser ? 0 : 45,
           isPlaning: false,
           isSubmersible: false,
@@ -251,6 +260,8 @@ export class Game {
           maxRudder: Math.max(...def.driveUnits.map((d) => d.rudder.maxAngleDeg)) * DEG,
           maxRpm: Math.max(...def.driveUnits.map((d) => d.propeller.maxRpm)),
           unitLength: def.dimensions.length,
+          tugLengthM: def.dimensions.length,
+          beamM: def.dimensions.beam,
           focusForwardM: 0,
           isPlaning: def.hullType === 'planing' || def.planing?.regime === 'planing',
           isSubmersible: Boolean(def.submersible),
@@ -301,11 +312,23 @@ export class Game {
     }
 
     this.cameraRig.setVesselLength(resolved.unitLength);
+    this.cameraRig.setVesselBeam(resolved.beamM);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
 
+    this.autopilot = new HeadingAutopilot({
+      lengthM: resolved.tugLengthM,
+      maxRudderRad: resolved.maxRudder,
+      isPlaning: resolved.isPlaning,
+    });
     this.controls = new Controls(window, resolved.maxRudder);
     this.controls.onAction = (a) => this.onAction(a);
     this.controls.onAudioGesture = () => this.audio.unlock();
+    this.controls.onManualRudder = () => {
+      if (this.autopilot.getMode() !== 'stby') {
+        this.autopilot.disengage();
+        this.hud.showNotice('Autopilot disengaged — manual helm', 2600);
+      }
+    };
     window.addEventListener('pointerdown', () => this.audio.unlock(), { passive: true });
     this.hud = new Hud(this.container, resolved.name, resolved.maxRudder, resolved.maxRpm, {
       onThrottle: (val) => this.controls.setThrottle(val),
@@ -342,7 +365,62 @@ export class Game {
         this.audio.setMasterVolume(vol);
         if (vol > 0 && this.audio.muted) this.audio.setMuted(false);
       },
+      onToggleHelm: () => this.helmConsole.toggle(),
+      onToggleAutopilot: () => this.toggleAutopilot(),
+      onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
+      onApDisengage: () => {
+        if (this.autopilot.getMode() !== 'stby') {
+          this.autopilot.disengage();
+          this.controls.setAutopilotRudder(0, 0);
+          this.hud.showNotice('Autopilot STANDBY', 2200);
+        }
+      },
     });
+    this.helmConsole = new HelmConsole(
+      this.hud.root,
+      resolved.maxRudder,
+      resolved.maxRpm,
+      resolved.hasBowThruster,
+      {
+        onThrottle: (val) => this.controls.setThrottle(val),
+        onRudder: (rad) => this.controls.setRudder(rad),
+        onThruster: (val) => this.controls.setTouchThruster(val),
+        onApSetMode: (mode) => {
+          if (mode === 'stby') {
+            if (this.autopilot.getMode() !== 'stby') {
+              this.autopilot.disengage();
+              this.controls.setAutopilotRudder(0, 0);
+              this.hud.showNotice('Autopilot STANDBY', 2200);
+            }
+            return;
+          }
+          const playerSnap = this.bridge.latest?.vessels.find((v) => v.id === 'player');
+          if (!playerSnap || this.isAutopilotInhibited(this.bridge.latest, playerSnap)) {
+            this.hud.showNotice('Autopilot unavailable while moored/grounded', 2600);
+            return;
+          }
+          if (this.autopilot.getMode() === 'stby') {
+            this.autopilot.engageHeading(playerSnap.heading);
+            this.hud.showNotice(
+              `Autopilot HDG ${String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0')}°`,
+              2400,
+            );
+          }
+        },
+        onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
+        onApSync: () => {
+          const playerSnap = this.bridge.latest?.vessels.find((v) => v.id === 'player');
+          if (!playerSnap) return;
+          this.autopilot.setTargetHeadingDeg((playerSnap.heading * 180) / Math.PI);
+        },
+        onBridgeStation: (station) => this.cameraRig.setBridgeStation(station),
+        onBridgeRecenter: () => this.cameraRig.resetBridgeLook(),
+        onOpenChanged: (open) => {
+          this.hud.setCompactHelmHidden(open);
+          this.hud.setHelmOpen(open);
+        },
+      },
+    );
     this.lockHud = new LockHud(this.hud.root, (action, lockId) => this.bridge.sendLockAction(action, lockId));
     this.dockingHud = new DockingHud(
       this.hud.root,
@@ -372,6 +450,7 @@ export class Game {
     this.chart = new ChartOverlay(this.hud.root);
     this.chart.setVesselDefs(this.vesselDefsById);
     if (window.innerWidth <= 600) this.chart.setVisible(false);
+    this.helmConsole.setChartVisible(this.chart.isVisible());
 
     const weathers = WEATHER_MENU_IDS.map((id) => WEATHER_PRESETS[id]);
     const loads = LOAD_IDS.map((id) => LOAD_PRESETS[id]);
@@ -534,6 +613,7 @@ export class Game {
               : 0;
       this.cameraRig.shiftOrigin(newE - seamless.oldE, seamless.oldN - newN, newSurfaceY - seamless.oldSurfaceY);
     } else {
+      this.autopilot?.disengage();
       this.controls.reset();
       const savedPlayer = restore?.world.vessels[0];
       if (savedPlayer) {
@@ -714,7 +794,15 @@ export class Game {
         choice.id !== 'viking-octantis',
     );
     this.cameraRig.setVesselLength(resolved.unitLength);
+    this.cameraRig.setVesselBeam(resolved.beamM);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
+    this.autopilot.disengage();
+    this.autopilot.setVesselProfile({
+      lengthM: resolved.tugLengthM,
+      maxRudderRad: resolved.maxRudder,
+      isPlaning: resolved.isPlaning,
+    });
+    this.helmConsole.setVesselSpecs(resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
@@ -740,6 +828,7 @@ export class Game {
       return;
     }
     this.currentSpawn = spawn;
+    this.autopilot.disengage();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
@@ -772,6 +861,34 @@ export class Game {
     switch (a) {
       case 'camera':
         this.cameraRig.cycle();
+        this.helmConsole.onCameraModeChange(this.cameraRig.mode);
+        break;
+      case 'helmConsole':
+        this.helmConsole.toggle();
+        break;
+      case 'autopilotToggle':
+        this.toggleAutopilot();
+        break;
+      case 'apHeadingLeft':
+        this.nudgeApHeading(-1);
+        break;
+      case 'apHeadingRight':
+        this.nudgeApHeading(1);
+        break;
+      case 'apHeadingLeftBig':
+        this.nudgeApHeading(-10);
+        break;
+      case 'apHeadingRightBig':
+        this.nudgeApHeading(10);
+        break;
+      case 'bridgeStationPort':
+        if (this.cameraRig.mode === 'bridge') this.cameraRig.setBridgeStation('port');
+        break;
+      case 'bridgeStationCenter':
+        if (this.cameraRig.mode === 'bridge') this.cameraRig.setBridgeStation('center');
+        break;
+      case 'bridgeStationStbd':
+        if (this.cameraRig.mode === 'bridge') this.cameraRig.setBridgeStation('stbd');
         break;
       case 'toggleCoupling':
         this.bridge.toggleCoupling();
@@ -843,6 +960,7 @@ export class Game {
           this.bridge.sendBerthAction('toggleMoor', this.bridge.latest?.harbor?.clearance?.berthId);
         } else {
           this.chart.toggle();
+          this.helmConsole.setChartVisible(this.chart.isVisible());
         }
         break;
       case 'chartExpand':
@@ -861,6 +979,38 @@ export class Game {
         this.chart.zoomOut();
         break;
     }
+  }
+
+  private isAutopilotInhibited(world: WorldSnapshot | null | undefined, player: VesselSnapshot): boolean {
+    return Boolean(
+      player.damage.isGrounded ||
+        player.damage.isBroken ||
+        player.damage.isSunk ||
+        world?.harbor?.clearance?.isMoored ||
+        world?.locks?.locks.some((l) => l.moored),
+    );
+  }
+
+  private toggleAutopilot(): void {
+    const world = this.bridge.latest;
+    const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    if (this.autopilot.getMode() !== 'stby') {
+      this.autopilot.disengage();
+      this.controls.setAutopilotRudder(0, 0);
+      this.hud.showNotice('Autopilot STANDBY', 2200);
+      return;
+    }
+    if (!playerSnap || this.isAutopilotInhibited(world, playerSnap)) {
+      this.hud.showNotice('Autopilot unavailable while moored/grounded', 2600);
+      return;
+    }
+    this.autopilot.toggleHeadingHold(playerSnap.heading);
+    const hdg = String(Math.round(this.autopilot.getTargetHeadingDeg()) % 360).padStart(3, '0');
+    this.hud.showNotice(`Autopilot HDG ${hdg}°`, 2400);
+  }
+
+  private nudgeApHeading(deltaDeg: number): void {
+    this.autopilot.nudgeTargetHeadingDeg(deltaDeg);
   }
 
   private toggleSubmergeCommand(): void {
@@ -929,6 +1079,7 @@ export class Game {
         headingDeg: dispatch.spawn.headingDeg,
       });
     } else {
+      this.autopilot.disengage();
       this.controls.reset();
       this.cameraRig.resetTarget();
       this.chart.clearTrail();
@@ -951,12 +1102,59 @@ export class Game {
     this.lastFrame = now;
 
     const inputsChanged = this.controls.update(dt);
+    const world = this.bridge.latest;
+    const couplings = world?.couplings ?? [];
+    const activeNotch = couplings.find(
+      (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
+    );
+    const playerSnap = world?.vessels.find((v) => v.id === 'player');
+    let apChanged = false;
+    let apSnap: AutopilotSnapshot;
+    if (world && playerSnap) {
+      this.autopilot.setVesselProfile({
+        lengthM: activeNotch ? this.currentResolved.unitLength : this.currentResolved.tugLengthM,
+        maxRudderRad: this.currentResolved.maxRudder,
+        isPlaning: this.currentResolved.isPlaning,
+      });
+      const wasEngaged = this.autopilot.getMode() !== 'stby';
+      const simDt = !world.paused ? dt * Math.max(1, world.timeScale) : 0;
+      apSnap = this.autopilot.step(
+        {
+          headingRad: playerSnap.heading,
+          yawRateRadS: playerSnap.r,
+          surgeMs: playerSnap.u,
+          throttle: this.controls.input.throttle,
+          inhibited: this.isAutopilotInhibited(world, playerSnap),
+        },
+        simDt,
+      );
+      if (wasEngaged && apSnap.mode === 'stby') {
+        apChanged = this.controls.setAutopilotRudder(0, 0);
+        this.hud.showNotice(
+          apSnap.status === 'unavailable' ? 'Autopilot disengaged — moored/grounded' : 'Autopilot disengaged',
+          2600,
+        );
+      } else if (apSnap.mode !== 'stby') {
+        apChanged = this.controls.setAutopilotRudder(apSnap.rudderCmdRad);
+      }
+    } else {
+      apSnap = {
+        mode: this.autopilot.getMode(),
+        status: this.autopilot.getMode() === 'stby' ? 'standby' : 'engaged',
+        targetHeadingDeg: this.autopilot.getTargetHeadingDeg(),
+        targetHeadingRad: this.autopilot.getTargetHeadingRad(),
+        headingErrorRad: 0,
+        rudderCmdRad: 0,
+        trimRad: 0,
+      };
+    }
+
     const effectiveHorn = this.controls.hornHeld || this.audio.saluteHornActive;
     const flags =
       (effectiveHorn ? FLAG_HORN_ACTIVE : 0) |
       (this.controls.searchlightOn ? FLAG_SEARCHLIGHT_ON : 0) |
       (this.currentResolved.isSubmersible && this.controls.submerge ? FLAG_SUBMERGE : 0);
-    if (inputsChanged || flags !== this.lastSentFlags) {
+    if (inputsChanged || apChanged || flags !== this.lastSentFlags) {
       this.bridge.sendControls(this.controls.input, flags);
       this.lastSentFlags = flags;
     }
@@ -967,7 +1165,6 @@ export class Game {
 
     const interpNow = performance.now();
     const rawVessels = this.bridge.interpolated(interpNow);
-    const world = this.bridge.latest;
     const vessels = rawVessels.map((v) =>
       v.id === 'player'
         ? {
@@ -981,7 +1178,6 @@ export class Game {
         : v,
     );
     const simTime = this.bridge.interpolatedSimTime(interpNow);
-    const couplings = world?.couplings ?? [];
     const torpedoes = this.bridge.interpolatedTorpedoes(interpNow);
     const explosions = world?.explosions ?? [];
     this.scene.update(
@@ -999,9 +1195,6 @@ export class Game {
       explosions,
     );
 
-    const activeNotch = couplings.find(
-      (c) => c.tugId === 'player' && (c.type === 'itb' || c.type === 'atb') && (c.status === 'coupled' || c.status === 'warning'),
-    );
     this.cameraRig.setFocusOffsetForward(activeNotch ? this.currentResolved.focusForwardM : 0);
 
     const playerObj = this.scene.vesselObject('player');
@@ -1012,7 +1205,6 @@ export class Game {
     this.scene.ocean.update(simTime, this.renderer.camera, focusPos);
     this.scene.renderPrePass(this.renderer.camera, simTime, focusPos);
 
-    const playerSnap = world?.vessels.find((v) => v.id === 'player');
     if (playerSnap && world && this.depthField && !this.lakeTransitioning) {
       const posLatLon = this.currentGeo.toLatLon(playerSnap.east, playerSnap.north);
       const nextLake = this.activeChallenge
@@ -1078,6 +1270,16 @@ export class Game {
       this.challengeHud.update(undefined, null, undefined);
     }
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs());
+    this.hud.syncAutopilotState(apSnap);
+    const look = this.cameraRig.getBridgeLookDeg();
+    this.helmConsole.update({
+      world,
+      player: playerSnap,
+      apSnap,
+      cameraMode: this.cameraRig.mode,
+      bridgeStation: look.station,
+      bridgeLookYawDeg: look.yawDeg,
+    });
     const playerTarget = this.currentResolved.target;
     const playerDefId = 'coupling' in playerTarget ? playerTarget.tug.id : playerTarget.id;
     this.hud.syncLightingAndAudioState({
@@ -1172,6 +1374,7 @@ export class Game {
     clearPersistedSession();
     this.logTracker.resetPositionAnchor();
     this.lastSaveMs = performance.now();
+    this.autopilot.disengage();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
@@ -1194,6 +1397,7 @@ export class Game {
     this.activeChallenge.finishedHandled = false;
     this.logTracker.resetPositionAnchor();
     this.logTracker.recordChallengeAttempt(spec.id);
+    this.autopilot.disengage();
     this.controls.reset();
     if (spec.spawn.initialThrottle !== undefined) {
       this.controls.setThrottle(spec.spawn.initialThrottle);
@@ -1256,11 +1460,19 @@ export class Game {
     this.menu.setChallengeLocked(true, () => void this.exitChallenge());
 
     this.controls.setMaxRudder(resolved.maxRudder);
+    this.autopilot.disengage();
+    this.autopilot.setVesselProfile({
+      lengthM: resolved.tugLengthM,
+      maxRudderRad: resolved.maxRudder,
+      isPlaning: resolved.isPlaning,
+    });
+    this.helmConsole.setVesselSpecs(resolved.maxRudder, resolved.maxRpm, resolved.hasBowThruster);
     this.controls.reset();
     if (spec.spawn.initialThrottle !== undefined) {
       this.controls.setThrottle(spec.spawn.initialThrottle);
     }
     this.cameraRig.setVesselLength(resolved.unitLength);
+    this.cameraRig.setVesselBeam(resolved.beamM);
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
@@ -1332,6 +1544,7 @@ export class Game {
       this.ports.spawns.find((s) => s.id === CONFIG.spawnId) ??
       this.ports.spawns[0]!;
     this.menu.setSelectedSpawn(fallbackSpawn.id);
+    this.autopilot.disengage();
     window.history.replaceState(null, '', `${window.location.pathname}?solo=1`);
     await this.loadLake(fallbackSpawn);
   }

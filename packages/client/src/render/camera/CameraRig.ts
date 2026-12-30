@@ -6,18 +6,29 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 const CAMERA_MODES = ['orbit', 'chase', 'bridge', 'top'] as const;
 export type CameraMode = (typeof CAMERA_MODES)[number];
+export type BridgeStation = 'center' | 'port' | 'stbd';
 
 export class CameraRig {
   mode: CameraMode = 'orbit';
+  bridgeStation: BridgeStation = 'center';
   private readonly controls: OrbitControls;
   private readonly lastTarget = new THREE.Vector3();
   private hasTarget = false;
   private needsOrbitSeat = true;
   private topHeight = 900;
   private vesselLength = 61;
+  private vesselBeam = 16;
   private focusForwardM = 0;
+  private bridgeYawRad = 0;
+  private bridgePitchRad = -0.02;
+  private bridgeStationBlend = 0;
+  private bridgeDragging = false;
+  private bridgeDragPointerId: number | null = null;
+  private bridgeDragX = 0;
+  private bridgeDragY = 0;
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
+  private readonly tmp3 = new THREE.Vector3();
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -74,12 +85,62 @@ export class CameraRig {
       },
       { passive: true },
     );
+
+    dom.addEventListener('pointerdown', (e) => {
+      if (this.mode !== 'bridge') return;
+      if (e.pointerType !== 'touch' && e.button !== 0) return;
+      this.bridgeDragging = true;
+      this.bridgeDragPointerId = e.pointerId;
+      this.bridgeDragX = e.clientX;
+      this.bridgeDragY = e.clientY;
+    });
+    dom.addEventListener('pointermove', (e) => {
+      if (!this.bridgeDragging || e.pointerId !== this.bridgeDragPointerId || this.mode !== 'bridge') return;
+      const dx = e.clientX - this.bridgeDragX;
+      const dy = e.clientY - this.bridgeDragY;
+      this.bridgeDragX = e.clientX;
+      this.bridgeDragY = e.clientY;
+      this.bridgeYawRad = THREE.MathUtils.clamp(this.bridgeYawRad + dx * 0.0045, -2.18, 2.18);
+      this.bridgePitchRad = THREE.MathUtils.clamp(this.bridgePitchRad - dy * 0.0035, -0.6, 0.44);
+    });
+    const endBridgeDrag = (e: PointerEvent) => {
+      if (e.pointerId === this.bridgeDragPointerId) {
+        this.bridgeDragging = false;
+        this.bridgeDragPointerId = null;
+      }
+    };
+    dom.addEventListener('pointerup', endBridgeDrag);
+    dom.addEventListener('pointercancel', endBridgeDrag);
+    dom.addEventListener('dblclick', () => {
+      if (this.mode === 'bridge') this.resetBridgeLook();
+    });
   }
 
   setVesselLength(lengthM: number): void {
     this.vesselLength = Math.max(lengthM, 20);
     this.controls.minDistance = Math.max(12, this.vesselLength * 0.16);
     this.needsOrbitSeat = true;
+  }
+
+  setVesselBeam(beamM: number): void {
+    this.vesselBeam = Math.max(beamM, 4);
+  }
+
+  setBridgeStation(station: BridgeStation): void {
+    this.bridgeStation = station;
+  }
+
+  resetBridgeLook(): void {
+    this.bridgeYawRad = 0;
+    this.bridgePitchRad = -0.02;
+  }
+
+  getBridgeLookDeg(): { yawDeg: number; pitchDeg: number; station: BridgeStation } {
+    return {
+      yawDeg: THREE.MathUtils.radToDeg(this.bridgeYawRad),
+      pitchDeg: THREE.MathUtils.radToDeg(this.bridgePitchRad),
+      station: this.bridgeStation,
+    };
   }
 
   setFocusOffsetForward(forwardM: number): void {
@@ -94,6 +155,9 @@ export class CameraRig {
   resetTarget(): void {
     this.hasTarget = false;
     this.needsOrbitSeat = true;
+    this.bridgeStation = 'center';
+    this.bridgeStationBlend = 0;
+    this.resetBridgeLook();
   }
 
   /** Shifts camera & orbit target in world coordinates when re-anchoring between lake origins. */
@@ -112,6 +176,8 @@ export class CameraRig {
 
   setMode(m: CameraMode): void {
     this.mode = m;
+    this.bridgeDragging = false;
+    this.bridgeDragPointerId = null;
     this.controls.enabled = m === 'orbit';
     this.camera.up.set(0, 1, 0);
     this.camera.fov = m === 'bridge' ? 65 : 55;
@@ -154,8 +220,19 @@ export class CameraRig {
         break;
       }
       case 'bridge': {
-        this.camera.position.copy(ship.localToWorld(this.tmp2.copy(bridgeEye)));
-        const look = ship.localToWorld(new THREE.Vector3(bridgeEye.x, bridgeEye.y - 4, bridgeEye.z - 250));
+        const targetBlend = this.bridgeStation === 'port' ? -1 : this.bridgeStation === 'stbd' ? 1 : 0;
+        const k = 1 - Math.exp(-Math.max(dt, 0) * 9);
+        this.bridgeStationBlend += (targetBlend - this.bridgeStationBlend) * k;
+        const wingX = this.bridgeStationBlend * (this.vesselBeam * 0.48 + 0.6);
+        const ex = bridgeEye.x + wingX;
+        const ey = bridgeEye.y;
+        const ez = bridgeEye.z;
+        const cosP = Math.cos(this.bridgePitchRad);
+        const dx = Math.sin(this.bridgeYawRad) * cosP;
+        const dy = Math.sin(this.bridgePitchRad);
+        const dz = -Math.cos(this.bridgeYawRad) * cosP;
+        this.camera.position.copy(ship.localToWorld(this.tmp2.set(ex, ey, ez)));
+        const look = ship.localToWorld(this.tmp3.set(ex + dx * 250, ey + dy * 250, ez + dz * 250));
         this.camera.lookAt(look);
         break;
       }

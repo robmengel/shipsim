@@ -33,7 +33,16 @@ export type UiAction =
   | 'toggleSearchlight'
   | 'toggleSubmerge'
   | 'fireTorpedoBow'
-  | 'fireTorpedoStern';
+  | 'fireTorpedoStern'
+  | 'helmConsole'
+  | 'autopilotToggle'
+  | 'apHeadingLeft'
+  | 'apHeadingRight'
+  | 'apHeadingLeftBig'
+  | 'apHeadingRightBig'
+  | 'bridgeStationPort'
+  | 'bridgeStationCenter'
+  | 'bridgeStationStbd';
 
 const ACTION_KEYS: Record<string, UiAction> = {
   KeyC: 'camera',
@@ -43,6 +52,13 @@ const ACTION_KEYS: Record<string, UiAction> = {
   KeyG: 'fireTorpedoStern',
   KeyU: 'toggleCoupling',
   KeyL: 'lockAction',
+  KeyN: 'helmConsole',
+  KeyO: 'autopilotToggle',
+  Comma: 'apHeadingLeft',
+  Period: 'apHeadingRight',
+  Digit1: 'bridgeStationPort',
+  Digit2: 'bridgeStationCenter',
+  Digit3: 'bridgeStationStbd',
   BracketRight: 'timeUp',
   BracketLeft: 'timeDown',
   KeyP: 'pause',
@@ -71,6 +87,7 @@ export class Controls {
   submerge = false;
   onAction: (a: UiAction) => void = () => {};
   onAudioGesture: () => void = () => {};
+  onManualRudder: () => void = () => {};
 
   constructor(
     target: Window,
@@ -171,6 +188,14 @@ export class Controls {
         this.onAction('fireTorpedoStern');
         return;
       }
+      if (code === 'Comma') {
+        this.onAction('apHeadingLeftBig');
+        return;
+      }
+      if (code === 'Period') {
+        this.onAction('apHeadingRightBig');
+        return;
+      }
     }
 
     const step = SIM_CONSTANTS.throttleStep;
@@ -203,11 +228,22 @@ export class Controls {
   }
 
   setRudder(rad: number): void {
+    this.onManualRudder();
     const next = clamp(rad, -this.maxRudder, this.maxRudder);
     if (next !== this.input.rudder) {
       this.input.rudder = next;
       this.dirty = true;
     }
+  }
+
+  /** Applies autopilot rudder without triggering manual helm override. */
+  setAutopilotRudder(rad: number, minDeltaRad = 0.0044): boolean {
+    const next = clamp(rad, -this.maxRudder, this.maxRudder);
+    if (Math.abs(next - this.input.rudder) >= minDeltaRad || (next === 0 && this.input.rudder !== 0)) {
+      this.input.rudder = next;
+      return true;
+    }
+    return false;
   }
 
   setTouchThruster(val: number | null): void {
@@ -239,6 +275,7 @@ export class Controls {
         this.setSearchlightAim(this.searchlightYawRad + dYaw, this.searchlightPitchRad + dPitch);
       }
     } else if (left !== right) {
+      this.onManualRudder();
       const rate = SIM_CONSTANTS.rudderInputRateDeg * DEG * dt;
       this.input.rudder = clamp(this.input.rudder + (right ? rate : -rate), -this.maxRudder, this.maxRudder);
       this.dirty = true;
@@ -272,6 +309,7 @@ export class Controls {
     const dz = (x: number) => (Math.abs(x) < 0.15 ? 0 : x);
     const rx = dz(gp.axes[2] ?? 0);
     if (rx !== 0) {
+      this.onManualRudder();
       this.input.rudder = rx * this.maxRudder;
       this.dirty = true;
     }

@@ -4,6 +4,7 @@
 import type { UiAction } from '../input/Controls';
 import type { SaluteId } from '../audio/HornSynthesizer';
 import { getCommoditySpec } from '@shipsim/sim-core';
+import type { AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { TorpedoStatusSnapshot, VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { FOOT, mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import { LOAD_PRESETS } from '@shipsim/sim-core/sim/vessel/Loading';
@@ -26,6 +27,10 @@ export interface HudCallbacks {
   onAimNudge?: (dYaw: number, dPitch: number) => void;
   onToggleMute?: () => void;
   onVolumeChange?: (vol: number) => void;
+  onToggleHelm?: () => void;
+  onToggleAutopilot?: () => void;
+  onApNudge?: (deltaDeg: number) => void;
+  onApDisengage?: () => void;
 }
 
 const CSS = `
@@ -79,6 +84,11 @@ const CSS = `
 .hud .vol-row input{width:105px;accent-color:#3fa7e0}
 .hud .aim-bar{display:none;gap:4px;align-items:center;pointer-events:auto;background:rgba(8,18,28,.76);border:1px solid rgba(160,200,230,.2);border-radius:6px;padding:4px 6px}
 .hud .aim-bar.show{display:flex}
+.hud .ap-bar{display:none;align-items:center;justify-content:space-between;gap:5px;padding:5px 8px;pointer-events:auto;border-color:rgba(94,224,138,.45)}
+.hud .ap-bar.show{display:flex}
+.hud .ap-bar-lbl{font-size:11px;font-weight:700;color:#66efb0;white-space:nowrap}
+.hud .ap-bar-btns{display:flex;align-items:center;gap:3px}
+.hud .btn.ap-active{background:rgba(28,120,76,.48);border-color:rgba(94,224,138,.78);color:#e9fff2}
 .hud .reset-voyage-btn{width:100%;margin-top:2px;text-align:center}
 .hud .notice{position:absolute;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);text-align:center;background:rgba(10,24,36,.88);border:1px solid rgba(110,195,240,.45);border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#e8f4fc;opacity:0;transition:opacity .28s ease;z-index:30;pointer-events:none}
 .hud .notice.show{opacity:1}
@@ -140,6 +150,8 @@ V        submerge / surface (submarine)
 T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
+N helm   O autopilot   ,/. AP hdg (±1° / Shift ±10°)
+1/2/3 bridge wings (in bridge cam) · drag to look
 K contracts  J logbook  M moor / chart  Tab map
 -/= zoom · R reset · ?/H hide help · drag to orbit`;
 
@@ -240,6 +252,12 @@ export class Hud {
   private readonly muteBtn: HTMLButtonElement;
   private readonly volSlider: HTMLInputElement;
   private readonly aimBar: HTMLElement;
+  private readonly helmBtn: HTMLButtonElement;
+  private readonly blEl: HTMLElement;
+  private readonly apCompactBtn: HTMLButtonElement;
+  private readonly apBar: HTMLElement;
+  private readonly apBarLbl: HTMLElement;
+  private lastApBarText = '';
   private isOnline = false;
   private contractsSupported = true;
   private challengeMode = false;
@@ -355,6 +373,9 @@ export class Hud {
     this.spotBtn = makeButton('SPOT', 'btn', actions, () => cb.onToggleSearchlight?.());
     this.spotBtn.title = 'Toggle pilothouse searchlight (F)';
 
+    this.helmBtn = makeButton('HELM', 'btn', actions, () => cb.onToggleHelm?.());
+    this.helmBtn.title = 'Toggle Bridge Helm Console (N)';
+
     this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
     this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
     this.submergeBtn.style.display = 'none';
@@ -417,6 +438,7 @@ export class Hud {
 
     // Bottom-left interactive helm controls (Engine Telegraph + Bow Thruster + Rudder).
     const bl = el('div', 'bl', this.root);
+    this.blEl = bl;
 
     const tele = el('div', 'panel tele', bl);
     el('h1', '', tele).textContent = 'Engine';
@@ -441,6 +463,16 @@ export class Hud {
     col.style.display = 'flex';
     col.style.flexDirection = 'column';
     col.style.gap = '8px';
+
+    this.apBar = el('div', 'panel gauge ap-bar', col);
+    this.apBarLbl = el('span', 'ap-bar-lbl', this.apBar);
+    this.apBarLbl.textContent = 'AP HDG 000°';
+    const apBtns = el('div', 'ap-bar-btns', this.apBar);
+    makeButton('-10', 'btn btn-mini', apBtns, () => cb.onApNudge?.(-10)).title = 'AP heading -10° (Shift+,)';
+    makeButton('-1', 'btn btn-mini', apBtns, () => cb.onApNudge?.(-1)).title = 'AP heading -1° (,)';
+    makeButton('+1', 'btn btn-mini', apBtns, () => cb.onApNudge?.(1)).title = 'AP heading +1° (.)';
+    makeButton('+10', 'btn btn-mini', apBtns, () => cb.onApNudge?.(10)).title = 'AP heading +10° (Shift+.)';
+    makeButton('OFF', 'btn btn-mini', apBtns, () => cb.onApDisengage?.()).title = 'Disengage autopilot (O)';
 
     this.thrPanel = el('div', 'panel gauge', col);
     const thrHead = el('div', 'row', this.thrPanel);
@@ -483,6 +515,8 @@ export class Hud {
     rudRight.style.alignItems = 'center';
     rudRight.style.gap = '6px';
     this.rudderVal = el('span', '', rudRight);
+    this.apCompactBtn = makeButton('AP', 'btn btn-mini', rudRight, () => cb.onToggleAutopilot?.());
+    this.apCompactBtn.title = 'Toggle Heading-Hold Autopilot (O)';
     makeButton('MID', 'btn btn-mini', rudRight, () => cb.onRudder?.(0));
     const rbar = el('div', 'bar', rud);
     el('div', 'c', rbar);
@@ -497,6 +531,29 @@ export class Hud {
   setBowThrusterSupported(supported: boolean): void {
     this.bowThrusterSupported = supported;
     this.thrPanel.style.display = supported ? '' : 'none';
+  }
+
+  setHelmOpen(open: boolean): void {
+    this.helmBtn.classList.toggle('active', open);
+  }
+
+  setCompactHelmHidden(hidden: boolean): void {
+    this.blEl.style.display = hidden ? 'none' : '';
+  }
+
+  syncAutopilotState(ap: AutopilotSnapshot): void {
+    const engaged = ap.mode !== 'stby';
+    this.apCompactBtn.classList.toggle('ap-active', engaged);
+    this.apBar.classList.toggle('show', engaged);
+    if (!engaged) return;
+    const hdg = String(Math.round(ap.targetHeadingDeg) % 360).padStart(3, '0');
+    const status =
+      ap.status === 'low_speed' ? ' · LOW' : ap.status === 'astern' ? ' · AST' : '';
+    const txt = `AP ${ap.mode.toUpperCase()} ${hdg}°${status}`;
+    if (txt !== this.lastApBarText) {
+      this.lastApBarText = txt;
+      this.apBarLbl.textContent = txt;
+    }
   }
 
   setVesselSpecs(vesselName: string, maxRudderRad: number, maxRpm: number, hasBowThruster = true): void {

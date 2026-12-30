@@ -30,6 +30,14 @@ export {
 } from './sim/npc/RecreationalVessels';
 export { TorpedoSystem, type TorpedoFireResult } from './sim/weapons/TorpedoSystem';
 export {
+  HeadingAutopilot,
+  type AutopilotInput,
+  type AutopilotMode,
+  type AutopilotSnapshot,
+  type AutopilotStatus,
+  type AutopilotVesselProfile,
+} from './sim/nav/Autopilot';
+export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,
   WELLAND_LOCK_IDS,
