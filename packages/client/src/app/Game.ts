@@ -6,6 +6,7 @@ import { Renderer } from '../render/Renderer';
 import { SceneManager } from '../render/SceneManager';
 import {
   DEFAULT_BERTHS,
+  EMPTY_ARPA_RESULT,
   EMPTY_ROUTE_GUIDANCE,
   FLAG_HORN_ACTIVE,
   FLAG_SEARCHLIGHT_ON,
@@ -14,9 +15,12 @@ import {
   RECREATIONAL_NPC_VESSELS,
   RoutePlanner,
   buildChannelRouteWaypoints,
+  collectArpaContacts,
   computeContractDispatchSpawn,
   encodeChallengeShareToken,
+  evaluateArpa,
   findNearestSpawnInLake,
+  type ArpaEvaluationResult,
   type AutopilotSnapshot,
   type CargoContractSpec,
   type ChallengeSpec,
@@ -129,6 +133,12 @@ export class Game {
   private autopilot!: HeadingAutopilot;
   private readonly routePlanner = new RoutePlanner();
   private lastRouteSnap: RouteGuidanceSnapshot = EMPTY_ROUTE_GUIDANCE;
+  private readonly manualArpaIds = new Set<string>();
+  private readonly ackedDangerIds = new Set<string>();
+  private arpaAutoGuard = true;
+  private lastArpaEvalMs = -Infinity;
+  private lastRadarAlarmMs = -Infinity;
+  private lastArpaResult: ArpaEvaluationResult = EMPTY_ARPA_RESULT;
   private helmConsole!: HelmConsole;
   private hud!: Hud;
   private lockHud!: LockHud;
@@ -373,6 +383,7 @@ export class Game {
         if (vol > 0 && this.audio.muted) this.audio.setMuted(false);
       },
       onToggleHelm: () => this.helmConsole.toggle(),
+      onToggleRadar: () => this.helmConsole.toggleTab('radar'),
       onToggleAutopilot: () => this.toggleAutopilot(),
       onApNudge: (deltaDeg) => this.nudgeApHeading(deltaDeg),
       onApDisengage: () => {
@@ -428,6 +439,23 @@ export class Game {
         onOpenChanged: (open) => {
           this.hud.setCompactHelmHidden(open);
           this.hud.setHelmOpen(open);
+        },
+        onRadarToggleAcquire: (id) => {
+          if (this.manualArpaIds.has(id)) {
+            this.manualArpaIds.delete(id);
+          } else {
+            this.manualArpaIds.add(id);
+          }
+          this.lastArpaEvalMs = -Infinity;
+        },
+        onRadarAckAlarm: () => {
+          for (const t of this.lastArpaResult.targets) {
+            if (t.threat === 'danger') this.ackedDangerIds.add(t.id);
+          }
+        },
+        onRadarAutoGuardChanged: (enabled) => {
+          this.arpaAutoGuard = enabled;
+          this.lastArpaEvalMs = -Infinity;
         },
       },
     );
@@ -681,6 +709,14 @@ export class Game {
     this.chart.setLakeName(LAKE_LABELS[spawn.lake]);
     this.chart.setShoreline(null, this.currentGeo);
     this.chart.setBridges(spawn.lake, this.currentGeo);
+    this.helmConsole.setShoreline(null, this.currentGeo);
+    this.helmConsole.setBridges(spawn.lake, this.currentGeo);
+    this.helmConsole.setDefaultRadarRange(spawn.lake);
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     if (restore?.trail) this.chart.setTrail(restore.trail);
     this.scene.setLake(spawn.lake);
     this.scene.setShoreline(null, this.currentGeo);
@@ -736,6 +772,7 @@ export class Game {
     if (shorelineData) {
       this.scene.setShoreline(shorelineData, this.currentGeo);
       this.chart.setShoreline(shorelineData, this.currentGeo);
+      this.helmConsole.setShoreline(shorelineData, this.currentGeo);
     }
     this.applyBathymetryWindow(tileCenter.lat, tileCenter.lon);
     this.lastSaveMs = performance.now();
@@ -857,6 +894,11 @@ export class Game {
     this.cameraRig.setFocusOffsetForward(resolved.focusForwardM);
     this.autopilot.disengage();
     this.routePlanner.clear();
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
       maxRudderRad: resolved.maxRudder,
@@ -890,6 +932,11 @@ export class Game {
     this.currentSpawn = spawn;
     this.autopilot.disengage();
     this.routePlanner.clear();
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.cameraRig.setFocusOffsetForward(this.currentResolved.focusForwardM);
@@ -926,6 +973,9 @@ export class Game {
         break;
       case 'helmConsole':
         this.helmConsole.toggle();
+        break;
+      case 'radarToggle':
+        this.helmConsole.toggleTab('radar');
         break;
       case 'autopilotToggle':
         this.toggleAutopilot();
@@ -1460,14 +1510,59 @@ export class Game {
     } else {
       this.challengeHud.update(undefined, null, undefined);
     }
+    // Evaluate ARPA contacts at ~4 Hz
+    if (world && playerSnap && now - this.lastArpaEvalMs >= 250) {
+      this.lastArpaEvalMs = now;
+      const contacts = collectArpaContacts(
+        world,
+        playerSnap,
+        (defId) => this.vesselDefsById.get(defId)?.name ?? defId,
+      );
+      this.lastArpaResult = evaluateArpa(
+        {
+          east: playerSnap.east,
+          north: playerSnap.north,
+          headingRad: playerSnap.heading,
+          cogRad: playerSnap.sog >= 0.25 ? playerSnap.cog : playerSnap.heading,
+          sogMs: playerSnap.sog,
+        },
+        contacts,
+        {
+          maxRangeNm: 18,
+          manualIds: this.manualArpaIds,
+          autoGuard: this.arpaAutoGuard,
+        },
+      );
+      const dangerIds = new Set(
+        this.lastArpaResult.targets.filter((t) => t.threat === 'danger').map((t) => t.id),
+      );
+      for (const id of this.ackedDangerIds) {
+        if (!dangerIds.has(id)) this.ackedDangerIds.delete(id);
+      }
+    }
+    const unackedDanger = this.lastArpaResult.targets.some(
+      (t) => t.threat === 'danger' && !this.ackedDangerIds.has(t.id),
+    );
+    if (unackedDanger && world && !world.paused && now - this.lastRadarAlarmMs >= 15_000) {
+      this.audio.triggerRadarAlarm();
+      this.lastRadarAlarmMs = now;
+    }
+
     this.hud.update(world, playerSnap, this.cameraRig.mode, this.bridge.getPingMs(), routeSnap);
     this.hud.syncAutopilotState(apSnap, routeSnap);
+    this.hud.setRadarState(
+      this.helmConsole.isOpen() && this.helmConsole.getActiveTab() === 'radar',
+      this.lastArpaResult.dangerCount,
+    );
     const look = this.cameraRig.getBridgeLookDeg();
     this.helmConsole.update({
       world,
       player: playerSnap,
       apSnap,
       routeSnap,
+      arpaResult: this.lastArpaResult,
+      unackedDanger,
+      realDt: dt,
       cameraMode: this.cameraRig.mode,
       bridgeStation: look.station,
       bridgeLookYawDeg: look.yawDeg,
@@ -1580,6 +1675,11 @@ export class Game {
     this.lastSaveMs = performance.now();
     this.autopilot.disengage();
     this.routePlanner.clear();
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     this.controls.reset();
     this.cameraRig.resetTarget();
     this.chart.clearTrail();
@@ -1667,6 +1767,11 @@ export class Game {
     this.controls.setMaxRudder(resolved.maxRudder);
     this.autopilot.disengage();
     this.routePlanner.clear();
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     this.autopilot.setVesselProfile({
       lengthM: resolved.tugLengthM,
       maxRudderRad: resolved.maxRudder,
@@ -1686,6 +1791,14 @@ export class Game {
     this.chart.setLakeName(LAKE_LABELS[spec.lake]);
     this.chart.setShoreline(null, this.currentGeo);
     this.chart.setBridges(spec.lake, this.currentGeo);
+    this.helmConsole.setShoreline(null, this.currentGeo);
+    this.helmConsole.setBridges(spec.lake, this.currentGeo);
+    this.helmConsole.setDefaultRadarRange(spec.lake);
+    this.manualArpaIds.clear();
+    this.ackedDangerIds.clear();
+    this.lastArpaResult = EMPTY_ARPA_RESULT;
+    this.lastArpaEvalMs = -Infinity;
+    this.helmConsole.resetRadarState();
     this.chart.setWaterLevel(spec.waterLevelM);
     this.scene.setLake(spec.lake);
     this.scene.setWaterLevel(spec.waterLevelM);
@@ -1722,6 +1835,7 @@ export class Game {
     if (shorelineData) {
       this.scene.setShoreline(shorelineData, this.currentGeo);
       this.chart.setShoreline(shorelineData, this.currentGeo);
+      this.helmConsole.setShoreline(shorelineData, this.currentGeo);
     }
     this.applyBathymetryWindow(spec.spawn.lat, spec.spawn.lon);
     this.hud.showNotice(`Challenge started: ${spec.title}`);

@@ -522,6 +522,27 @@ export class AudioEngine {
     }
   }
 
+  /** Maritime bridge ARPA CPA warning double-pip. */
+  triggerRadarAlarm(): void {
+    if (!this.ctx || !this.simMasterGain || this.hiddenMuted) return;
+    const now = this.ctx.currentTime;
+    for (const offset of [0, 0.145]) {
+      const t0 = now + offset;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1380, t0);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.09, t0 + 0.012);
+      g.gain.setValueAtTime(0.09, t0 + 0.068);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
+      osc.connect(g);
+      g.connect(this.simMasterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.098);
+    }
+  }
+
   update(u: AudioUpdateInput): void {
     this.horns?.stepSalute(u.realDt);
 

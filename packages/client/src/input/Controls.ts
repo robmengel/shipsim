@@ -35,6 +35,7 @@ export type UiAction =
   | 'fireTorpedoBow'
   | 'fireTorpedoStern'
   | 'helmConsole'
+  | 'radarToggle'
   | 'autopilotToggle'
   | 'autopilotTrack'
   | 'apHeadingLeft'
@@ -199,6 +200,10 @@ export class Controls {
       }
       if (code === 'KeyO') {
         this.onAction('autopilotTrack');
+        return;
+      }
+      if (code === 'KeyN') {
+        this.onAction('radarToggle');
         return;
       }
     }

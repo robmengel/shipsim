@@ -50,6 +50,22 @@ export {
   type SerializedRouteWaypoint,
 } from './sim/nav/RoutePlanner';
 export {
+  DEFAULT_ARPA_GUARD,
+  EMPTY_ARPA_RESULT,
+  RADAR_RANGES_NM,
+  collectArpaContacts,
+  computeArpaTarget,
+  evaluateArpa,
+  type ArpaContactInput,
+  type ArpaEvaluationResult,
+  type ArpaGuardConfig,
+  type ArpaOwnShip,
+  type ArpaTargetMetrics,
+  type ArpaThreatLevel,
+  type ArpaVectorMode,
+  type RadarRangeNm,
+} from './sim/nav/Arpa';
+export {
   WELLAND_FLIGHT_CHAMBER_T_M,
   WELLAND_LOCK_CONFIG,
   WELLAND_LOCK_IDS,

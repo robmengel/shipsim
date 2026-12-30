@@ -1,4 +1,4 @@
-# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9B`)
+# Bridge Helm & Electronic Navigation (`v3`, Slices `9A`–`9C`)
 
 Modular bridge helm controls and electronic navigation instruments mounted over the simulation HUD.
 
@@ -15,7 +15,11 @@ Modular bridge helm controls and electronic navigation instruments mounted over 
 - `ChartOverlay.ts`: interactive ECDIS-lite route plotting (`Plot` mode, click to add, drag to move, right-click to remove), `Route` sidebar tab, 1-click channel/contract auto-route, XTE corridor & active LOS steering vector.
 - `HelmConsole.ts` / `Hud.ts` / `Controls.ts`: `TRACK` autopilot mode (`Shift+O`), live route bar, and `SessionStore.ts` route persistence.
 
-## Planned (`9C`–`9E`)
-- `9C`: Marine Radar & ARPA PPI display (land returns, sea clutter, CPA/TCPA).
+## Shipped (`9C`)
+- `@shipsim/sim-core` `Arpa.ts` (`packages/sim-core/src/sim/nav/Arpa.ts`): headless CPA/TCPA/BCR/BCT collision-avoidance math, guard-ring auto-acquisition, and `world.vessels` + `world.aisContacts` deduplication.
+- `instruments/RadarPpi.ts`: X-band PPI canvas (`0.5..16 NM`, `N-UP`/`H-UP`/`C-UP`, `TRUE`/`REL` 3/6/12-min vectors, rotating sweep afterglow, EBL/VRM hover cursor, sea clutter & gain controls) with cached offscreen land/structure/bridge/lock/buoy radar returns and day-green / night-amber phosphor modes.
+- `HelmConsole.ts` / `Hud.ts` / `AudioEngine.ts`: clickable `HELM` / `RADAR` tabs (`Shift+N`), danger badge & procedural bridge CPA double-pip alarm with `ACK` silencing.
+
+## Planned (`9D`–`9E`)
 - `9D`: Depth-sounder echogram & UKC shoal alarm.
 - `9E`: Automated VHF marine radio & Great Lakes security calls.

@@ -1,15 +1,21 @@
 // Collapsible Bridge Helm Console: houses EngineTelegraph, GyroTape, Autopilot strip,
 // bow thruster panel, RudderIndicator, bridge-wing station controls, and night dimming.
 
+import type { ArpaEvaluationResult } from '@shipsim/sim-core/sim/nav/Arpa';
 import { formatEtaShort, type RouteGuidanceSnapshot } from '@shipsim/sim-core/sim/nav/RoutePlanner';
 import type { AutopilotMode, AutopilotSnapshot } from '@shipsim/sim-core/sim/nav/Autopilot';
 import type { VesselSnapshot, WorldSnapshot } from '@shipsim/sim-core/shared/types';
 import { mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
+import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { BridgeStation, CameraMode } from '../render/camera/CameraRig';
+import type { ShorelineData } from '../render/terrain/ShorelineMesh';
 import { EngineTelegraph } from './controls/EngineTelegraph';
 import { getHelmPalette, resolveHelmNightBlend, type HelmDimMode } from './helmTheme';
 import { GyroTape } from './instruments/GyroTape';
+import { RadarPpi } from './instruments/RadarPpi';
 import { RudderIndicator } from './instruments/RudderIndicator';
+
+export type HelmTab = 'helm' | 'radar';
 
 export interface HelmConsoleCallbacks {
   onThrottle: (val: number) => void;
@@ -22,6 +28,10 @@ export interface HelmConsoleCallbacks {
   onBridgeStation: (station: BridgeStation) => void;
   onBridgeRecenter: () => void;
   onOpenChanged: (open: boolean) => void;
+  onTabChanged?: (tab: HelmTab) => void;
+  onRadarToggleAcquire: (id: string) => void;
+  onRadarAckAlarm: () => void;
+  onRadarAutoGuardChanged?: (enabled: boolean) => void;
 }
 
 const HELM_CSS = `
@@ -30,9 +40,45 @@ const HELM_CSS = `
 .helm-console.helm-night{background:rgba(18,6,8,.94);border-color:rgba(205,76,58,.44);color:#ffa68a}
 .helm-console .hc-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:5px;border-bottom:1px solid rgba(140,196,232,.18);flex-wrap:wrap}
 .helm-console.helm-night .hc-head{border-bottom-color:rgba(205,76,58,.28)}
-.helm-console .hc-tabs{display:flex;align-items:center;gap:6px;min-width:0}
-.helm-console .hc-tab{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border-radius:5px;background:rgba(63,167,224,.22);border:1px solid rgba(140,210,250,.48);color:#fff;white-space:nowrap}
-.helm-console.helm-night .hc-tab{background:rgba(180,52,36,.28);border-color:rgba(255,112,84,.58);color:#ffd0be}
+.helm-console .hc-tabs{display:flex;align-items:center;gap:5px;min-width:0}
+.helm-console .hc-tab{font:inherit;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border-radius:5px;background:rgba(16,34,50,.75);border:1px solid rgba(140,196,232,.24);color:#9fc3dc;white-space:nowrap;cursor:pointer}
+.helm-console .hc-tab.active{background:rgba(63,167,224,.28);border-color:rgba(140,210,250,.68);color:#fff}
+.helm-console .hc-tab.danger{border-color:rgba(255,95,85,.85);color:#ffb3ad;background:rgba(92,22,20,.78)}
+.helm-console.helm-night .hc-tab{background:rgba(32,10,10,.82);border-color:rgba(205,76,58,.32);color:#c87260}
+.helm-console.helm-night .hc-tab.active{background:rgba(180,52,36,.36);border-color:rgba(255,112,84,.72);color:#ffd0be}
+.helm-console .hc-radar-pane{display:none}
+.helm-console .hc-radar-pane.show{display:block}
+.helm-console .hc-radar{display:grid;grid-template-columns:214px minmax(220px,1fr);gap:8px;align-items:stretch}
+.helm-console .hc-radar-ppi{display:flex;align-items:center;justify-content:center}
+.helm-console .hc-radar-canvas{display:block;border-radius:50%;cursor:crosshair}
+.helm-console .hc-radar-side{display:flex;flex-direction:column;gap:5px;min-width:0}
+.helm-console .hc-radar-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.helm-console .hc-radar-rng{min-width:44px;text-align:center;font-size:10px;font-weight:700}
+.helm-console .hc-radar-knob{display:inline-flex;align-items:center;gap:3px;font-size:9.5px;color:#9fc3dc}
+.helm-console.helm-night .hc-radar-knob{color:#d07460}
+.helm-console .hc-radar-knob input{width:54px;accent-color:#35f27a}
+.helm-console.helm-night .hc-radar-knob input{accent-color:#ff7840}
+.helm-console .hc-btn.danger-pulse{background:rgba(155,32,26,.92);border-color:#ff7a70;color:#fff}
+.helm-console .hc-radar-card{padding:5px 7px;border-radius:6px;background:rgba(11,24,38,.82);border:1px solid rgba(140,196,232,.2);display:flex;flex-direction:column;gap:4px}
+.helm-console.helm-night .hc-radar-card{background:rgba(26,8,10,.88);border-color:rgba(205,76,58,.32)}
+.helm-console .hc-radar-card-head{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.helm-console .hc-radar-card-title{font-size:10.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.helm-console .hc-radar-card-btns{display:flex;gap:2px;flex-shrink:0}
+.helm-console .hc-radar-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:10px}
+.helm-console .hc-radar-grid>div{display:flex;justify-content:space-between;gap:4px}
+.helm-console .hc-radar-grid>div.wide{grid-column:1 / -1}
+.helm-console .hc-radar-grid span{color:#8fb0c6}
+.helm-console.helm-night .hc-radar-grid span{color:#be604e}
+.helm-console .hc-radar-grid .warn b{color:#ffd257}
+.helm-console .hc-radar-grid .bad b{color:#ff5d55}
+.helm-console .hc-radar-list{display:flex;flex-direction:column;gap:2px;max-height:76px;overflow-y:auto}
+.helm-console .hc-radar-item{display:flex;justify-content:space-between;gap:6px;padding:3px 6px;border-radius:4px;border:1px solid rgba(140,196,232,.16);background:rgba(12,27,40,.72);color:inherit;font:inherit;font-size:9.5px;cursor:pointer;text-align:left}
+.helm-console .hc-radar-item .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.helm-console .hc-radar-item.sel{border-color:rgba(255,255,255,.65);background:rgba(32,64,86,.82)}
+.helm-console .hc-radar-item.warn{border-color:rgba(255,210,87,.58);color:#ffe494}
+.helm-console .hc-radar-item.bad{border-color:rgba(255,93,85,.72);color:#ffaaa6}
+.helm-console .hc-radar-ebl{font-size:9.5px;color:#9fc3dc;text-align:right;margin-top:auto}
+.helm-console.helm-night .hc-radar-ebl{color:#d07460}
 .helm-console .hc-chip{font-size:10.5px;color:#9fc3dc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .helm-console.helm-night .hc-chip{color:#cf6f58}
 .helm-console .hc-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
@@ -99,6 +145,7 @@ const HELM_CSS = `
 @media (max-width:759px){
   .helm-console{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));max-width:none;padding:6px 8px;gap:5px}
   .helm-console .hc-deck{grid-template-columns:1fr 1fr;gap:6px}
+  .helm-console .hc-radar{grid-template-columns:1fr;gap:6px}
   .helm-console .hc-center{grid-column:1 / -1;order:-1}
   .helm-console .hc-tele-body{min-height:76px}
   .helm-console .hc-btn{padding:4px 7px;font-size:10.5px}
@@ -130,7 +177,12 @@ const DIM_CYCLE: readonly HelmDimMode[] = ['auto', 'day', 'night'];
 
 export class HelmConsole {
   private readonly root: HTMLDivElement;
+  private readonly helmTabBtn: HTMLButtonElement;
+  private readonly radarTabBtn: HTMLButtonElement;
   private readonly chipEl: HTMLSpanElement;
+  private readonly deckEl: HTMLDivElement;
+  private readonly radarPaneEl: HTMLDivElement;
+  private readonly radarPpi: RadarPpi;
   private readonly wingsEl: HTMLDivElement;
   private readonly wingBtns = new Map<BridgeStation, HTMLButtonElement>();
   private readonly dimBtn: HTMLButtonElement;
@@ -149,6 +201,7 @@ export class HelmConsole {
   private readonly thrVal: HTMLSpanElement;
 
   private open = false;
+  private activeTab: HelmTab = 'helm';
   private openedByAuto = false;
   private userOverride: 'open' | 'closed' | null = null;
   private dimMode: HelmDimMode = 'auto';
@@ -160,6 +213,7 @@ export class HelmConsole {
   private lastThrText = '';
   private lastNightClass = false;
   private lastChartVisible = true;
+  private lastRadarTabTxt = 'RADAR';
 
   constructor(
     parent: HTMLElement,
@@ -187,13 +241,28 @@ export class HelmConsole {
 
     const tabs = document.createElement('div');
     tabs.className = 'hc-tabs';
-    const tab = document.createElement('span');
-    tab.className = 'hc-tab';
-    tab.textContent = 'BRIDGE HELM';
+    this.helmTabBtn = document.createElement('button');
+    this.helmTabBtn.type = 'button';
+    this.helmTabBtn.className = 'hc-tab active';
+    this.helmTabBtn.textContent = 'HELM';
+    this.helmTabBtn.title = 'Bridge Helm controls (N)';
+    this.helmTabBtn.addEventListener('click', () => {
+      this.helmTabBtn.blur();
+      this.openTab('helm');
+    });
+    this.radarTabBtn = document.createElement('button');
+    this.radarTabBtn.type = 'button';
+    this.radarTabBtn.className = 'hc-tab';
+    this.radarTabBtn.textContent = 'RADAR';
+    this.radarTabBtn.title = 'Marine Radar / ARPA PPI (Shift+N)';
+    this.radarTabBtn.addEventListener('click', () => {
+      this.radarTabBtn.blur();
+      this.openTab('radar');
+    });
     this.chipEl = document.createElement('span');
     this.chipEl.className = 'hc-chip';
     this.chipEl.textContent = '0.0 kn · UKC --';
-    tabs.append(tab, this.chipEl);
+    tabs.append(this.helmTabBtn, this.radarTabBtn, this.chipEl);
 
     const tools = document.createElement('div');
     tools.className = 'hc-tools';
@@ -266,6 +335,7 @@ export class HelmConsole {
     // 3-column instrument deck
     const deck = document.createElement('div');
     deck.className = 'hc-deck';
+    this.deckEl = deck;
 
     this.telegraph = new EngineTelegraph(maxRpm, (val) => this.cb.onThrottle(val));
 
@@ -442,13 +512,74 @@ export class HelmConsole {
     });
     this.routeBarEl.append(this.routeBarTxtEl, routeEditBtn);
 
-    this.root.append(head, this.routeBarEl, deck);
+    this.radarPaneEl = document.createElement('div');
+    this.radarPaneEl.className = 'hc-radar-pane';
+    this.radarPpi = new RadarPpi({
+      onToggleAcquire: (id) => this.cb.onRadarToggleAcquire(id),
+      onAckAlarm: () => this.cb.onRadarAckAlarm(),
+      onAutoGuardChanged: (enabled) => this.cb.onRadarAutoGuardChanged?.(enabled),
+    });
+    this.radarPaneEl.appendChild(this.radarPpi.element);
+
+    this.root.append(head, this.routeBarEl, deck, this.radarPaneEl);
     parent.appendChild(this.root);
+    this.syncTabDom();
     this.setChartVisible(true);
   }
 
   isOpen(): boolean {
     return this.open;
+  }
+
+  getActiveTab(): HelmTab {
+    return this.activeTab;
+  }
+
+  private syncTabDom(): void {
+    const isHelm = this.activeTab === 'helm';
+    this.helmTabBtn.classList.toggle('active', isHelm);
+    this.radarTabBtn.classList.toggle('active', !isHelm);
+    this.deckEl.style.display = isHelm ? '' : 'none';
+    this.radarPaneEl.classList.toggle('show', !isHelm);
+    if (!isHelm) {
+      this.routeBarEl.classList.remove('show');
+    }
+  }
+
+  openTab(tab: HelmTab): void {
+    const changed = this.activeTab !== tab;
+    this.activeTab = tab;
+    this.syncTabDom();
+    if (!this.open) {
+      this.setOpen(true, 'user');
+    }
+    if (changed) {
+      this.cb.onTabChanged?.(tab);
+    }
+  }
+
+  toggleTab(tab: HelmTab): void {
+    if (this.open && this.activeTab === tab) {
+      this.setOpen(false, 'user');
+      return;
+    }
+    this.openTab(tab);
+  }
+
+  setShoreline(data: ShorelineData | null, geo: Geo): void {
+    this.radarPpi.setShoreline(data, geo);
+  }
+
+  setBridges(lake: LakeId, geo: Geo): void {
+    this.radarPpi.setBridges(lake, geo);
+  }
+
+  setDefaultRadarRange(lake: LakeId): void {
+    this.radarPpi.setDefaultRange(lake);
+  }
+
+  resetRadarState(): void {
+    this.radarPpi.resetState();
   }
 
   setOpen(open: boolean, source: 'user' | 'auto' = 'user'): void {
@@ -495,12 +626,22 @@ export class HelmConsole {
     player: VesselSnapshot | undefined;
     apSnap: AutopilotSnapshot;
     routeSnap: RouteGuidanceSnapshot;
+    arpaResult: ArpaEvaluationResult;
+    unackedDanger: boolean;
+    realDt: number;
     cameraMode: CameraMode;
     bridgeStation: BridgeStation;
     bridgeLookYawDeg: number;
   }): void {
     if (!this.open || !params.world || !params.player) return;
-    const { world, player, apSnap, routeSnap, cameraMode, bridgeStation } = params;
+    const { world, player, apSnap, routeSnap, arpaResult, unackedDanger, realDt, cameraMode, bridgeStation } = params;
+
+    const rTabTxt = arpaResult.dangerCount > 0 ? 'RADAR ⚠' : 'RADAR';
+    if (rTabTxt !== this.lastRadarTabTxt) {
+      this.lastRadarTabTxt = rTabTxt;
+      this.radarTabBtn.textContent = rTabTxt;
+    }
+    this.radarTabBtn.classList.toggle('danger', arpaResult.dangerCount > 0);
 
     const nightBlend = resolveHelmNightBlend(this.dimMode, world.atmosphere?.nightFactor ?? 0);
     const pal = getHelmPalette(nightBlend);
@@ -531,6 +672,18 @@ export class HelmConsole {
 
     // Keep chart padding valid if responsive resize hides chart externally
     this.root.style.setProperty('--helm-right-pad', this.lastChartVisible ? '212px' : '12px');
+
+    if (this.activeTab === 'radar') {
+      this.radarPpi.update({
+        world,
+        player,
+        arpa: arpaResult,
+        unackedDanger,
+        palette: pal,
+        realDt,
+      });
+      return;
+    }
 
     // Instruments
     this.telegraph.update(player.input.throttle, player.rpm, pal);

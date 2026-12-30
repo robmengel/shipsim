@@ -29,6 +29,7 @@ export interface HudCallbacks {
   onToggleMute?: () => void;
   onVolumeChange?: (vol: number) => void;
   onToggleHelm?: () => void;
+  onToggleRadar?: () => void;
   onToggleAutopilot?: () => void;
   onApNudge?: (deltaDeg: number) => void;
   onApDisengage?: () => void;
@@ -151,7 +152,7 @@ V        submerge / surface (submarine)
 T / G    fire bow / stern torpedo (sub)
 Shift+WASD / Arrows aim · Space center
 C camera   [ ] time   P pause
-N helm   O/Shift+O autopilot HDG/TRACK   ,/. AP hdg (±1° / Shift ±10°)
+N / Shift+N helm · radar   O / Shift+O autopilot HDG / TRACK
 1/2/3 bridge wings (in bridge cam) · drag to look
 K contracts  J logbook  M moor / chart  Tab map
 -/= zoom · R reset · ?/H hide help · drag to orbit`;
@@ -254,6 +255,8 @@ export class Hud {
   private readonly volSlider: HTMLInputElement;
   private readonly aimBar: HTMLElement;
   private readonly helmBtn: HTMLButtonElement;
+  private readonly radarBtn: HTMLButtonElement;
+  private lastRadarTxt = 'RADAR';
   private readonly blEl: HTMLElement;
   private readonly apCompactBtn: HTMLButtonElement;
   private readonly apBar: HTMLElement;
@@ -376,6 +379,9 @@ export class Hud {
 
     this.helmBtn = makeButton('HELM', 'btn', actions, () => cb.onToggleHelm?.());
     this.helmBtn.title = 'Toggle Bridge Helm Console (N)';
+
+    this.radarBtn = makeButton('RADAR', 'btn', actions, () => cb.onToggleRadar?.());
+    this.radarBtn.title = 'Toggle Marine Radar / ARPA PPI (Shift+N)';
 
     this.submergeBtn = makeButton('DIVE (V)', 'btn', actions, () => cb.onToggleSubmerge?.());
     this.submergeBtn.title = 'Submerge to conning-tower trim / surface (V)';
@@ -536,6 +542,16 @@ export class Hud {
 
   setHelmOpen(open: boolean): void {
     this.helmBtn.classList.toggle('active', open);
+  }
+
+  setRadarState(open: boolean, dangerCount: number): void {
+    this.radarBtn.classList.toggle('active', open);
+    this.radarBtn.classList.toggle('torp-btn', dangerCount > 0);
+    const txt = dangerCount > 0 ? 'RADAR !' : 'RADAR';
+    if (txt !== this.lastRadarTxt) {
+      this.lastRadarTxt = txt;
+      this.radarBtn.textContent = txt;
+    }
   }
 
   setCompactHelmHidden(hidden: boolean): void {
