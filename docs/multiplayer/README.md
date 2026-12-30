@@ -1,14 +1,15 @@
 # RFC-001: Server-Authoritative Multiplayer Architecture
 
-**Status:** Draft  
-**Target:** Monorepo (`sim-core` / `server` / `client`)  
+**Status:** Shipped  
+**Target:** Monorepo (`@shipsim/sim-core` / `@shipsim/server` / `@shipsim/client`)  
 **Scope:** Multi-vessel Great Lakes simulation with full offline single-player parity
 
 ## Overview & Constraints
 
-- **Vessel dynamics:** Heavy displacement freighters with high inertia, slow rudder/engine telegraph response, bow/stern thrusters, current/wind forces, bathymetry/grounding, and tight river/lock passages, alongside high-speed planing craft.
-- **Scale & geography:** Large open-water areas combined with congested narrow channels and locks (Soo Locks, Chicago Harbor Lock, Detroit/St. Clair Rivers).
-- **Compatibility:** Single-player offline mode must remain functional via a local Web Worker server shim implementing the same transport interface.
+- **Vessel dynamics:** Heavy displacement freighters with high inertia, slow rudder/engine telegraph response, bow/stern thrusters, current/wind forces, bathymetry/grounding, and tight river/lock passages, alongside high-speed planing craft and submarine physics.
+- **Scale & geography:** Large open-water areas combined with congested narrow channels and locks (Soo Locks, Chicago Harbor Lock, Welland Canal's 8-lock / 11-chamber staircase, Detroit/St. Clair Rivers).
+- **Compatibility:** Single-player offline mode runs via a local Web Worker server shim (`WorkerSessionTransport`) implementing the same transport interface.
+- **Self-hosting:** 1-command self-hosting via `scripts/host-multiplayer.mjs` using **Tailscale Funnel** (with Cloudflare Quick Tunnel fallback) and `/api/mp-server` lobby discovery.
 - **Render decoupling:** WebGPU/WebGL2 water displacement, wakes, and visuals stay 100% client-side, driven by server weather seeds and vessel state.
 
 ## Documents
