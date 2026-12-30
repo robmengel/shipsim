@@ -779,6 +779,10 @@ export class ChartOverlay {
     this.routeCb = cb;
   }
 
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
   setRouteState(
     waypoints: readonly RouteWaypoint[],
     guidance: RouteGuidanceSnapshot,

@@ -21,6 +21,8 @@ export interface PilothouseInteractionCallbacks {
   onToggleSearchlight: () => void;
   onSetSearchlightAim: (yawRad: number, pitchRad: number) => void;
   onCycleAutopilot: () => void;
+  onFocusMfd?: (mfd: 'radar' | 'sounder' | 'ecdis' | 'vhf') => void;
+  onCycleWiper?: () => void;
   onAudioGesture: () => void;
 }
 
@@ -227,6 +229,16 @@ export class PilothouseInteraction {
         this.cb.onCycleAutopilot();
       } else if (ctrl === 'searchlight') {
         this.cb.onToggleSearchlight();
+      } else if (ctrl === 'wiper') {
+        this.cb.onCycleWiper?.();
+      } else if (ctrl === 'mfd_radar') {
+        this.cb.onFocusMfd?.('radar');
+      } else if (ctrl === 'mfd_sounder') {
+        this.cb.onFocusMfd?.('sounder');
+      } else if (ctrl === 'mfd_ecdis') {
+        this.cb.onFocusMfd?.('ecdis');
+      } else if (ctrl === 'mfd_vhf') {
+        this.cb.onFocusMfd?.('vhf');
       } else if (ctrl === 'helm') {
         if (now - this.lastHelmClickMs < 340) {
           this.cb.onRudder(0);

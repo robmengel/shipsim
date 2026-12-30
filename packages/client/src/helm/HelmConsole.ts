@@ -11,6 +11,7 @@ import { mToFt, msToKn, radToDeg } from '@shipsim/sim-core/shared/units';
 import type { Geo, LakeId } from '@shipsim/sim-core/sim/world/Geo';
 import type { BridgeStation, CameraMode } from '../render/camera/CameraRig';
 import type { ShorelineData } from '../render/terrain/ShorelineMesh';
+import type { WiperMode } from '../render/vessels/pilothouseWeather';
 import { EngineTelegraph } from './controls/EngineTelegraph';
 import { getHelmPalette, resolveHelmNightBlend, type HelmDimMode } from './helmTheme';
 import { DepthSounder } from './instruments/DepthSounder';
@@ -31,6 +32,8 @@ export interface HelmConsoleCallbacks {
   onOpenRoutePlanner: () => void;
   onBridgeStation: (station: BridgeStation) => void;
   onBridgeRecenter: () => void;
+  onCycleWiper?: () => void;
+  onToggleHorizonStab?: () => void;
   onOpenChanged: (open: boolean) => void;
   onTabChanged?: (tab: HelmTab) => void;
   onRadarToggleAcquire: (id: string) => void;
@@ -279,6 +282,8 @@ export class HelmConsole {
   private readonly vhfRadio: VhfRadio;
   private readonly wingsEl: HTMLDivElement;
   private readonly wingBtns = new Map<BridgeStation, HTMLButtonElement>();
+  private readonly wiperBtn: HTMLButtonElement;
+  private readonly stabBtn: HTMLButtonElement;
   private readonly dimBtn: HTMLButtonElement;
   private readonly telegraph: EngineTelegraph;
   private readonly gyroTape: GyroTape;
@@ -310,6 +315,7 @@ export class HelmConsole {
   private lastRadarTabTxt = 'RADAR';
   private lastSounderTabTxt = 'DEPTH';
   private lastVhfTabTxt = 'VHF';
+  private lastWiperTxt = 'WPR';
 
   constructor(
     parent: HTMLElement,
@@ -410,6 +416,26 @@ export class HelmConsole {
       this.cb.onBridgeRecenter();
     });
     this.wingsEl.appendChild(recenterBtn);
+
+    this.wiperBtn = document.createElement('button');
+    this.wiperBtn.type = 'button';
+    this.wiperBtn.className = 'hc-btn hc-btn-mini';
+    this.wiperBtn.textContent = 'WPR';
+    this.wiperBtn.title = 'Cycle windshield wiper / spin screen (Off / Int / On)';
+    this.wiperBtn.addEventListener('click', () => {
+      this.wiperBtn.blur();
+      this.cb.onCycleWiper?.();
+    });
+    this.stabBtn = document.createElement('button');
+    this.stabBtn.type = 'button';
+    this.stabBtn.className = 'hc-btn hc-btn-mini';
+    this.stabBtn.textContent = 'STAB';
+    this.stabBtn.title = 'Toggle bridge horizon pitch stabilization';
+    this.stabBtn.addEventListener('click', () => {
+      this.stabBtn.blur();
+      this.cb.onToggleHorizonStab?.();
+    });
+    this.wingsEl.append(this.wiperBtn, this.stabBtn);
 
     this.dimBtn = document.createElement('button');
     this.dimBtn.type = 'button';
@@ -727,6 +753,40 @@ export class HelmConsole {
     this.radarPpi.resetState();
   }
 
+  getInstrumentCanvases(): { radar: HTMLCanvasElement; sounder: HTMLCanvasElement } {
+    return {
+      radar: this.radarPpi.getCanvas(),
+      sounder: this.depthSounder.getCanvas(),
+    };
+  }
+
+  updateBridgeMfds(params: {
+    world: WorldSnapshot;
+    player: VesselSnapshot;
+    arpaResult: ArpaEvaluationResult;
+    unackedDanger: boolean;
+    sounderSnap: SounderSnapshot;
+    realDt: number;
+  }): void {
+    const nightBlend = resolveHelmNightBlend(this.dimMode, params.world.atmosphere?.nightFactor ?? 0);
+    const pal = getHelmPalette(nightBlend);
+    const skipRadar = this.open && this.activeTab === 'radar';
+    const skipSounder = this.open && this.activeTab === 'sounder';
+    if (!skipRadar) {
+      this.radarPpi.update({
+        world: params.world,
+        player: params.player,
+        arpa: params.arpaResult,
+        unackedDanger: params.unackedDanger,
+        palette: pal,
+        realDt: params.realDt,
+      });
+    }
+    if (!skipSounder) {
+      this.depthSounder.update(params.sounderSnap, params.world.waterLevelM, pal);
+    }
+  }
+
   setOpen(open: boolean, source: 'user' | 'auto' = 'user'): void {
     if (source === 'user') {
       this.userOverride = open ? 'open' : 'closed';
@@ -779,6 +839,8 @@ export class HelmConsole {
     cameraMode: CameraMode;
     bridgeStation: BridgeStation;
     bridgeLookYawDeg: number;
+    wiperMode?: WiperMode;
+    horizonStabilized?: boolean;
   }): void {
     if (!this.open || !params.world || !params.player) return;
     const {
@@ -846,6 +908,14 @@ export class HelmConsole {
       for (const [st, btn] of this.wingBtns) {
         btn.classList.toggle('active', st === bridgeStation);
       }
+      const wMode = params.wiperMode ?? 'off';
+      const wTxt = wMode === 'off' ? 'WPR' : wMode === 'intermittent' ? 'WPR:INT' : 'WPR:ON';
+      if (wTxt !== this.lastWiperTxt) {
+        this.lastWiperTxt = wTxt;
+        this.wiperBtn.textContent = wTxt;
+      }
+      this.wiperBtn.classList.toggle('active', wMode !== 'off');
+      this.stabBtn.classList.toggle('active', Boolean(params.horizonStabilized));
     }
 
     // Keep chart padding valid if responsive resize hides chart externally

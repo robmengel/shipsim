@@ -15,6 +15,7 @@ import {
   type PilothouseLayoutSpec,
   type PilothouseLightingState,
 } from './pilothouseSpec';
+import { PilothouseDisplays, type PilothouseDisplayInput } from './PilothouseDisplays';
 
 export interface PilothouseInteriorOptions {
   shaftCount?: number;
@@ -124,6 +125,8 @@ function makeQuadGeo(
   b: THREE.Vector3,
   c: THREE.Vector3,
   d: THREE.Vector3,
+  u0 = 0,
+  u1 = 1,
 ): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array([
@@ -135,7 +138,7 @@ function makeQuadGeo(
     d.x, d.y, d.z,
   ]);
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([u0, 0, u1, 0, u1, 1, u0, 0, u1, 1, u0, 1]), 2));
   geo.computeVertexNormals();
   return geo;
 }
@@ -205,11 +208,14 @@ export class PilothouseInterior {
   readonly group = new THREE.Group();
   readonly anchors: PilothouseAnchors;
   readonly interactiveTargets: THREE.Object3D[] = [];
+  readonly displays = new PilothouseDisplays();
 
   private readonly glassMat: THREE.MeshStandardMaterial;
+  private readonly glassWeatherMat: THREE.MeshStandardMaterial;
   private readonly lampMat: THREE.MeshStandardMaterial;
   private readonly hitMat: THREE.MeshBasicMaterial;
   private readonly gaugeMats: THREE.MeshStandardMaterial[] = [];
+  private readonly mfdScreenMats: THREE.MeshStandardMaterial[] = [];
   private readonly ownedTextures: THREE.Texture[] = [];
   private readonly highlightMats = new Map<PilothouseControlId, HighlightableMat[]>();
   private hoveredControl: PilothouseControlId | null = null;
@@ -225,6 +231,12 @@ export class PilothouseInterior {
   private readonly searchlightLedMat: THREE.MeshStandardMaterial | null;
   private readonly apSwitchPivot: THREE.Group;
   private readonly apLedMat: THREE.MeshStandardMaterial;
+
+  // Milestone 10C: wipers, Kent spin screen & wiper switch
+  private readonly spinScreenPivot: THREE.Group | null = null;
+  private readonly wiperPivots: THREE.Group[] = [];
+  private readonly wiperSwitchPivot: THREE.Group;
+  private readonly wiperLedMat: THREE.MeshStandardMaterial;
 
   private controlsInitialized = false;
   private curHelmRot = 0;
@@ -324,6 +336,16 @@ export class PilothouseInterior {
       metalness: 0.22,
       side: THREE.DoubleSide,
     });
+    this.glassWeatherMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      roughness: 0.15,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      ...(this.displays.weatherTex ? { map: this.displays.weatherTex } : {}),
+    });
     this.lampMat = new THREE.MeshStandardMaterial({
       color: 0xffd7b0,
       emissive: 0xffe1b8,
@@ -346,6 +368,19 @@ export class PilothouseInterior {
         metalness: 0.15,
       });
       this.gaugeMats.push(mat);
+      return mat;
+    };
+
+    const makeScreenMat = (tex: THREE.CanvasTexture | null, fallbackHex: number) => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: tex ? 0x05080a : 0x101820,
+        ...(tex
+          ? { map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.88 }
+          : { emissive: fallbackHex, emissiveIntensity: 0.35 }),
+        roughness: 0.18,
+        metalness: 0.12,
+      });
+      this.mfdScreenMats.push(mat);
       return mat;
     };
 
@@ -430,6 +465,24 @@ export class PilothouseInterior {
       const glassMesh = new THREE.Mesh(makeQuadGeo(b0, b1, t1, t0), this.glassMat);
       glassMesh.name = 'glass';
       this.group.add(glassMesh);
+
+      const mx = (b0.x + b1.x) * 0.5;
+      const mz = (b0.z + b1.z) * 0.5 - doorForeZ;
+      const mLen = Math.max(Math.hypot(mx, mz), 1e-4);
+      const inOff = new THREE.Vector3((-mx / mLen) * 0.025, 0, (-mz / mLen) * 0.025);
+      const weatherMesh = new THREE.Mesh(
+        makeQuadGeo(
+          b0.clone().add(inOff),
+          b1.clone().add(inOff),
+          t1.clone().add(inOff),
+          t0.clone().add(inOff),
+          i / segs,
+          (i + 1) / segs,
+        ),
+        this.glassWeatherMat,
+      );
+      weatherMesh.name = 'glass_weather';
+      this.group.add(weatherMesh);
 
       addStrut(this.group, b0, b1, 0.08, 0.14, mConsoleTop);
       const r0 = b0.clone().setY(s.sillY - 0.01).multiplyScalar(0.97);
@@ -521,8 +574,16 @@ export class PilothouseInterior {
       addBox(this.group, hw * 2, 0.04, 0.1, mRail, 0, s.sillY, s.aftZ);
     }
 
-    // 3. Overhead deckhead, beams, soffit, rudder repeater bezel & speaker
+    // 3. Overhead deckhead, beams, soffit, rudder repeater bezel, VHF LCD & speaker
     const overheadRudderMount = new THREE.Vector3(0, s.headerY + 0.01, s.frontZ + 0.22);
+    const mRadarScr = makeScreenMat(this.displays.mfdRadarTex, 0x3ad98b);
+    const mSounderScr = makeScreenMat(this.displays.mfdSounderTex, 0x45d6ff);
+    const mEcdisScr = makeScreenMat(this.displays.mfdEcdisTex, 0x62b8e8);
+    const mVhfScr = makeScreenMat(this.displays.mfdVhfTex, 0x7ef2c8);
+    const mGyroScr = makeScreenMat(this.displays.gyroTex, 0xffe0a3);
+    const mRudderScr = makeScreenMat(this.displays.rudderTex, 0x5ad8ff);
+    const mWingScr = makeScreenMat(this.displays.wingRepeaterTex, 0x5ad8ff);
+
     if (s.hasRoof) {
       addBox(
         this.group,
@@ -540,17 +601,19 @@ export class PilothouseInterior {
       }
       addBox(this.group, hw * 1.45, 0.12, 0.28, mConsoleBody, 0, s.headerY + 0.1, s.frontZ + 0.22);
       addBox(this.group, 0.56, 0.11, 0.14, mConsoleTop, overheadRudderMount.x, overheadRudderMount.y, overheadRudderMount.z);
-      addBox(
-        this.group,
-        0.46,
-        0.05,
-        0.02,
-        makeGaugeMat(0x5ad8ff),
-        overheadRudderMount.x,
-        overheadRudderMount.y,
-        overheadRudderMount.z + 0.08,
-      );
-      addBox(this.group, 0.22, 0.12, 0.16, mConsoleBody, -Math.min(hw - 0.4, 0.72), s.ceilingY - 0.1, s.frontZ + 0.42);
+      const rudPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.095), mRudderScr);
+      rudPlane.position.set(overheadRudderMount.x, overheadRudderMount.y, overheadRudderMount.z + 0.074);
+      this.group.add(rudPlane);
+
+      // Overhead VHF marine radio LCD box
+      const vhfX = -Math.min(hw - 0.45, 0.72);
+      const vhfY = s.headerY + 0.03;
+      const vhfZ = s.frontZ + 0.26;
+      addBox(this.group, 0.34, 0.14, 0.16, mConsoleBody, vhfX, vhfY, vhfZ);
+      const vhfPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.11), mVhfScr);
+      vhfPlane.position.set(vhfX, vhfY, vhfZ + 0.084);
+      this.group.add(vhfPlane);
+      registerHitBox('mfd_vhf', 0.38, 0.2, 0.22, vhfX, vhfY, vhfZ + 0.04);
     } else if (this.archetype === 'naval_open') {
       addBox(this.group, hw * 1.92, 0.06, 0.52, mTrim, 0, s.headerY + 0.05, s.frontZ + 0.22);
       for (const side of [-1, 1] as const) {
@@ -565,6 +628,56 @@ export class PilothouseInterior {
       }
     }
 
+    // 3B. Kent Clear-View Spin Screen (classic_laker) or Dual Windshield Wipers
+    if (this.archetype === 'classic_laker') {
+      const cIdx = Math.floor(segs / 2);
+      const cx = (botPts[cIdx]!.x + botPts[cIdx + 1]!.x + topPts[cIdx]!.x + topPts[cIdx + 1]!.x) * 0.25;
+      const cy = (s.sillY + s.headerY) * 0.5 + 0.02;
+      const cz = s.frontZ + 0.04;
+      const spinMount = new THREE.Group();
+      spinMount.position.set(cx, cy, cz);
+      spinMount.rotation.x = -s.glassRakeRad;
+      this.spinScreenPivot = new THREE.Group();
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.015, 8, 24), mMetal);
+      const boss = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.035, 12), mMetal);
+      boss.rotation.x = Math.PI / 2;
+      const glint = new THREE.Mesh(
+        new THREE.BoxGeometry(0.38, 0.012, 0.008),
+        new THREE.MeshBasicMaterial({ color: 0xdeecf5, transparent: true, opacity: 0.42 }),
+      );
+      this.spinScreenPivot.add(ring, boss, glint);
+      spinMount.add(this.spinScreenPivot);
+      this.group.add(spinMount);
+    } else if (this.archetype !== 'conning_tower') {
+      const wiperLen = (s.headerY - s.sillY) * 0.58;
+      const bladeLen = wiperLen * 0.58;
+      const mWiper = new THREE.MeshStandardMaterial({ color: '#14181c', roughness: 0.55, metalness: 0.5 });
+      for (const uFrac of [0.41, 0.59]) {
+        const angle = Math.PI - uFrac * Math.PI;
+        const nx = Math.cos(angle);
+        const nz = -Math.sin(angle);
+        const bx = nx * hw;
+        const bz = doorForeZ + nz * (doorForeZ - s.frontZ);
+        const tx = bx + nx * rakeD;
+        const tz = bz + nz * rakeD;
+        const tH = 0.9;
+        const px = bx + (tx - bx) * tH - nx * 0.038;
+        const py = s.sillY + (s.headerY - s.sillY) * tH;
+        const pz = bz + (tz - bz) * tH - nz * 0.038;
+
+        const wMount = new THREE.Group();
+        wMount.position.set(px, py, pz);
+        wMount.rotation.x = -s.glassRakeRad;
+        const wPiv = new THREE.Group();
+        wPiv.rotation.z = -0.68;
+        addBox(wPiv, 0.014, wiperLen, 0.014, mWiper, 0, -wiperLen * 0.5, 0);
+        addBox(wPiv, 0.012, bladeLen, 0.022, mWiper, 0, -wiperLen * 0.82, 0.006);
+        wMount.add(wPiv);
+        this.group.add(wMount);
+        this.wiperPivots.push(wPiv);
+      }
+    }
+
     // 4. Archetype-specific static console bodies & MFD bays (strictly below sillY!)
     const consoleH = s.sillY - s.floorY;
     const helmMount = new THREE.Vector3(0, topSafeY - 0.18, wheelZ);
@@ -574,11 +687,30 @@ export class PilothouseInterior {
     const mfdLeftMount = new THREE.Vector3(-0.62, topSafeY - 0.06, frontConsoleZ - 0.04);
     const mfdRightMount = new THREE.Vector3(0.62, topSafeY - 0.06, frontConsoleZ - 0.04);
     let apPos = new THREE.Vector3(-0.28, topSafeY - 0.06, frontConsoleZ + 0.08);
+    let wiperPos = new THREE.Vector3(0.28, topSafeY - 0.06, frontConsoleZ + 0.08);
+
+    const mountScreen = (
+      id: PilothouseControlId,
+      mat: THREE.MeshStandardMaterial,
+      w: number,
+      h: number,
+      x: number,
+      y: number,
+      z: number,
+      rotX: number,
+      rotY = 0,
+    ) => {
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      plane.position.set(x, y, z);
+      plane.rotation.set(rotX, rotY, 0);
+      this.group.add(plane);
+      registerHitBox(id, w + 0.08, Math.max(0.18, h * 0.8), Math.max(0.18, h * 0.8), x, y, z);
+    };
 
     if (this.archetype === 'classic_laker') {
       addBox(this.group, 0.46, consoleH * 0.86, 0.34, mConsoleBody, 0, s.floorY + consoleH * 0.43, wheelZ);
       helmMount.set(0, topSafeY - 0.18, wheelZ + 0.16);
-      // Brass compass binnacle & corrector spheres
+      // Brass compass binnacle & corrector spheres + live gyrocompass card
       addCyl(this.group, 0.14, 0.19, consoleH * 0.82, mConsoleBody, 0, s.floorY + consoleH * 0.41, frontConsoleZ - 0.16, 14);
       addCyl(this.group, 0.16, 0.14, 0.14, mMetal, 0, topSafeY - 0.12, frontConsoleZ - 0.16, 14);
       const portSphere = new THREE.Mesh(
@@ -591,9 +723,13 @@ export class PilothouseInterior {
         new THREE.MeshStandardMaterial({ color: '#1f8a48', roughness: 0.35 }),
       );
       stbdSphere.position.set(0.22, topSafeY - 0.14, frontConsoleZ - 0.16);
-      const card = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.02, 12), makeGaugeMat(0xffe0a3));
+      const card = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.02, 16), makeGaugeMat(0xffe0a3));
       card.position.set(0, topSafeY - 0.04, frontConsoleZ - 0.16);
-      this.group.add(portSphere, stbdSphere, card);
+      const gyroDial = new THREE.Mesh(new THREE.CircleGeometry(0.108, 24), mGyroScr);
+      gyroDial.rotation.x = -Math.PI / 2;
+      gyroDial.position.set(0, topSafeY - 0.028, frontConsoleZ - 0.16);
+      this.group.add(portSphere, stbdSphere, card, gyroDial);
+      gyroMount.set(0, topSafeY - 0.028, frontConsoleZ - 0.16);
 
       // Starboard Chadburn pedestal base
       telegraphMount.set(0.84, topSafeY - 0.18, frontConsoleZ + 0.04);
@@ -607,13 +743,20 @@ export class PilothouseInterior {
 
       // Port radar / MFD stand + thruster base
       addBox(this.group, 0.56, consoleH * 0.82, 0.42, mConsoleBody, -0.92, s.floorY + consoleH * 0.41, frontConsoleZ);
-      addBox(this.group, 0.48, 0.05, 0.34, makeGaugeMat(0x3ad98b), -0.92, topSafeY - 0.06, frontConsoleZ);
       mfdLeftMount.set(-0.92, topSafeY - 0.06, frontConsoleZ);
+      mountScreen('mfd_radar', mRadarScr, 0.44, 0.34, -0.92, topSafeY - 0.04, frontConsoleZ, -Math.PI / 2 + 0.34);
+
+      // Starboard depth-sounder pedestal
+      addBox(this.group, 0.42, consoleH * 0.78, 0.34, mConsoleBody, 0.48, s.floorY + consoleH * 0.39, frontConsoleZ - 0.06);
+      mfdRightMount.set(0.48, topSafeY - 0.08, frontConsoleZ - 0.06);
+      mountScreen('mfd_sounder', mSounderScr, 0.34, 0.25, 0.48, topSafeY - 0.075, frontConsoleZ - 0.06, -Math.PI / 2 + 0.34);
+
       thrusterMount.set(-0.48, topSafeY - 0.16, frontConsoleZ + 0.06);
       if (this.hasBowThruster) {
         addBox(this.group, 0.22, 0.08, 0.18, mConsoleBody, thrusterMount.x, thrusterMount.y - 0.05, thrusterMount.z);
       }
       apPos.set(0.32, topSafeY - 0.14, wheelZ + 0.06);
+      wiperPos.set(0.48, topSafeY - 0.14, wheelZ + 0.06);
     } else if (this.archetype === 'modern_panoramic') {
       const cW = hw * 1.48;
       addBox(this.group, cW, consoleH * 0.84, 0.54, mConsoleBody, 0, s.floorY + consoleH * 0.42, frontConsoleZ);
@@ -621,16 +764,23 @@ export class PilothouseInterior {
       for (const sx of [-0.95, 0.95]) {
         const bay = addBox(this.group, 0.66, 0.06, 0.36, mMullion, sx, topSafeY - 0.02, frontConsoleZ - 0.02);
         bay.rotation.x = 0.25;
-        const scr = addBox(this.group, 0.58, 0.02, 0.28, makeGaugeMat(0x45d6ff), sx, topSafeY + 0.005, frontConsoleZ);
-        scr.rotation.x = 0.25;
       }
-      mfdLeftMount.set(-0.95, topSafeY, frontConsoleZ);
-      mfdRightMount.set(0.95, topSafeY, frontConsoleZ);
-      addBox(this.group, 0.36, 0.025, 0.16, makeGaugeMat(0x5ee08a), 0, topSafeY - 0.015, frontConsoleZ - 0.06);
+      mfdLeftMount.set(-0.95, topSafeY + 0.015, frontConsoleZ - 0.01);
+      mfdRightMount.set(0.95, topSafeY + 0.015, frontConsoleZ - 0.01);
+      mountScreen('mfd_radar', mRadarScr, 0.54, 0.32, -0.95, topSafeY + 0.018, frontConsoleZ - 0.01, -Math.PI / 2 + 0.25);
+      mountScreen('mfd_sounder', mSounderScr, 0.54, 0.32, 0.95, topSafeY + 0.018, frontConsoleZ - 0.01, -Math.PI / 2 + 0.25);
+
+      const gyroDial = new THREE.Mesh(new THREE.CircleGeometry(0.11, 24), mGyroScr);
+      gyroDial.rotation.x = -Math.PI / 2 + 0.2;
+      gyroDial.position.set(0, topSafeY - 0.005, frontConsoleZ - 0.06);
+      this.group.add(gyroDial);
+      gyroMount.set(0, topSafeY - 0.005, frontConsoleZ - 0.06);
+
       helmMount.set(0, topSafeY - 0.14, wheelZ + 0.04);
       telegraphMount.set(0.44, topSafeY - 0.18, frontConsoleZ + 0.08);
       thrusterMount.set(-0.44, topSafeY - 0.14, frontConsoleZ + 0.08);
       apPos.set(-0.24, topSafeY - 0.06, frontConsoleZ + 0.08);
+      wiperPos.set(0.24, topSafeY - 0.06, frontConsoleZ + 0.08);
       for (const side of [-1, 1] as const) {
         const cx = side * 1.18;
         const cz = 0.28;
@@ -642,25 +792,50 @@ export class PilothouseInterior {
       addBox(this.group, hw * 1.44, consoleH * 0.82, 0.46, mConsoleBody, 0, s.floorY + consoleH * 0.41, frontConsoleZ);
       addBox(this.group, hw * 1.48, 0.06, 0.5, mConsoleTop, 0, topSafeY - 0.08, frontConsoleZ);
       addBox(this.group, hw * 1.48, 0.03, 0.04, mAccent, 0, topSafeY - 0.04, frontConsoleZ - 0.24);
-      for (const sx of [-0.52, 0.52]) {
-        addBox(this.group, 0.4, 0.03, 0.24, makeGaugeMat(0x4de3b2), sx, topSafeY - 0.03, frontConsoleZ - 0.04);
-      }
+      mountScreen('mfd_radar', mRadarScr, 0.36, 0.24, -0.52, topSafeY - 0.025, frontConsoleZ - 0.04, -Math.PI / 2 + 0.2);
+      mountScreen('mfd_sounder', mSounderScr, 0.36, 0.24, 0.52, topSafeY - 0.025, frontConsoleZ - 0.04, -Math.PI / 2 + 0.2);
+
+      const gyroDial = new THREE.Mesh(new THREE.CircleGeometry(0.095, 22), mGyroScr);
+      gyroDial.rotation.x = -Math.PI / 2 + 0.18;
+      gyroDial.position.set(0, topSafeY - 0.025, frontConsoleZ - 0.06);
+      this.group.add(gyroDial);
+      gyroMount.set(0, topSafeY - 0.025, frontConsoleZ - 0.06);
+
       helmMount.set(0, topSafeY - 0.12, wheelZ - 0.02);
       telegraphMount.set(0.32, topSafeY - 0.18, frontConsoleZ + 0.08);
       thrusterMount.set(-0.32, topSafeY - 0.14, frontConsoleZ + 0.08);
       apPos.set(-0.18, topSafeY - 0.05, frontConsoleZ + 0.08);
-      mfdLeftMount.set(-0.52, topSafeY - 0.03, frontConsoleZ - 0.04);
-      mfdRightMount.set(0.52, topSafeY - 0.03, frontConsoleZ - 0.04);
+      wiperPos.set(0.18, topSafeY - 0.05, frontConsoleZ + 0.08);
+      mfdLeftMount.set(-0.52, topSafeY - 0.025, frontConsoleZ - 0.04);
+      mfdRightMount.set(0.52, topSafeY - 0.025, frontConsoleZ - 0.04);
     } else if (this.archetype === 'naval_open') {
       addBox(this.group, hw * 1.56, consoleH * 0.78, 0.44, mConsoleBody, 0, s.floorY + consoleH * 0.39, frontConsoleZ);
       addBox(this.group, hw * 1.6, 0.06, 0.48, mConsoleTop, 0, topSafeY - 0.08, frontConsoleZ);
-      for (const sx of [-0.46, 0.46]) {
-        addBox(this.group, 0.36, 0.025, 0.22, makeGaugeMat(0x4df28b), sx, topSafeY - 0.03, frontConsoleZ - 0.03);
-      }
+      mfdLeftMount.set(-0.46, topSafeY - 0.025, frontConsoleZ - 0.03);
+      mfdRightMount.set(0.46, topSafeY - 0.025, frontConsoleZ - 0.03);
+      mountScreen('mfd_radar', mRadarScr, 0.34, 0.22, -0.46, topSafeY - 0.02, frontConsoleZ - 0.03, -Math.PI / 2 + 0.22);
+      mountScreen('mfd_sounder', mSounderScr, 0.34, 0.22, 0.46, topSafeY - 0.02, frontConsoleZ - 0.03, -Math.PI / 2 + 0.22);
+
+      // Dash-mounted gyrocompass, rudder repeater & VHF LCD (open bridge)
+      const gyroDial = new THREE.Mesh(new THREE.CircleGeometry(0.085, 22), mGyroScr);
+      gyroDial.rotation.x = -Math.PI / 2 + 0.22;
+      gyroDial.position.set(0, topSafeY - 0.025, frontConsoleZ - 0.04);
+      this.group.add(gyroDial);
+      gyroMount.set(0, topSafeY - 0.025, frontConsoleZ - 0.04);
+
+      const rudPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.1), mRudderScr);
+      rudPlane.rotation.x = -Math.PI / 2 + 0.55;
+      rudPlane.position.set(0, topSafeY - 0.02, frontConsoleZ - 0.16);
+      this.group.add(rudPlane);
+
+      addBox(this.group, 0.26, 0.08, 0.14, mConsoleBody, 0.78, topSafeY - 0.06, frontConsoleZ + 0.02);
+      mountScreen('mfd_vhf', mVhfScr, 0.22, 0.095, 0.78, topSafeY - 0.015, frontConsoleZ + 0.02, -Math.PI / 2 + 0.38);
+
       helmMount.set(0, topSafeY - 0.12, wheelZ - 0.06);
       telegraphMount.set(0.32, topSafeY - 0.18, frontConsoleZ + 0.08);
       thrusterMount.set(-0.32, topSafeY - 0.14, frontConsoleZ + 0.08);
       apPos.set(-0.2, topSafeY - 0.05, frontConsoleZ + 0.08);
+      wiperPos.set(0.2, topSafeY - 0.05, frontConsoleZ + 0.08);
       for (const side of [-1, 1] as const) {
         addBox(this.group, 0.38, 0.56, 0.34, mSeat, side * 0.74, s.floorY + 0.28, 0.34);
         addBox(this.group, 0.38, 0.44, 0.1, mSeat, side * 0.74, s.floorY + 0.74, 0.46);
@@ -669,7 +844,30 @@ export class PilothouseInterior {
       // conning_tower
       addCyl(this.group, 0.12, 0.16, consoleH * 0.82, mConsoleBody, 0, s.floorY + consoleH * 0.41, frontConsoleZ + 0.02, 12);
       addCyl(this.group, 0.14, 0.12, 0.12, mMetal, 0, topSafeY - 0.14, frontConsoleZ + 0.02, 12);
-      addCyl(this.group, 0.09, 0.09, 0.02, makeGaugeMat(0xff9b54), 0, topSafeY - 0.07, frontConsoleZ + 0.02, 12);
+      const gyroDial = new THREE.Mesh(new THREE.CircleGeometry(0.092, 22), mGyroScr);
+      gyroDial.rotation.x = -Math.PI / 2;
+      gyroDial.position.set(0, topSafeY - 0.075, frontConsoleZ + 0.02);
+      this.group.add(gyroDial);
+      gyroMount.set(0, topSafeY - 0.075, frontConsoleZ + 0.02);
+
+      // Compact port radar pod & starboard depth-sounder pod strictly below sillY
+      addBox(this.group, 0.26, 0.06, 0.2, mConsoleBody, -0.34, topSafeY - 0.12, frontConsoleZ - 0.08);
+      mfdLeftMount.set(-0.34, topSafeY - 0.08, frontConsoleZ - 0.08);
+      mountScreen('mfd_radar', mRadarScr, 0.22, 0.16, -0.34, topSafeY - 0.082, frontConsoleZ - 0.08, -Math.PI / 2 + 0.28);
+
+      addBox(this.group, 0.26, 0.06, 0.2, mConsoleBody, 0.34, topSafeY - 0.12, frontConsoleZ - 0.08);
+      mfdRightMount.set(0.34, topSafeY - 0.08, frontConsoleZ - 0.08);
+      mountScreen('mfd_sounder', mSounderScr, 0.22, 0.16, 0.34, topSafeY - 0.082, frontConsoleZ - 0.08, -Math.PI / 2 + 0.28);
+
+      // Compact dash rudder repeater & port VHF box
+      const rudPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.08), mRudderScr);
+      rudPlane.rotation.x = -Math.PI / 2 + 0.55;
+      rudPlane.position.set(0, topSafeY - 0.06, frontConsoleZ - 0.14);
+      this.group.add(rudPlane);
+
+      addBox(this.group, 0.2, 0.07, 0.12, mConsoleBody, -0.5, topSafeY - 0.14, frontConsoleZ + 0.08);
+      mountScreen('mfd_vhf', mVhfScr, 0.18, 0.075, -0.5, topSafeY - 0.1, frontConsoleZ + 0.08, -Math.PI / 2 + 0.38);
+
       addCyl(this.group, 0.032, 0.028, consoleH * 0.8, mMetal, -0.34, s.floorY + consoleH * 0.4, frontConsoleZ + 0.12, 10);
       addCyl(this.group, 0.09, 0.11, consoleH * 0.76, mConsoleBody, 0.38, s.floorY + consoleH * 0.38, frontConsoleZ + 0.1, 10);
       addCyl(this.group, 0.08, 0.08, 0.04, makeGaugeMat(0xffb35c), 0.38, topSafeY - 0.12, frontConsoleZ + 0.1, 10);
@@ -687,6 +885,7 @@ export class PilothouseInterior {
       telegraphMount.set(0.38, topSafeY - 0.22, frontConsoleZ + 0.1);
       thrusterMount.set(-0.34, topSafeY - 0.16, frontConsoleZ + 0.1);
       apPos.set(-0.2, topSafeY - 0.1, frontConsoleZ + 0.1);
+      wiperPos.set(0.2, topSafeY - 0.1, frontConsoleZ + 0.1);
     }
 
     // 4B. Animated & Raycast-Interactive 3D Helm Controls (Milestone 10B)
@@ -850,6 +1049,24 @@ export class PilothouseInterior {
     this.group.add(apLed);
     registerHitBox('autopilot', 0.18, 0.2, 0.18, apPos.x, apPos.y + 0.02, apPos.z);
 
+    // (7) Wiper / Spin-Screen 3-Position Switch (OFF / INT / ON) + LED (Milestone 10C)
+    this.wiperSwitchPivot = new THREE.Group();
+    this.wiperSwitchPivot.position.copy(wiperPos);
+    const mWip = makeCtrlMat('wiper', '#5ad8ff', 0.35, 0.45);
+    this.wiperLedMat = new THREE.MeshStandardMaterial({
+      color: 0x20262b,
+      emissive: 0x45505a,
+      emissiveIntensity: 0.15,
+      roughness: 0.25,
+    });
+    addCyl(this.group, 0.032, 0.038, 0.024, mConsoleTop, wiperPos.x, wiperPos.y - 0.01, wiperPos.z, 10);
+    addBox(this.wiperSwitchPivot, 0.016, 0.06, 0.02, mWip, 0, 0.03, 0);
+    this.group.add(this.wiperSwitchPivot);
+    const wiperLed = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), this.wiperLedMat);
+    wiperLed.position.set(wiperPos.x, wiperPos.y + 0.012, wiperPos.z - 0.052);
+    this.group.add(wiperLed);
+    registerHitBox('wiper', 0.18, 0.2, 0.18, wiperPos.x, wiperPos.y + 0.02, wiperPos.z);
+
     // 5. Aft Chart Table & Red Night Chart Lamp
     const chartLampPos = new THREE.Vector3(0, s.sillY + 0.28, -0.15);
     if (s.hasChartTable) {
@@ -872,6 +1089,13 @@ export class PilothouseInterior {
       chartPlane.rotation.x = -Math.PI / 2;
       chartPlane.position.set(tblX, tblY + 0.036, tblZ);
       this.group.add(chartPlane);
+
+      // ECDIS live chart / route repeater mounted on chart table
+      const ecdisX = tblX - tblW * 0.22;
+      const ecdisY = tblY + 0.056;
+      const ecdisZ = tblZ - 0.04;
+      addBox(this.group, 0.42, 0.03, 0.34, mConsoleBody, ecdisX, ecdisY - 0.012, ecdisZ);
+      mountScreen('mfd_ecdis', mEcdisScr, 0.36, 0.28, ecdisX, ecdisY + 0.008, ecdisZ, -Math.PI / 2 + 0.16);
 
       const lx = tblX + tblW * 0.28;
       const lz = tblZ - tblD * 0.22;
@@ -924,7 +1148,10 @@ export class PilothouseInterior {
       const px = side * standX;
       addCyl(this.group, 0.11, 0.14, 1.0, mConsoleBody, px, s.floorY + 0.5, standZ, 12);
       addCyl(this.group, 0.16, 0.15, 0.08, mMetal, px, s.floorY + 1.04, standZ, 14);
-      addCyl(this.group, 0.12, 0.12, 0.02, makeGaugeMat(0x5ad8ff), px, s.floorY + 1.09, standZ, 14);
+      const wingDial = new THREE.Mesh(new THREE.CircleGeometry(0.125, 22), mWingScr);
+      wingDial.rotation.x = -Math.PI / 2;
+      wingDial.position.set(px, s.floorY + 1.084, standZ);
+      this.group.add(wingDial);
     }
 
     this.anchors = {
@@ -997,6 +1224,26 @@ export class PilothouseInterior {
     this.apLedMat.emissiveIntensity = state.autopilotMode === 'stby' ? 0.15 : 1.1;
   }
 
+  updateDisplaysAndWeather(input: PilothouseDisplayInput): void {
+    this.displays.update(input);
+    const w = input.weather;
+    if (this.spinScreenPivot) {
+      this.spinScreenPivot.rotation.z = w.spinScreenRad;
+    }
+    for (const p of this.wiperPivots) {
+      p.rotation.z = w.wiperAngleRad;
+    }
+    this.glassWeatherMat.opacity =
+      w.wetness > 0.01 ? Math.max(0.05, Math.min(0.82, w.wetness * 0.85)) : 0;
+
+    this.wiperSwitchPivot.rotation.z =
+      w.wiperMode === 'off' ? -0.55 : w.wiperMode === 'intermittent' ? 0 : 0.55;
+    const wipHex =
+      w.wiperMode === 'on' ? 0x5ee08a : w.wiperMode === 'intermittent' ? 0xffc857 : 0x45505a;
+    this.wiperLedMat.emissive.setHex(wipHex);
+    this.wiperLedMat.emissiveIntensity = w.wiperMode === 'off' ? 0.15 : 1.05;
+  }
+
   update(visible: boolean, nightFactor: number): PilothouseLightingState {
     this.group.visible = visible;
     const lighting = computePilothouseLighting(nightFactor);
@@ -1008,11 +1255,16 @@ export class PilothouseInterior {
         gm.emissive.setHex(lighting.gaugeHex);
         gm.emissiveIntensity = lighting.instrumentBacklight;
       }
+      const scrInt = 0.92 - lighting.nightBlend * 0.24;
+      for (const sm of this.mfdScreenMats) {
+        sm.emissiveIntensity = scrInt;
+      }
     }
     return lighting;
   }
 
   dispose(): void {
+    this.displays.dispose();
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     this.group.traverse((obj) => {

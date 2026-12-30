@@ -77,6 +77,7 @@ import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
 import { PilothouseInterior, type PilothouseInteriorOptions } from './vessels/PilothouseInterior';
 import type { PilothouseControlVisualState } from './vessels/pilothouseControls';
+import type { PilothouseDisplayInput } from './vessels/PilothouseDisplays';
 import type { CameraMode } from './camera/CameraRig';
 import { Ocean } from './water/Ocean';
 import { WaveSpray } from './water/WaveSpray';
@@ -1406,6 +1407,7 @@ export class SceneManager {
     opts?: PilothouseInteriorOptions,
     controlState?: PilothouseControlVisualState,
     realDt = 1 / 60,
+    displayInput?: PilothouseDisplayInput,
   ): void {
     if (!playerDefId || cameraMode !== 'bridge') {
       this.pilothouse?.update(false, this.currentNightFactor);
@@ -1446,6 +1448,9 @@ export class SceneManager {
     const lighting = this.pilothouse.update(true, this.currentNightFactor);
     if (controlState) {
       this.pilothouse.updateControls(controlState, realDt);
+    }
+    if (displayInput) {
+      this.pilothouse.updateDisplaysAndWeather(displayInput);
     }
     this.pilothouse.group.updateMatrixWorld(true);
     this.tmpLampWorld.copy(this.pilothouse.anchors.chartLampPos).applyMatrix4(this.pilothouse.group.matrixWorld);

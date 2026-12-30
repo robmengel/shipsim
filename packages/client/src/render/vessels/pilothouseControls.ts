@@ -6,6 +6,7 @@ import { clamp } from '@shipsim/sim-core/sim/core/math';
 import { radToDeg } from '@shipsim/sim-core/shared/units';
 import { formatTelegraphOrder } from '../../helm/controls/EngineTelegraph';
 import type { PilothouseArchetype } from './pilothouseSpec';
+import type { WiperMode } from './pilothouseWeather';
 
 export type PilothouseControlId =
   | 'helm'
@@ -15,7 +16,12 @@ export type PilothouseControlId =
   | 'thruster'
   | 'horn'
   | 'searchlight'
-  | 'autopilot';
+  | 'autopilot'
+  | 'mfd_radar'
+  | 'mfd_sounder'
+  | 'mfd_ecdis'
+  | 'mfd_vhf'
+  | 'wiper';
 
 export interface PilothouseControlVisualState {
   rudderCmdRad: number;
@@ -30,6 +36,7 @@ export interface PilothouseControlVisualState {
   searchlightPitchRad: number;
   autopilotMode: AutopilotMode;
   hasRoute: boolean;
+  wiperMode?: WiperMode;
 }
 
 export interface PilothouseControlAngles {
@@ -168,5 +175,17 @@ export function formatControlTooltip(
       return `SEARCHLIGHT · ${state.searchlightOn ? 'ON' : 'OFF'} (click toggle · drag aim)`;
     case 'autopilot':
       return `AUTOPILOT · ${state.autopilotMode.toUpperCase()} (click cycle)`;
+    case 'mfd_radar':
+      return 'RADAR / ARPA MFD (click open)';
+    case 'mfd_sounder':
+      return 'DEPTH SOUNDER MFD (click open)';
+    case 'mfd_ecdis':
+      return 'ECDIS CHART / ROUTE (click open)';
+    case 'mfd_vhf':
+      return 'VHF MARINE RADIO (click open)';
+    case 'wiper': {
+      const mode = (state.wiperMode ?? 'off').toUpperCase();
+      return `WIPER / SPIN SCREEN · ${mode} (click cycle)`;
+    }
   }
 }

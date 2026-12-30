@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { computeHorizonStabilizedCompensation } from '../vessels/pilothouseWeather';
 
 const CAMERA_MODES = ['orbit', 'chase', 'bridge', 'top'] as const;
 export type CameraMode = (typeof CAMERA_MODES)[number];
@@ -24,6 +25,7 @@ export class CameraRig {
   private bridgeYawRad = 0;
   private bridgePitchRad = -0.02;
   private bridgeStationBlend = 0;
+  private horizonStabilized = false;
   private bridgeDragging = false;
   private bridgeDragPointerId: number | null = null;
   private bridgeDragX = 0;
@@ -153,6 +155,14 @@ export class CameraRig {
     this.bridgeStation = station;
   }
 
+  setHorizonStabilized(enabled: boolean): void {
+    this.horizonStabilized = enabled;
+  }
+
+  isHorizonStabilized(): boolean {
+    return this.horizonStabilized;
+  }
+
   resetBridgeLook(): void {
     this.bridgeYawRad = 0;
     this.bridgePitchRad = -0.02;
@@ -252,9 +262,15 @@ export class CameraRig {
         const ex = bridgeEye.x + wingX;
         const ey = bridgeEye.y;
         const ez = bridgeEye.z - this.bridgeEyeForwardOffset;
-        const cosP = Math.cos(this.bridgePitchRad);
+        const { pitchCompRad } = computeHorizonStabilizedCompensation(
+          ship.rotation.x,
+          -ship.rotation.z,
+          this.horizonStabilized,
+        );
+        const effPitch = this.bridgePitchRad + pitchCompRad;
+        const cosP = Math.cos(effPitch);
         const dx = Math.sin(this.bridgeYawRad) * cosP;
-        const dy = Math.sin(this.bridgePitchRad);
+        const dy = Math.sin(effPitch);
         const dz = -Math.cos(this.bridgeYawRad) * cosP;
         this.camera.position.copy(ship.localToWorld(this.tmp2.set(ex, ey, ez)));
         const look = ship.localToWorld(this.tmp3.set(ex + dx * 250, ey + dy * 250, ez + dz * 250));

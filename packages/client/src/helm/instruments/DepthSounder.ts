@@ -148,6 +148,10 @@ export class DepthSounder {
     this.element.append(chartWrap, side);
   }
 
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
   update(snap: SounderSnapshot, waterLevelM: number, palette: HelmPalette): void {
     this.syncReadouts(snap, waterLevelM, palette);
     this.renderChart(snap, palette);

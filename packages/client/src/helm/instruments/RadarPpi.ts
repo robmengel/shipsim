@@ -320,6 +320,10 @@ export class RadarPpi {
     this.ensureCanvasSize();
   }
 
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
   private bindCanvasEvents(): void {
     this.canvas.addEventListener('pointerdown', (e) => {
       e.stopPropagation();

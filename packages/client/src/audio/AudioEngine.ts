@@ -114,6 +114,7 @@ export class AudioEngine {
   private groanOsc: OscillatorNode | null = null;
   private groanGain: GainNode | null = null;
   private cargoGain: GainNode | null = null;
+  private bridgeAmbGain: GainNode | null = null;
 
   private prevGrounded = false;
   private prevBroken = false;
@@ -308,6 +309,22 @@ export class AudioEngine {
     cargoGain.connect(simMaster);
     cargoSrc.start();
     this.cargoGain = cargoGain;
+
+    // 8. Soft pilothouse cabin ambient hum (active in bridge camera)
+    const ambFilter = ctx.createBiquadFilter();
+    ambFilter.type = 'bandpass';
+    ambFilter.frequency.value = 165;
+    ambFilter.Q.value = 1.4;
+    const ambGain = ctx.createGain();
+    ambGain.gain.value = 0;
+    const ambSrc = ctx.createBufferSource();
+    ambSrc.buffer = pink;
+    ambSrc.loop = true;
+    ambSrc.connect(ambFilter);
+    ambFilter.connect(ambGain);
+    ambGain.connect(simMaster);
+    ambSrc.start();
+    this.bridgeAmbGain = ambGain;
 
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -621,6 +638,50 @@ export class AudioEngine {
     }
   }
 
+  /** Soft pilothouse windshield wiper blade swish across wet glass. */
+  triggerWiperSwish(wetness: number): void {
+    if (!this.ctx || !this.simMasterGain || !this.whiteNoiseBuf || this.hiddenMuted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(920, now);
+    bp.frequency.exponentialRampToValueAtTime(520, now + 0.13);
+    bp.Q.value = 1.8;
+    const g = this.ctx.createGain();
+    const peak = 0.028 * clamp(wetness, 0.25, 1);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(peak, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.simMasterGain);
+    src.start(now);
+    src.stop(now + 0.15);
+  }
+
+  /** Tactile mechanical click for 3D telegraph detents and pilothouse toggle switches. */
+  triggerBridgeDetentClick(kind: 'telegraph' | 'switch'): void {
+    if (!this.ctx || !this.simMasterGain || this.hiddenMuted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = kind === 'telegraph' ? 'triangle' : 'square';
+    const f0 = kind === 'telegraph' ? 440 : 1280;
+    const f1 = kind === 'telegraph' ? 160 : 480;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(f1, now + 0.016);
+    const g = this.ctx.createGain();
+    const peak = kind === 'telegraph' ? 0.06 : 0.032;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(peak, now + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+    osc.connect(g);
+    g.connect(this.simMasterGain);
+    osc.start(now);
+    osc.stop(now + 0.022);
+  }
+
   update(u: AudioUpdateInput): void {
     this.horns?.stepSalute(u.realDt);
 
@@ -686,6 +747,13 @@ export class AudioEngine {
     const cargoActive =
       u.snap.cargo !== undefined && u.snap.cargo.transferMode !== 'idle' && !u.snap.cargo.pausedReason;
     this.cargoGain?.gain.setTargetAtTime(cargoActive ? 0.065 : 0, now, 0.15);
+
+    // Soft pilothouse cabin ambient hum
+    this.bridgeAmbGain?.gain.setTargetAtTime(
+      u.cameraMode === 'bridge' && !player.damage.isSunk ? 0.022 : 0,
+      now,
+      0.1,
+    );
 
     // Grounding & breakup state-edge transients
     if (player.damage.isGrounded && !this.prevGrounded) {
