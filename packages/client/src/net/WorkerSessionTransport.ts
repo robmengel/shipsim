@@ -124,7 +124,7 @@ export class WorkerSessionTransport implements SimSessionTransport {
               isBroken: (w.stateFlags & 0x02) !== 0,
               isSunk: (w.stateFlags & 0x04) !== 0,
             },
-            rpm: [w.rpm0, w.rpm1],
+            rpm: m.shaftCount === 0 ? [] : m.shaftCount === 1 ? [w.rpm0] : [w.rpm0, w.rpm1],
             rudder: [w.rudder0],
             thruster: w.thruster,
             input: {

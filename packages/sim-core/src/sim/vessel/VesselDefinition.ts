@@ -192,8 +192,10 @@ export interface SeaworthinessDef {
   windForceScale?: number;
   /** Multiplier on inter-vessel wake forces (default 1.0). */
   wakeForceScale?: number;
-  /** Extra heave crest lift fraction of Hs, capped at 0.28 m (default 0). */
+  /** Extra heave crest lift fraction of Hs, capped at 0.38 m (default 0). */
   buoyantCrestBias?: number;
+  /** Static visual/buoyant ride height offset above waterline (m, default 0). */
+  rideHeightOffsetM?: number;
   /** Surface-tracking blend [0..0.95] reducing Smith attenuation & draft lag (default 0). */
   surfaceTracking?: number;
   /** Multiplier on hull damage from grounding, waves, collisions, and torpedoes (default 1.0). */

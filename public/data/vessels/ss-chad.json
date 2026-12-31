@@ -7,13 +7,13 @@
     "regime": "planing",
     "deadriseDeg": 11,
     "chineBeamM": 1.32,
-    "liftFactor": 0.82
+    "liftFactor": 1.15
   },
   "dimensions": {
     "length": 4.27,
     "beam": 1.56,
-    "draft": 0.18,
-    "depth": 0.62,
+    "draft": 0.2,
+    "depth": 0.74,
     "blockCoefficient": 0.42
   },
   "gyrationRadiusFrac": 0.25,
@@ -82,7 +82,8 @@
     "extraRollDamping": 0.55,
     "windForceScale": 0.08,
     "wakeForceScale": 0.12,
-    "buoyantCrestBias": 0.14,
+    "buoyantCrestBias": 0.2,
+    "rideHeightOffsetM": 0.06,
     "surfaceTracking": 0.9,
     "damageScale": 0.0,
     "unsinkable": true

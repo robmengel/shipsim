@@ -512,7 +512,12 @@ export class Vessel {
     const dmgTrim = this.damage.damageTrimRad * dmgScale;
     this.pitch = clamp(this.pitch + dmgTrim, -0.5, 0.5);
     this.roll = clamp(this.roll + dmgList, -0.85, 0.85);
-    this.heave = -floodSinkage - this.submergeDepthM + heaveMotion + this.damage.shockHeaveM;
+    this.heave =
+      -floodSinkage -
+      this.submergeDepthM +
+      heaveMotion +
+      this.damage.shockHeaveM +
+      (this.def.seaworthiness?.rideHeightOffsetM ?? 0);
     return {
       shallow,
       groundingCtx,

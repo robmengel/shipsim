@@ -497,6 +497,7 @@ function loop(): void {
         ukc: v.ukc,
         squat: v.squat,
         structuralFatigue: v.damage.structuralFatigue,
+        shaftCount: v.rpm.length,
       })),
       couplings: snap.couplings.map((c) => ({
         forceN: c.forceN,

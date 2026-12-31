@@ -136,6 +136,7 @@ export interface BinarySnapshotVesselMeta {
   ukc: number | null;
   squat: number;
   structuralFatigue: number;
+  shaftCount?: number;
 }
 
 export interface BinarySnapshotMeta {

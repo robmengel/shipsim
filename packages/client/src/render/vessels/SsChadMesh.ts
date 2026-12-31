@@ -28,9 +28,9 @@ import type { VesselMeshInfo } from './VesselMesh';
 export const SS_CHAD_SPECS = {
   loa: 4.27, // 14 ft
   beam: 1.56, // 5 ft 1 in
-  depth: 0.62, // moulded keel-to-gunwale depth
-  draft: 0.18, // static draft
-  floorClearanceY: 0.035, // inner sole stays above y = 0 so water never clips inside
+  depth: 0.74, // moulded keel-to-gunwale depth
+  draft: 0.20, // static draft
+  floorClearanceY: 0.06, // inner sole stays above y = 0 so water never clips inside
 } as const;
 
 export interface SsChadPalette {
@@ -1558,7 +1558,7 @@ export function createSsChad(options: SsChadOptions = {}): THREE.Group {
   legShape.lineTo(0.046 * sB, 0.14 * sL);
   legShape.quadraticCurveTo(0, 0.165 * sL, -0.046 * sB, 0.14 * sL);
   legShape.closePath();
-  const legHeight = 0.54 * sD;
+  const legHeight = 0.60 * sD;
   const legGeo = new THREE.ExtrudeGeometry(legShape, { depth: legHeight, bevelEnabled: false, curveSegments: 8 });
   legGeo.rotateX(Math.PI / 2);
   legGeo.translate(0, panY - 0.04 * sD, 0.06 * sL);

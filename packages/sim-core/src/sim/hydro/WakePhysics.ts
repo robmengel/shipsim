@@ -214,11 +214,13 @@ export function computeVesselWakeSource(
   // Wave-making amplitude: scales with speed^2, beam & fullness (bluff lakers push fuller waves), tapered on plane.
   const fnForAmp = Math.min(planing.fnL, 1.2);
   const fullness = clamp(0.62 + 0.55 * Cb, 0.68, 1.18);
+  const smallCraftScale = clamp((B * d) / (5.33 * 1.3), 0.14, 1.0);
   const baseAmp =
     (0.15 + 0.38 * Math.min(B / 22, 1.2)) *
     fullness *
     (fnForAmp / 0.22) ** 1.65 *
-    (1 - 0.45 * planing.planingFactor);
+    (1 - 0.45 * planing.planingFactor) *
+    smallCraftScale;
   const hullWaveAmp = speed > 0.25 ? clamp(baseAmp * smoothstep(0.25, 1.8, speed), 0, 1.15) : 0;
 
   // Propeller slipstream efflux speed across drive units.

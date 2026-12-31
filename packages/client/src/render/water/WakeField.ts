@@ -311,8 +311,9 @@ void main() {
   float speed = vKin.z;
   float waveAmp = vKin.w;
 
-  float L = max(vHull.x, 5.0);
-  float B = max(vHull.y, 1.5);
+  float L = max(vHull.x, 3.5);
+  float B = max(vHull.y, 1.2);
+  float smallS = clamp(L / 18.0, 0.22, 1.0);
   float wakeAngle = vHull.z;
   float transRatio = vHull.w;
 
@@ -350,8 +351,8 @@ void main() {
     float dArm = absY - armY;
 
     float longDecay = 1.0 / sqrt(1.0 + sEff / max(L * 0.9, 12.0));
-    float startRamp = smoothstep(max(0.06 * L, 2.0), max(0.22 * L, 6.0), sEff);
-    float armSigma = max(B * 0.34, 1.6) + 0.075 * sEff;
+    float startRamp = smoothstep(max(0.06 * L, 2.0 * smallS), max(0.22 * L, 6.0 * smallS), sEff);
+    float armSigma = max(B * 0.34, 1.6 * smallS) + 0.075 * sEff;
     float bowMask = suppressBow > 0.5 ? smoothstep(0.32 * L, 0.72 * L, sEff) : 1.0;
 
     float armEnv = waveAmp * longDecay * startRamp * bowMask * ageFade * trackFade *
@@ -391,10 +392,10 @@ void main() {
     // Planing transom hollow & centerline rooster tail plume.
     if (planingF > 0.02 && sEff > 0.72 * L && absY < 0.75 * B) {
       float sStern = sEff - 0.95 * L;
-      float sw = max(0.28 * B + 0.04 * max(sStern, 0.0), 0.8);
+      float sw = max(0.28 * B + 0.04 * max(sStern, 0.0), 0.8 * smallS);
       float latG = exp(-(vSide * vSide) / (2.0 * sw * sw));
-      float rW = max(0.32 * L, 3.0);
-      float hW = max(0.22 * L, 2.0);
+      float rW = max(0.32 * L, 3.0 * smallS);
+      float hW = max(0.22 * L, 2.0 * smallS);
       float rG = exp(-((sStern - 0.45 * L) / rW) * ((sStern - 0.45 * L) / rW));
       float hG = exp(-(sStern / hW) * (sStern / hW));
       eta += waveAmp * planingF * latG * (1.25 * rG - 0.75 * hG) * ageFade * trackFade;
@@ -411,8 +412,8 @@ void main() {
     float maxWashLen = max(L * 3.8, clamp(washMag * 28.0, 90.0, 520.0));
     if (sWash > -0.05 * L && sWash < maxWashLen) {
       float sP = max(sWash, 0.0);
-      float sigSlick = max(0.30 * B, 1.8) + 0.085 * sP;
-      float sigFoam = max(0.22 * B, 1.3) + 0.055 * sP;
+      float sigSlick = max(0.30 * B, 1.8 * smallS) + 0.085 * sP;
+      float sigFoam = max(0.22 * B, 1.3 * smallS) + 0.055 * sP;
       float latSlick = exp(-(vSide * vSide) / (2.0 * sigSlick * sigSlick));
       float latFoam = exp(-(vSide * vSide) / (2.0 * sigFoam * sigFoam));
       // Fade in past stern where the near-field hull quad hands off.
@@ -498,8 +499,9 @@ void main() {
   float x = vLocal.x;
   float y = vLocal.y;
   float absY = abs(y);
-  float L = max(vHull.x, 5.0);
-  float B = max(vHull.y, 1.5);
+  float L = max(vHull.x, 3.5);
+  float B = max(vHull.y, 1.2);
+  float smallS = clamp(L / 18.0, 0.22, 1.0);
   float waveAmp = vHull.z;
   float planingF = vHull.w;
   float uMs = vParams.x;
@@ -521,12 +523,12 @@ void main() {
   if (suppressBow < 0.5 && uMs > 0.25) {
     float speedK = clamp(uMs / 4.2, 0.0, 1.35);
     float sFromBow = 0.5 * L - x;
-    if (sFromBow > -max(0.14 * L, 3.0) && sFromBow < max(0.32 * L, 12.0)) {
+    if (sFromBow > -max(0.14 * L, 3.0 * smallS) && sFromBow < max(0.32 * L, 12.0 * smallS)) {
       float sPlus = max(sFromBow, 0.0);
-      float bowSpread = max(0.14 * B, 1.1) + 0.14 * sPlus;
-      float dEdge = absY - (hw + 0.35 + 0.12 * sPlus);
-      float alongEnv = smoothstep(-max(0.08 * L, 1.8), max(0.03 * L, 1.2), sFromBow) *
-                       (1.0 - smoothstep(max(0.14 * L, 6.0), max(0.32 * L, 12.0), sFromBow));
+      float bowSpread = max(0.14 * B, 1.1 * smallS) + 0.14 * sPlus;
+      float dEdge = absY - (hw + 0.35 * smallS + 0.12 * sPlus);
+      float alongEnv = smoothstep(-max(0.08 * L, 1.8 * smallS), max(0.03 * L, 1.2 * smallS), sFromBow) *
+                       (1.0 - smoothstep(max(0.14 * L, 6.0 * smallS), max(0.32 * L, 12.0 * smallS), sFromBow));
       float latEnv = exp(-(dEdge * dEdge) / (2.0 * bowSpread * bowSpread));
       float waveBoost = 1.0 + clamp(uHs * 0.28, 0.0, 0.65);
       float collar = alongEnv * latEnv;
@@ -540,7 +542,7 @@ void main() {
 
   // 2. Hull waterline contact & turbulent friction foam belt hugging port and starboard sides.
   if (speed > 0.35 && abs(x) < 0.52 * L) {
-    float sideW = max(0.12 * B, 0.85) + 0.06 * (0.5 * L - x);
+    float sideW = max(0.12 * B, 0.85 * smallS) + 0.06 * (0.5 * L - x);
     float sideEnv = exp(-(outsideDist * outsideDist) / (2.0 * sideW * sideW));
     float lonEnv = smoothstep(0.52 * L, 0.36 * L, x) * smoothstep(-0.54 * L, -0.32 * L, x);
     float fric = sideEnv * lonEnv * clamp(speed / 5.5, 0.0, 1.0) * (0.48 + 0.35 * planingF);
@@ -555,13 +557,13 @@ void main() {
     bool aheadWash = propWash > 0.0;
     float sWash = aheadWash ? (xProp - x) : (x - (xProp - 0.1 * L));
     float maxLen = aheadWash ? max(0.32 * L, clamp(washMag * 10.0, 26.0, 68.0)) : clamp(washMag * 9.0, 22.0, max(L * 0.78, 30.0));
-    if (sWash > -3.0 && sWash < maxLen) {
+    if (sWash > -3.0 * smallS && sWash < maxLen) {
       float sP = max(sWash, 0.0);
-      float sigW = aheadWash ? max(0.28 * B, 1.5) + 0.09 * sP : max(0.46 * B, 2.2) + 0.16 * sP;
+      float sigW = aheadWash ? max(0.28 * B, 1.5 * smallS) + 0.09 * sP : max(0.46 * B, 2.2 * smallS) + 0.16 * sP;
       float latM = aheadWash
         ? exp(-(y * y) / (2.0 * sigW * sigW))
         : exp(-(((absY - 0.44 * B) / (0.65 * sigW)) * ((absY - 0.44 * B) / (0.65 * sigW))));
-      float axD = smoothstep(-2.5, 1.8, sWash) * (aheadWash ? (1.0 - smoothstep(0.55 * maxLen, maxLen, sP)) : exp(-sP / (0.55 * maxLen)));
+      float axD = smoothstep(-2.5 * smallS, 1.8 * smallS, sWash) * (aheadWash ? (1.0 - smoothstep(0.55 * maxLen, maxLen, sP)) : exp(-sP / (0.55 * maxLen)));
       float boilEnv = latM * axD;
       if (boilEnv > 0.008) {
         float wStr = clamp(washMag / 4.2, 0.28, 1.1);

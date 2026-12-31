@@ -185,7 +185,7 @@ export function stepSeakeeping(
   }
 
   const hs = env.preset.hsM * shelterScale;
-  const crestLift = (sw?.buoyantCrestBias ?? 0) > 0 ? clamp(hs * sw!.buoyantCrestBias!, 0, 0.28) : 0;
+  const crestLift = (sw?.buoyantCrestBias ?? 0) > 0 ? clamp(hs * sw!.buoyantCrestBias!, 0, 0.38) : 0;
   const etaEff = wEtaSum / wSum;
   const etaTarget = etaEff + crestLift;
   // Bow (+x) lifted by positive eta -> pitch > 0.

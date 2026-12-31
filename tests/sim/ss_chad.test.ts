@@ -11,6 +11,7 @@ import { getVesselCargoSpec } from '@shipsim/sim-core/sim/cargo/Commodities';
 import { resolveVesselCollisions } from '@shipsim/sim-core/sim/damage/Collision';
 import { stepDamageModel } from '@shipsim/sim-core/sim/damage/DamageModel';
 import { Environment } from '@shipsim/sim-core/sim/environment/Environment';
+import { computeVesselWakeSource } from '@shipsim/sim-core/sim/hydro/WakePhysics';
 import { CHICAGO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/ChicagoLockSpec';
 import { LockSystem } from '@shipsim/sim-core/sim/locks/LockSystem';
 import { SOO_LOCK_CONFIG } from '@shipsim/sim-core/sim/locks/SooLocksSpec';
@@ -93,8 +94,8 @@ describe('The SS Chad (14 ft Michigan aluminum semi-V · white Chrysler outboard
     expect(size.x).toBeLessThanOrEqual(1.78);
     expect(size.z).toBeGreaterThanOrEqual(4.2);
     expect(size.z).toBeLessThanOrEqual(5.2);
-    expect(box.min.y).toBeLessThanOrEqual(-0.18);
-    expect(box.min.y).toBeGreaterThanOrEqual(-0.52);
+    expect(box.min.y).toBeLessThanOrEqual(-0.2);
+    expect(box.min.y).toBeGreaterThanOrEqual(-0.58);
 
     const texturedMats = new Set<THREE.MeshStandardMaterial>();
     let shaderMeshCount = 0;
@@ -161,6 +162,24 @@ describe('The SS Chad (14 ft Michigan aluminum semi-V · white Chrysler outboard
     const topKn = boat.state.u / KNOT;
     expect(topKn).toBeGreaterThanOrEqual(22);
     expect(topKn).toBeLessThanOrEqual(32);
+    expect(boat.act.rpm).toHaveLength(1);
+    expect(boat.act.rpm[0]).toBeCloseTo(2600, 1);
+    expect(boat.heave).toBeGreaterThan(0.14);
+
+    const wake = computeVesselWakeSource(
+      boat.id,
+      boat.wakeGroupId,
+      ssChadDef,
+      boat.state.east,
+      boat.state.north,
+      boat.state.psi,
+      boat.state.u,
+      boat.state.r,
+      boat.act.rpm,
+      boat.act.thruster,
+      20,
+    );
+    expect(wake.waveAmpM).toBeLessThan(0.25);
 
     const rev = new Vessel('chad-rev', ssChadDef, { east: 0, north: 0, psi: 0, u: 0, v: 0, r: 0 });
     rev.setInput({ throttle: -1.0, rudder: 0, thruster: 0 });

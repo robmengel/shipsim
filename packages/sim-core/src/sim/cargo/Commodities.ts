@@ -149,7 +149,7 @@ export const VESSEL_CARGO_SPECS: Record<string, VesselCargoSpec> = {
   'ss-chad': {
     defId: 'ss-chad',
     eligible: false,
-    designDraftM: 0.18,
+    designDraftM: 0.20,
     capacityTons100: 0,
     capacityTons108: 0,
     selfUnloader: false,

@@ -62,6 +62,7 @@ import { ClockSync } from './ClockSync';
 
 const CLOCK_PING_INTERVAL_MS = 2000;
 const TWO_PI = Math.PI * 2;
+const SINGLE_SHAFT_DEF_IDS = new Set(['edmund-fitzgerald', 'wilfred-sykes', 'ss-chad']);
 
 export interface WsJoinOptions {
   lake?: LakeId;
@@ -795,7 +796,12 @@ export class WsSessionTransport implements SimSessionTransport {
           isBroken: (v.stateFlags & 0x02) !== 0,
           isSunk: (v.stateFlags & 0x04) !== 0,
         },
-        rpm: [v.rpm0, v.rpm1],
+        rpm:
+          defId === 'great-lakes-barge'
+            ? []
+            : SINGLE_SHAFT_DEF_IDS.has(defId) || defId.startsWith('rec-')
+              ? [v.rpm0]
+              : [v.rpm0, v.rpm1],
         rudder: [v.rudder0],
         thruster: v.thruster,
         input: {
