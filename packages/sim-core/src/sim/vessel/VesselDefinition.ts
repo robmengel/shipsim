@@ -113,6 +113,7 @@ export interface VisualDef {
     | 'ss-badger'
     | 'tug-minnesota'
     | 'viking-octantis'
+    | 'ss-chad'
     | 'rec-sloop'
     | 'rec-ketch'
     | 'rec-cruiser'
@@ -180,6 +181,27 @@ export interface TorpedoArmamentDef {
   warheadImpulseNs: number;
 }
 
+export interface SeaworthinessDef {
+  /** Multiplier on wave added resistance (default 1.0). */
+  waveResistanceScale?: number;
+  /** Multiplier on wave-induced pitch and roll forcing (default 1.0). */
+  motionAttenuation?: number;
+  /** Additive roll damping ratio (default 0). */
+  extraRollDamping?: number;
+  /** Multiplier on aerodynamic wind forces (default 1.0). */
+  windForceScale?: number;
+  /** Multiplier on inter-vessel wake forces (default 1.0). */
+  wakeForceScale?: number;
+  /** Extra heave crest lift fraction of Hs, capped at 0.28 m (default 0). */
+  buoyantCrestBias?: number;
+  /** Surface-tracking blend [0..0.95] reducing Smith attenuation & draft lag (default 0). */
+  surfaceTracking?: number;
+  /** Multiplier on hull damage from grounding, waves, collisions, and torpedoes (default 1.0). */
+  damageScale?: number;
+  /** When true, prevents hull breakup, fatigue, flooding, and sinking. */
+  unsinkable?: boolean;
+}
+
 export interface VesselDefinition {
   id: string;
   name: string;
@@ -188,6 +210,7 @@ export interface VesselDefinition {
   planing?: PlaningDef;
   submersible?: SubmersibleDef;
   torpedoes?: TorpedoArmamentDef;
+  seaworthiness?: SeaworthinessDef;
   dimensions: HullDimensions;
   /** Yaw radius of gyration as a fraction of length. */
   gyrationRadiusFrac: number;

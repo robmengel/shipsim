@@ -435,29 +435,34 @@ export class TorpedoSystem {
     hitSideSign: number,
     emitEvent?: (ev: SimEvent) => void,
   ): void {
-    const hullDmg = clamp(torp.warheadHullDamage * Math.pow(160 / Math.max(target.L, 35), 0.45), 34, 95);
+    const dmgScale = target.def.seaworthiness?.damageScale ?? 1;
+    const unsinkable = Boolean(target.def.seaworthiness?.unsinkable);
+    const hullDmg = clamp(torp.warheadHullDamage * Math.pow(160 / Math.max(target.L, 35), 0.45), 34, 95) * dmgScale;
     target.damage.hullIntegrity = clamp(target.damage.hullIntegrity - hullDmg, 0, 100);
     target.damage.torpedoHits += 1;
     target.damage.lastHitByActorId = torp.ownerId;
 
     const freeboard = Math.max(target.def.dimensions.depth - target.def.dimensions.draft, 0.5);
     const reserveVol = Math.max(0.35 * target.L * target.B * freeboard, 1);
-    target.damage.extraBreachArea += torp.warheadBreachAreaM2 + 0.00075 * reserveVol;
-    target.damage.floodFraction = Math.max(target.damage.floodFraction, 0.05);
+    if (!unsinkable) {
+      target.damage.extraBreachArea += (torp.warheadBreachAreaM2 + 0.00075 * reserveVol) * dmgScale;
+      target.damage.floodFraction = Math.max(target.damage.floodFraction, 0.05);
 
-    if (target.damage.hullIntegrity <= 15) {
-      target.damage.isBroken = true;
-      target.damage.structuralFatigue = 100;
-      target.damage.extraBreachArea = Math.max(target.damage.extraBreachArea, 24 + 0.0011 * reserveVol);
+      if (target.damage.hullIntegrity <= 15) {
+        target.damage.isBroken = true;
+        target.damage.structuralFatigue = 100;
+        target.damage.extraBreachArea = Math.max(target.damage.extraBreachArea, 24 + 0.0011 * reserveVol);
+      }
+
+      target.damage.damageListRad = clamp(target.damage.damageListRad + hitSideSign * 0.22, -0.42, 0.42);
+      // Struck forward (+hitLongFrac) tips bow down (negative pitch in vessel coords).
+      target.damage.damageTrimRad = clamp(target.damage.damageTrimRad - hitLongFrac * 0.14, -0.2, 0.2);
     }
 
-    target.damage.damageListRad = clamp(target.damage.damageListRad + hitSideSign * 0.22, -0.42, 0.42);
-    // Struck forward (+hitLongFrac) tips bow down (negative pitch in vessel coords).
-    target.damage.damageTrimRad = clamp(target.damage.damageTrimRad - hitLongFrac * 0.14, -0.2, 0.2);
-
     const sizeFactor = 120 / Math.max(target.L, 40);
-    target.damage.shockHeaveVel += clamp(2.8 * sizeFactor, 0.9, 4.5);
-    target.damage.shockRollVel += hitSideSign * clamp(0.42 * sizeFactor, 0.14, 0.65);
+    const shockScale = unsinkable ? 0.35 : 1;
+    target.damage.shockHeaveVel += clamp(2.8 * sizeFactor, 0.9, 4.5) * shockScale;
+    target.damage.shockRollVel += hitSideSign * clamp(0.42 * sizeFactor, 0.14, 0.65) * shockScale;
 
     // Physical blast impulse along torpedo direction with velocity clamps for small craft.
     const effM = Math.max(target.mass + target.mxA * 0.3, 1);

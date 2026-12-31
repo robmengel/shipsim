@@ -16,10 +16,11 @@ const FLEET_VESSELS: readonly { defId: string; beamM: number; archetype: string 
   { defId: 'great-lakes-tug', beamM: 15.8, archetype: 'tug_360' },
   { defId: 'mark-v-soc', beamM: 5.3, archetype: 'naval_open' },
   { defId: 'uss-silversides', beamM: 8.3, archetype: 'conning_tower' },
+  { defId: 'ss-chad', beamM: 1.56, archetype: 'naval_open' },
 ];
 
 describe('pilothouseSpec (Milestone 10A)', () => {
-  it('resolves all 9 player hull defs and fallback to the 5 cabin archetypes', () => {
+  it('resolves all 10 player hull defs and fallback to the 5 cabin archetypes', () => {
     for (const v of FLEET_VESSELS) {
       expect(resolvePilothouseArchetype(v.defId)).toBe(v.archetype);
     }
@@ -40,6 +41,10 @@ describe('pilothouseSpec (Milestone 10A)', () => {
     expect(getPilothouseSpec('mark-v-soc').glassRakeRad).toBeLessThan(0);
     expect(getPilothouseSpec('edmund-fitzgerald').glassRakeRad).toBeGreaterThan(0);
     expect(getPilothouseSpec('tug-minnesota').palette.accent).toBe('#b8322a');
+    const ssChad = getPilothouseSpec('ss-chad');
+    expect(ssChad.skipInteriorMesh).toBe(true);
+    expect(ssChad.hasBridgeWings).toBe(false);
+    expect(ssChad.eyeForwardClearanceM).toBe(0);
   });
 
   it('restricts cantilevered bridge wings to modern panoramic vessels and clamps wingless stations inside the cabin', () => {

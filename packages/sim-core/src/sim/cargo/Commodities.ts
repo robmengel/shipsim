@@ -146,6 +146,14 @@ export const VESSEL_CARGO_SPECS: Record<string, VesselCargoSpec> = {
     capacityTons108: 0,
     selfUnloader: false,
   },
+  'ss-chad': {
+    defId: 'ss-chad',
+    eligible: false,
+    designDraftM: 0.18,
+    capacityTons100: 0,
+    capacityTons108: 0,
+    selfUnloader: false,
+  },
 };
 
 const UNKNOWN_CARGO_SPEC: VesselCargoSpec = {

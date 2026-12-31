@@ -44,6 +44,11 @@ import {
   type VikingOctantisParts,
 } from './VikingOctantisMesh';
 import {
+  buildSsChadMesh,
+  createSsChad,
+  type SsChadParts,
+} from './SsChadMesh';
+import {
   buildRecreationalVesselMesh,
   isRecreationalVesselStyle,
 } from './RecreationalBoats';
@@ -55,6 +60,7 @@ export {
   createSsBadger,
   createTugMinnesota,
   createVikingOctantis,
+  createSsChad,
   createPaulRTregurtha,
   createMarkV,
   type VesselMeshInfo,
@@ -64,6 +70,7 @@ export {
   type SsBadgerParts,
   type TugMinnesotaParts,
   type VikingOctantisParts,
+  type SsChadParts,
   type TregurthaParts,
   type MarkVParts,
 };
@@ -372,6 +379,27 @@ function attachVesselEquipment(info: VesselMeshInfo, def: VesselDefinition): Ves
     return info;
   }
 
+  const ssChadParts = info.group.userData.ssChad as SsChadParts | undefined;
+  if (ssChadParts) {
+    const eq = ssChadParts.equipment;
+    const defs = createStandardNavLightDefs({
+      beamM: eq.sideSpanM / 0.96,
+      lengthM: L,
+      sideZ: eq.sideZ,
+      sideY: eq.sideY,
+      mastForeY: eq.mastForeY,
+      mastForeZ: eq.mastForeZ,
+      sternY: eq.sternY,
+      sternZ: eq.sternZ,
+      sizeScale: 0.35,
+    });
+    info.navLights = new NavLightRig(defs, info.foreGroup, info.aftGroup);
+    const slGroup = eq.searchlightOrigin.z < 0 ? info.foreGroup : info.aftGroup;
+    info.searchlight = new SearchlightRig(eq.searchlightOrigin.clone(), slGroup, 0.22);
+    info.whistlePuff = null;
+    return info;
+  }
+
   const sideZ = isSub ? eye.z + 1.2 : isPlaning ? -L * 0.14 : isTug ? -L * 0.08 : eye.z;
   const sideY = isSub ? eye.y - 1.25 : isPlaning ? eye.y + 1.1 : eye.y + 0.35;
   const mastForeY = isSub ? eye.y + 3.45 : isPlaning ? eye.y + 2.25 : isTug ? eye.y + 3.8 : eye.y + 6.5;
@@ -425,6 +453,7 @@ export function buildVesselMesh(def: VesselDefinition): VesselMeshInfo {
   if (def.visual.style === 'ss-badger') return attachVesselEquipment(buildSsBadgerMesh(def), def);
   if (def.visual.style === 'tug-minnesota') return attachVesselEquipment(buildTugMinnesotaMesh(def), def);
   if (def.visual.style === 'viking-octantis') return attachVesselEquipment(buildVikingOctantisMesh(def), def);
+  if (def.visual.style === 'ss-chad') return attachVesselEquipment(buildSsChadMesh(def), def);
   const { length: L, beam: B, draft: T, depth: D } = def.dimensions;
   const vis = def.visual;
   const freeboard = D - T;

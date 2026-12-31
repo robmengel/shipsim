@@ -636,7 +636,8 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     const muteSim = u.paused || this.hiddenMuted || !u.snap;
     this.simMasterGain.gain.setTargetAtTime(muteSim ? 0 : 1, now, 0.06);
-    this.bridgeLpf.frequency.setTargetAtTime(u.cameraMode === 'bridge' ? 1400 : 18000, now, 0.08);
+    const isOpenBoat = u.playerDefId === 'ss-chad';
+    this.bridgeLpf.frequency.setTargetAtTime(u.cameraMode === 'bridge' && !isOpenBoat ? 1400 : 18000, now, 0.08);
 
     if (!u.snap) return;
 
@@ -648,7 +649,8 @@ export class AudioEngine {
     const rpmFrac = clamp(rpmAbs / Math.max(40, u.maxRpm), 0, 1.15);
     const isPlaning = u.playerDefId.includes('mark-v');
     const isTug = u.playerDefId.includes('tug');
-    const baseHz = isPlaning ? 74 : isTug ? 46 : 33;
+    const isOutboard = u.playerDefId === 'ss-chad';
+    const baseHz = isOutboard ? 108 : isPlaning ? 74 : isTug ? 46 : 33;
     const pitchHz = baseHz * (0.85 + rpmFrac * 0.95);
     this.propOsc1?.frequency.setTargetAtTime(pitchHz, now, 0.1);
     this.propOsc2?.frequency.setTargetAtTime(pitchHz * 1.5, now, 0.1);
@@ -697,7 +699,7 @@ export class AudioEngine {
 
     // Soft pilothouse cabin ambient hum
     this.bridgeAmbGain?.gain.setTargetAtTime(
-      u.cameraMode === 'bridge' && !player.damage.isSunk ? 0.022 : 0,
+      u.cameraMode === 'bridge' && !isOpenBoat && !player.damage.isSunk ? 0.022 : 0,
       now,
       0.1,
     );

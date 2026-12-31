@@ -228,9 +228,10 @@ export function createStandardNavLightDefs(opts: {
   sternY: number;
   sternZ: number;
   isBarge?: boolean;
+  sizeScale?: number;
 }): NavLightDef[] {
   const halfB = opts.beamM * 0.48;
-  const lightSize = clampScale(opts.lengthM);
+  const lightSize = clampScale(opts.lengthM) * (opts.sizeScale ?? 1);
   const defs: NavLightDef[] = [
     {
       role: 'port',

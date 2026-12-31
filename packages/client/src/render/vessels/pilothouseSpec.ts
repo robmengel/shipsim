@@ -38,6 +38,8 @@ export interface PilothouseLayoutSpec {
   hasAftBulkhead: boolean;
   hasChartTable: boolean;
   hasBridgeWings: boolean;
+  /** True for open boats whose first-person camera sits inside the real hull without a cabin mesh. */
+  skipInteriorMesh?: boolean;
   /** Forward Z shift (m) applied to both bridge camera eye & interior root to clear exterior hull walls. */
   eyeForwardClearanceM: number;
   maxWingHalfSpanM?: number;
@@ -64,6 +66,7 @@ const EYE_FORWARD_CLEARANCE_M: Readonly<Record<string, number>> = {
   'tug-minnesota': 0.6,
   'mark-v-soc': 0.65,
   'uss-silversides': 0.0,
+  'ss-chad': 0.0,
 };
 
 const ARCHETYPE_BASE: Readonly<Record<PilothouseArchetype, Omit<PilothouseLayoutSpec, 'eyeForwardClearanceM'>>> = {
@@ -228,6 +231,7 @@ export function resolvePilothouseArchetype(defId: string): PilothouseArchetype {
     case 'great-lakes-tug':
       return 'tug_360';
     case 'mark-v-soc':
+    case 'ss-chad':
       return 'naval_open';
     case 'uss-silversides':
       return 'conning_tower';
@@ -243,6 +247,16 @@ export function getPilothouseSpec(defId: string): PilothouseLayoutSpec {
     defId === 'tug-minnesota'
       ? { ...base.palette, accent: '#b8322a', lowerWall: '#31373d' }
       : { ...base.palette };
+  if (defId === 'ss-chad') {
+    return {
+      ...base,
+      cabinHalfW: 0.78,
+      hasBridgeWings: false,
+      skipInteriorMesh: true,
+      palette,
+      eyeForwardClearanceM: 0.0,
+    };
+  }
   return {
     ...base,
     palette,

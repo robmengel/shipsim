@@ -96,8 +96,11 @@ export function stepSeakeeping(
     };
   }
 
+  const sw = def.seaworthiness;
+  const surfaceTracking = clamp(sw?.surfaceTracking ?? 0, 0, 0.95);
+  const motionAtten = sw?.motionAttenuation ?? 1;
   const dEff = Math.max(effectiveDraft, 0.5);
-  const smithDepth = 0.65 * dEff;
+  const smithDepth = 0.65 * dEff * (1 - surfaceTracking);
   const sinH = Math.sin(heading);
   const cosH = Math.cos(heading);
   const shelterScale = env.lake && geo ? env.shelterScaleAt(geo, east, north) : 1;
@@ -181,29 +184,36 @@ export function stepSeakeeping(
     }
   }
 
+  const hs = env.preset.hsM * shelterScale;
+  const crestLift = (sw?.buoyantCrestBias ?? 0) > 0 ? clamp(hs * sw!.buoyantCrestBias!, 0, 0.28) : 0;
   const etaEff = wEtaSum / wSum;
+  const etaTarget = etaEff + crestLift;
   // Bow (+x) lifted by positive eta -> pitch > 0.
-  const pitchWave = wXEtaSum / Math.max(wX2Sum, 1);
+  const pitchWave = (wXEtaSum / Math.max(wX2Sum, 1)) * motionAtten;
   // Port wave > stbd wave -> stbd rolls down (+roll).
-  const rollWave = wRollSum / Math.max(wB3Sum, 1e-6);
+  const rollWave = (wRollSum / Math.max(wB3Sum, 1e-6)) * motionAtten;
 
   // Natural periods & damping ratios calibrated to flat-bottomed Great Lakes hulls.
-  const wZ = Math.sqrt(G / (2.35 * dEff));
-  const zZ = 0.45;
-  const wTheta = Math.sqrt(G / (2.4 * dEff));
-  const zTheta = 0.42;
+  const dHeave =
+    surfaceTracking > 0
+      ? dEff * (1 - surfaceTracking) + Math.max(effectiveDraft, 0.16) * surfaceTracking
+      : dEff;
+  const wZ = Math.sqrt(G / (2.35 * dHeave));
+  const zZ = 0.45 + 0.35 * surfaceTracking;
+  const wTheta = Math.sqrt(G / (2.4 * dHeave));
+  const zTheta = 0.42 + 0.32 * surfaceTracking;
 
   const gmT = Math.max(0.1 * B, 0.5);
   const kxx = 0.39 * B;
   const tRoll = (2 * Math.PI * kxx) / Math.sqrt(G * gmT);
   const wRoll = (2 * Math.PI) / Math.max(tRoll, 4.0);
-  const zRoll = 0.18;
+  const zRoll = 0.18 + (sw?.extraRollDamping ?? 0);
 
   // Substep oscillators if dt is large so resonance stays unconditionally accurate.
   const nSub = Math.max(1, Math.ceil(dt / 0.02));
   const subDt = dt / nSub;
   for (let s = 0; s < nSub; s++) {
-    const az = wZ * wZ * (etaEff - state.heave) - 2 * zZ * wZ * state.heaveVel;
+    const az = wZ * wZ * (etaTarget - state.heave) - 2 * zZ * wZ * state.heaveVel;
     state.heaveVel += az * subDt;
     state.heave += state.heaveVel * subDt;
 
@@ -242,7 +252,6 @@ export function stepSeakeeping(
   // Added wave resistance opposing forward motion, stronger in head/bow seas.
   const waveComingFrom = wrapPi(env.waveDirTowardRad + Math.PI);
   const encounterAngle = wrapPi(waveComingFrom - heading);
-  const hs = env.preset.hsM * shelterScale;
   const speedScale = Math.tanh(Math.abs(uMs) / 0.8) * Math.sign(uMs);
   const addedResistanceX =
     -0.35 *
@@ -252,7 +261,8 @@ export function stepSeakeeping(
     hs *
     hs *
     (0.4 + 0.6 * Math.max(0, Math.cos(encounterAngle))) *
-    speedScale;
+    speedScale *
+    (sw?.waveResistanceScale ?? 1);
 
   return {
     heave: state.heave,

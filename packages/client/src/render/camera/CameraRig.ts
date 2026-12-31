@@ -54,7 +54,10 @@ export class CameraRig {
     camera.position.set(-90, 45, 120);
 
     dom.addEventListener('wheel', (e) => {
-      if (this.mode === 'top') this.topHeight = THREE.MathUtils.clamp(this.topHeight * (1 + e.deltaY * 0.001), 150, 15000);
+      if (this.mode === 'top') {
+        const minH = this.vesselLength < 12 ? 40 : 150;
+        this.topHeight = THREE.MathUtils.clamp(this.topHeight * (1 + e.deltaY * 0.001), minH, 15000);
+      }
     });
 
     let lastPinchDist = 0;
@@ -77,7 +80,8 @@ export class CameraRig {
           e.preventDefault();
           const d = pinchDist(e);
           if (lastPinchDist > 0 && d > 0) {
-            this.topHeight = THREE.MathUtils.clamp(this.topHeight * (lastPinchDist / d), 150, 15000);
+            const minH = this.vesselLength < 12 ? 40 : 150;
+            this.topHeight = THREE.MathUtils.clamp(this.topHeight * (lastPinchDist / d), minH, 15000);
           }
           lastPinchDist = d;
         }
@@ -126,8 +130,11 @@ export class CameraRig {
   }
 
   setVesselLength(lengthM: number): void {
-    this.vesselLength = Math.max(lengthM, 20);
-    this.controls.minDistance = Math.max(12, this.vesselLength * 0.16);
+    this.vesselLength = lengthM < 15 ? Math.max(lengthM, 4.0) : Math.max(lengthM, 20);
+    this.controls.minDistance =
+      this.vesselLength < 12 ? Math.max(2.6, this.vesselLength * 0.6) : Math.max(12, this.vesselLength * 0.16);
+    this.camera.near = this.mode === 'bridge' ? 0.12 : this.vesselLength < 12 ? 0.2 : 1.5;
+    this.camera.updateProjectionMatrix();
     this.needsOrbitSeat = true;
   }
 
@@ -214,7 +221,7 @@ export class CameraRig {
     this.controls.enabled = m === 'orbit';
     this.camera.up.set(0, 1, 0);
     this.camera.fov = m === 'bridge' ? 65 : 55;
-    this.camera.near = m === 'bridge' ? 0.12 : 1.5;
+    this.camera.near = m === 'bridge' ? 0.12 : this.vesselLength < 12 ? 0.2 : 1.5;
     this.camera.updateProjectionMatrix();
     if (m === 'orbit') {
       this.needsOrbitSeat = true;
@@ -224,7 +231,7 @@ export class CameraRig {
   update(ship: THREE.Object3D, bridgeEye: THREE.Vector3, dt: number): void {
     ship.updateMatrixWorld(true);
     const L = this.vesselLength;
-    const focusY = Math.max(2.0, L * 0.06);
+    const focusY = L < 12 ? Math.max(0.45, L * 0.12) : Math.max(2.0, L * 0.06);
     const target =
       this.focusForwardM !== 0
         ? ship.localToWorld(this.tmp.set(0, focusY, -this.focusForwardM))
@@ -249,7 +256,9 @@ export class CameraRig {
         const k = 1 - Math.exp(-dt * 2.5);
         this.camera.position.lerp(desired, this.hasTarget ? k : 1);
         this.camera.lookAt(
-          ship.localToWorld(new THREE.Vector3(0, Math.min(4, Math.max(1.8, L * 0.12)), -0.65 * L - this.focusForwardM)),
+          ship.localToWorld(
+            new THREE.Vector3(0, L < 12 ? 0.55 : Math.min(4, Math.max(1.8, L * 0.12)), -0.65 * L - this.focusForwardM),
+          ),
         );
         break;
       }

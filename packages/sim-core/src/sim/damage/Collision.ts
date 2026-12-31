@@ -81,10 +81,11 @@ export function applyWorldImpulse(
 }
 
 function applyImpactDamage(vessel: Vessel, vApproach: number, massShare: number): void {
-  const dmg = clamp((vApproach - MIN_DAMAGE_SPEED_MS) * 6.0 * massShare, 0, 25);
+  const dmgScale = vessel.def.seaworthiness?.damageScale ?? 1;
+  const dmg = clamp((vApproach - MIN_DAMAGE_SPEED_MS) * 6.0 * massShare * dmgScale, 0, 25);
   if (dmg <= 0) return;
   vessel.damage.hullIntegrity = clamp(vessel.damage.hullIntegrity - dmg, 0, 100);
-  if (vessel.damage.hullIntegrity < 85 && !vessel.damage.isBroken) {
+  if (vessel.damage.hullIntegrity < 85 && !vessel.damage.isBroken && !vessel.def.seaworthiness?.unsinkable) {
     vessel.damage.breachArea = Math.max(
       vessel.damage.breachArea,
       0.015 * ((85 - vessel.damage.hullIntegrity) / 85) ** 1.5,

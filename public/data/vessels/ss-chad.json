@@ -1,0 +1,103 @@
+{
+  "id": "ss-chad",
+  "name": "The SS Chad",
+  "description": "14 ft riveted Michigan semi-V aluminum utility boat (MC 0043 RG) with a vintage white Chrysler 35 HP outboard — inexplicably, unreasonably seaworthy in 20 ft Lake Superior gales.",
+  "hullType": "planing",
+  "planing": {
+    "regime": "planing",
+    "deadriseDeg": 11,
+    "chineBeamM": 1.32,
+    "liftFactor": 0.82
+  },
+  "dimensions": {
+    "length": 4.27,
+    "beam": 1.56,
+    "draft": 0.18,
+    "depth": 0.62,
+    "blockCoefficient": 0.42
+  },
+  "gyrationRadiusFrac": 0.25,
+  "resistance": {
+    "wettedArea": 5.4,
+    "Ct": 0.0085,
+    "asternFactor": 1.45
+  },
+  "mmg": {
+    "mx": 0.015,
+    "my": 0.18,
+    "Jz": 0.012,
+    "Xvv": -0.035,
+    "Xvr": 0.008,
+    "Xrr": 0.006,
+    "Xvvvv": 0.28,
+    "Yv": -0.36,
+    "Yr": 0.05,
+    "Yvvv": -1.15,
+    "Yvvr": 0.22,
+    "Yvrr": -0.28,
+    "Yrrr": 0.01,
+    "Nv": -0.058,
+    "Nr": -0.055,
+    "Nvvv": -0.025,
+    "Nvvr": -0.22,
+    "Nvrr": 0.04,
+    "Nrrr": -0.02
+  },
+  "driveUnits": [
+    {
+      "y": 0,
+      "propeller": {
+        "diameter": 0.28,
+        "maxRpm": 2600,
+        "rpmRate": 2400,
+        "kt": [0.42, -0.2, -0.1],
+        "wakeFraction": 0.03,
+        "thrustDeduction": 0.04,
+        "asternFactor": 0.45
+      },
+      "rudder": {
+        "area": 0.032,
+        "span": 0.28,
+        "aspectRatio": 2.2,
+        "maxAngleDeg": 35,
+        "rateDegPerSec": 65,
+        "xR": -0.52,
+        "tR": 0.4,
+        "aH": 0.1,
+        "xH": -0.45,
+        "epsilon": 1.0,
+        "kappa": 0.95,
+        "lR": -0.85,
+        "gammaR": 0.42
+      }
+    }
+  ],
+  "structural": {
+    "designBendingMomentMNm": 500,
+    "fatigueLimit": 99999
+  },
+  "seaworthiness": {
+    "waveResistanceScale": 0.015,
+    "motionAttenuation": 0.35,
+    "extraRollDamping": 0.55,
+    "windForceScale": 0.08,
+    "wakeForceScale": 0.12,
+    "buoyantCrestBias": 0.14,
+    "surfaceTracking": 0.9,
+    "damageScale": 0.0,
+    "unsinkable": true
+  },
+  "windage": {
+    "frontalArea": 0.9,
+    "lateralArea": 2.2
+  },
+  "visual": {
+    "style": "ss-chad",
+    "hullColor": "#cfd5ca",
+    "bottomColor": "#b4bcb0",
+    "deckColor": "#59a7d4",
+    "houseColor": "#f1f0e8",
+    "stackColor": "#1c4f8a",
+    "trimColor": "#c2c9cf"
+  }
+}

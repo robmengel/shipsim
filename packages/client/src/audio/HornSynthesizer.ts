@@ -4,7 +4,7 @@
 import type { VesselSnapshot } from '@shipsim/sim-core/shared/types';
 import { clamp } from '@shipsim/sim-core/sim/core/math';
 
-type HornClass = 'laker_1000ft' | 'laker_steam' | 'laker_mid' | 'tug_workboat' | 'patrol_craft';
+type HornClass = 'laker_1000ft' | 'laker_steam' | 'laker_mid' | 'tug_workboat' | 'patrol_craft' | 'small_airhorn';
 export type SaluteId = 'master_1l_2s' | 'bridge_3l_2s' | 'danger_5s';
 
 interface HornProfile {
@@ -69,6 +69,16 @@ const HORN_PROFILES: Record<HornClass, HornProfile> = {
     releaseS: 0.09,
     baseGain: 0.26,
   },
+  small_airhorn: {
+    freqsHz: [440.0, 554.4],
+    waveform: 'sawtooth',
+    subWaveform: 'triangle',
+    lpfHz: 2800,
+    steamMix: 0.01,
+    attackS: 0.015,
+    releaseS: 0.06,
+    baseGain: 0.24,
+  },
 };
 
 const SALUTE_PATTERNS: Record<SaluteId, readonly (readonly [durS: number, on: boolean])[]> = {
@@ -108,6 +118,7 @@ function resolveHornClass(defId: string): HornClass {
   if (id.includes('tregurtha') || id.includes('stclair')) return 'laker_1000ft';
   if (id.includes('fitzgerald') || id.includes('sykes') || id.includes('badger')) return 'laker_steam';
   if (id.includes('tug') || id.includes('silversides')) return 'tug_workboat';
+  if (id.includes('ss-chad')) return 'small_airhorn';
   if (id.includes('mark-v') || id.includes('patrol')) return 'patrol_craft';
   return 'laker_mid';
 }

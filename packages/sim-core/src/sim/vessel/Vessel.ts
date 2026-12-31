@@ -159,6 +159,7 @@ export class Vessel {
       dimensions: { ...def.dimensions },
       resistance: { ...def.resistance },
       ...(def.windage ? { windage: { ...def.windage } } : {}),
+      ...(def.seaworthiness ? { seaworthiness: { ...def.seaworthiness } } : {}),
     };
     this.wakeGroupId = id;
     const { length: L, beam: B, draft: d, blockCoefficient: Cb } = this.def.dimensions;
@@ -608,6 +609,7 @@ export class Vessel {
       depthMoulded,
       designDraft,
       dt,
+      this.def.seaworthiness,
     );
   }
 
@@ -698,10 +700,12 @@ export class Vessel {
     const pistonScale = lockCtx ? lockCtx.pistonSurgeScale : 1;
     const f = this.forces(u, v, r, shallow, hullDragScale * pistonScale * planingDragScale);
     if (envCtx) {
+      const windScale = this.def.seaworthiness?.windForceScale ?? 1;
+      const wakeScale = this.def.seaworthiness?.wakeForceScale ?? 1;
       const wf = windForces(this.def, psi, u, v, envCtx.wind.eastMs, envCtx.wind.northMs);
-      f.X += wf.X + envCtx.addedResistanceX * hullDragScale + envCtx.wakeForces.X;
-      f.Y += wf.Y + envCtx.wakeForces.Y;
-      f.N += wf.N + envCtx.wakeForces.N;
+      f.X += wf.X * windScale + envCtx.addedResistanceX * hullDragScale + envCtx.wakeForces.X * wakeScale;
+      f.Y += wf.Y * windScale + envCtx.wakeForces.Y * wakeScale;
+      f.N += wf.N * windScale + envCtx.wakeForces.N * wakeScale;
     }
     if (groundingCtx) {
       const gf = computeGroundingForces(

@@ -64,6 +64,7 @@ export const CONFIG = {
     { id: 'ss-badger', label: 'SS Badger (410.5 ft · Lake Michigan Carferry)', file: assetUrl('data/vessels/ss-badger.json') },
     { id: 'tug-minnesota', label: 'Tug Minnesota (64 ft · Damen Stan Tug 1907 ICE)', file: assetUrl('data/vessels/tug-minnesota.json') },
     { id: 'viking-octantis', label: 'Viking Octantis (672.6 ft · Polar Expedition Ship)', file: assetUrl('data/vessels/viking-octantis.json') },
+    { id: 'ss-chad', label: 'The SS Chad (14 ft · Chrysler Outboard · Unreasonably Seaworthy)', file: assetUrl('data/vessels/ss-chad.json'), planing: true },
   ] satisfies VesselChoice[],
   defaultVesselId: SIM_CONSTANTS.defaultVesselId,
   portsFile: assetUrl('data/ports/ports.json'),

@@ -76,6 +76,7 @@ import { buildTerrainMeshWithDraper, type TerrainPoolSplit, type TerrainRefine }
 import { buildVesselMesh, type VesselMeshInfo } from './vessels/VesselMesh';
 import type { TowingLightMode } from './vessels/NavLights';
 import { PilothouseInterior, type PilothouseInteriorOptions } from './vessels/PilothouseInterior';
+import { getPilothouseSpec } from './vessels/pilothouseSpec';
 import type { PilothouseControlVisualState } from './vessels/pilothouseControls';
 import type { PilothouseDisplayInput } from './vessels/PilothouseDisplays';
 import type { CameraMode } from './camera/CameraRig';
@@ -1141,6 +1142,12 @@ export class SceneManager {
         }
       }
 
+      const ssChadParts = g.userData.ssChad as { propeller?: THREE.Object3D } | undefined;
+      if (ssChadParts?.propeller && !v.damage.isSunk) {
+        const rpm0 = v.rpm[0] ?? 0;
+        ssChadParts.propeller.rotation.z -= ((rpm0 * Math.PI * 2) / 60) * realDt * 0.18;
+      }
+
       if (v.damage.isBroken) {
         const f = v.damage.floodFraction;
         const angle = 0.22 + 0.26 * f;
@@ -1412,6 +1419,10 @@ export class SceneManager {
     if (!playerDefId || cameraMode !== 'bridge') {
       this.pilothouse?.update(false, this.currentNightFactor);
       this.bridgeCabinLight.intensity = 0;
+      return;
+    }
+    if (getPilothouseSpec(playerDefId).skipInteriorMesh) {
+      this.disposePilothouse();
       return;
     }
     const playerInfo = this.vessels.get('player');

@@ -3,6 +3,7 @@
 
 import type { DamageSnapshot } from '../../shared/types';
 import { clamp } from '../core/math';
+import type { SeaworthinessDef } from '../vessel/VesselDefinition';
 import { stepFlooding } from './Flooding';
 
 export interface DamageState extends DamageSnapshot {
@@ -80,8 +81,12 @@ export function stepDamageModel(
   depthMouldedM: number,
   draftM: number,
   dt: number,
+  seaworthiness?: SeaworthinessDef,
 ): void {
   stepShockSpring(state, dt);
+
+  const dmgScale = seaworthiness?.damageScale ?? 1;
+  const unsinkable = Boolean(seaworthiness?.unsinkable);
 
   state.isGrounded = minUkc !== null && minUkc < -0.02;
   state.girderStress = girderStress;
@@ -91,15 +96,25 @@ export function stepDamageModel(
   if (scrapePowerW > 0 && maxLocalSpeedMs > 0.75) {
     const massScale = Math.max(massKg / 1_000_000, 0.5);
     const damageRate = Math.max(0, scrapePowerW - 25_000) / (120_000 * massScale);
-    state.hullIntegrity = clamp(state.hullIntegrity - damageRate * dt, 0, 100);
+    state.hullIntegrity = clamp(state.hullIntegrity - damageRate * dmgScale * dt, 0, 100);
   }
 
   // Wave hull-girder fatigue & breakup.
-  if (!state.isBroken && girderStress > 0.95) {
+  if (!unsinkable && !state.isBroken && girderStress > 0.95) {
     const excess = girderStress - 0.95;
     const fatigueRate = Math.pow(excess, 1.5) * 140;
     state.structuralFatigue = clamp(state.structuralFatigue + (fatigueRate / Math.max(fatigueLimit / 100, 0.2)) * dt, 0, 100);
-    state.hullIntegrity = clamp(state.hullIntegrity - excess * 8.0 * dt, 0, 100);
+    state.hullIntegrity = clamp(state.hullIntegrity - excess * 8.0 * dmgScale * dt, 0, 100);
+  }
+
+  if (unsinkable) {
+    state.structuralFatigue = 0;
+    state.isBroken = false;
+    state.breachArea = 0;
+    state.extraBreachArea = 0;
+    state.floodFraction = Math.max(0, state.floodFraction - 0.8 * dt);
+    state.isSunk = false;
+    return;
   }
 
   if (!state.isBroken && (state.structuralFatigue >= 100 || (girderStress >= 1.48 && state.structuralFatigue >= 25))) {
